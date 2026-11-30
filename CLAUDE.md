@@ -121,6 +121,7 @@ tools/site.sh "RUNREC 1800" | RUNSTOP | "RUNPLAY [N] [F]" | RUN  # record keys f
                                             # (N passes, then frozen), save debug/run.bin, replay it (F: freeze at the end);
                                             # RUN: the result (real drawn fps). Saved runs and tools/runs/play.sh: tools/runs/
 tools/site.sh "SET ufonofall 1"             # debug: the Special Stage's holes are ground (blind test routes); not saved
+tools/site.sh VIDSHOT                       # the video's shown picture -> debug/shot-video.raw, and how much is lit; "SET y2r 0": CPU conversion (not saved)
 tools/site.sh MODELCHECK                    # 3D models' VRAM against what was uploaded -> debug/models.txt (damage, VRAM blocks)
 tools/site.sh "SET modelcheck 1"            # the same every 120 frames, the first damage to the log; not saved
 tools/site.sh FLOOR                         # last frame's Special Stage floor lines (window level, map ends, texels) -> debug/floor.txt

@@ -57,6 +57,12 @@ uint64 ConvertTicks();
 uint32 Conversions();
 uint32 HardwareConversions();
 
+// SITE SET y2r 0 (debug): every frame converted on the CPU, to tell a Y2R fault from others. Not saved.
+extern bool useY2R;
+// SITE VIDSHOT (debug): how many pixels of the shown picture are not black (-1: no picture); `path` gets it as
+// W x H RGB565 after a 12-byte header (W, H, 2).
+int32 DumpShown(const char *path);
+
 } // namespace VideoFrame
 } // namespace RSDK
 
