@@ -162,9 +162,11 @@ AccessControlInfo:
    - ir:rst
    - ir:u
    - ir:USER
+   - mcu::HWC
    - mic:u
    - ndm:u
    - news:u
+   - ns:s # NS_RebootToTitle: restart into the game in its full memory mode (Port::RebootIntoGame)
    - nwm::UDS
    - ptm:u
    - pxi:dev

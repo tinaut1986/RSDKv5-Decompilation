@@ -13,6 +13,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 
 using namespace RSDK;
@@ -142,6 +143,39 @@ void Port::LoadScene(int category, int scene)
     PortGame_SceneMode(l->name); // the game mode follows the category (Encore Mode -> Encore), as the menus set it
 }
 
+// The intro is not a scene: the title screen plays it after waiting (TitleSetup_State_FadeToVideo). This does the same:
+// the title scene is loaded again (it runs once the video ends), the music starts and the video plays over it, A, B
+// or START skipping it. The title alternates the two musics; altMusic is the other one, IntroTee.ogg, which starts
+// 1.8 s before the video.
+static bool32 IntroSkip()
+{
+    const ControllerState &c = controller[CONT_ANY];
+    if (!c.keyA.press && !c.keyB.press && !c.keyStart.press)
+        return false;
+    for (int32 ch = 0; ch < CHANNEL_COUNT; ++ch)
+        if (channels[ch].state == CHANNEL_STREAM)
+            StopChannel(ch);
+    return true;
+}
+
+void Port::PlayIntro(bool altMusic)
+{
+    for (int c = 0; c < sceneInfo.categoryCount; ++c) {
+        const SceneListInfo *l = &sceneInfo.listCategory[c];
+        for (int s = 0; s < l->sceneCount; ++s) {
+            if (strcasecmp(sceneInfo.listData[l->sceneOffsetStart + s].name, "Title Screen"))
+                continue;
+            for (int32 ch = 0; ch < CHANNEL_COUNT; ++ch)
+                if (channels[ch].state == CHANNEL_STREAM)
+                    StopChannel(ch);
+            LoadScene(c, s);
+            PlayStream(altMusic ? "IntroTee.ogg" : "IntroHP.ogg", 0, 0, 0, false);
+            LoadVideo("Mania.ogv", altMusic ? 1.8 : 0.0, IntroSkip);
+            return;
+        }
+    }
+}
+
 // ---------------------------------------------------------------- Sonic Mania Plus
 
 bool Port::DataHasPlus()
@@ -160,13 +194,48 @@ bool Port::DataHasPlus()
 // ../legend-of-doom-3ds as a New 3DS in 64 MB instead of 124), and the engine runs out of memory at startup: a black
 // top screen and a bottom screen that answers nothing. Each model against its own mode: 124 MB on the New 3DS family,
 // 80 MB on the Old 3DS / 2DS. Dev builds show it once when force-low-memory.txt is in the data folder.
-bool Port::LowMemoryStop()
+//
+// Why a console ends up in the smaller mode is not known yet. Luma3DS's PM (sysmodules/pm, launch.c) lowers the
+// application's memory limit for a "Legacy" title (64 MB for most homebrew CIAs, the Homebrew Launcher's hosts, the
+// system's own apps) before it loads it, and puts it back (process_monitor.c, cleanupProcess) only when that title has
+// become the running application and then quits. A title asking for 124 MB never sets the limit, it takes what is
+// there: a Legacy launch that fails between the two would leave every later title in 64 MB until a restart, which
+// fits what is seen (exactly 64 MB, not the 80 of this RSF's old mode; reopening from HOME does not help). Unproven:
+// MemoryReport's FROM and LIMIT are there to tell the cases apart.
+const char *Port::MemoryReport()
+{
+    static char report[96];
+    if (report[0])
+        return report;
+    s64 limit = 0;
+    Handle reslimit = 0;
+    if (R_SUCCEEDED(svcGetResourceLimit(&reslimit, CUR_PROCESS_HANDLE))) {
+        ResourceLimitType type = RESLIMIT_COMMIT;
+        svcGetResourceLimitLimitValues(&limit, reslimit, &type, 1);
+        svcCloseHandle(reslimit);
+    }
+    // An application jump (libctru's chainloader, FBI's "Launch title", the updater's restart) hands over an argument
+    // with the sender's title ID; a launch from HOME normally none.
+    static u8 param[0x300];
+    u8 hmac[0x20];
+    u64 sender    = 0;
+    bool received = false;
+    char from[20] = "NONE";
+    if (R_SUCCEEDED(APT_ReceiveDeliverArg(param, sizeof(param), hmac, &sender, &received)) && received)
+        snprintf(from, sizeof(from), "%016llX", (unsigned long long)sender);
+    snprintf(report, sizeof(report), "MEM %u MB, LIMIT %u MB, TYPE %u, FROM %s", (unsigned)(osGetMemRegionSize(MEMREGION_APPLICATION) >> 20),
+             (unsigned)(limit >> 20), (unsigned)OS_KernelConfig->app_memtype, from);
+    return report;
+}
+
+bool Port::LowMemoryStop(bool storageFailed)
 {
     bool isNew = false;
     APT_CheckNew3DS(&isNew);
     const u32 expected = (isNew ? 124u : 80u) << 20;
     const u32 actual   = osGetMemRegionSize(MEMREGION_APPLICATION);
-    bool low           = actual < expected;
+    const bool smaller = actual < expected;
+    bool low           = smaller || storageFailed;
 #if MANIA_DEV_TOOLS
     if (FILE *forced = fopen("sdmc:/3ds/Sonic Mania 3DS/force-low-memory.txt", "rb")) {
         fclose(forced);
@@ -177,11 +246,52 @@ bool Port::LowMemoryStop()
     if (!low)
         return false;
     char mode[200];
-    snprintf(mode, sizeof(mode), Tr("THE CONSOLE STARTED THE GAME IN ITS %u MB MODE INSTEAD OF %u MB."), (unsigned)(actual >> 20),
-             (unsigned)(expected >> 20));
-    const char *lines[3] = { mode, Tr("TURN THE CONSOLE OFF AND ON, THEN OPEN THE GAME AGAIN."), "" };
-    BottomUi::Ask(Tr("NOT ENOUGH MEMORY"), lines, 3, Tr("EXIT"), NULL);
+    if (smaller)
+        snprintf(mode, sizeof(mode), Tr("THE CONSOLE STARTED THE GAME IN ITS %u MB MODE INSTEAD OF %u MB."), (unsigned)(actual >> 20),
+                 (unsigned)(expected >> 20));
+    else
+        snprintf(mode, sizeof(mode), "%s", Tr("THE GAME COULD NOT RESERVE ITS MEMORY."));
+    // The report as the last line: a photo of this screen says what the console did (see MemoryReport). Started from
+    // the Homebrew Launcher the title is the launcher's host: no restart into it, only the old advice.
+    if (envIsHomebrew()) {
+        const char *lines[3] = { mode, Tr("TURN THE CONSOLE OFF AND ON, THEN OPEN THE GAME AGAIN."), MemoryReport() };
+        BottomUi::Ask(Tr("NOT ENOUGH MEMORY"), lines, 3, Tr("EXIT"), NULL);
+        return true;
+    }
+    const char *lines[3] = { mode, Tr("RESTART RESTARTS THE CONSOLE STRAIGHT INTO THE GAME, WITH ITS FULL MEMORY."), MemoryReport() };
+    // RESTART by itself after a few seconds (the player only has to wait); EXIT stops it
+    if (BottomUi::Ask(Tr("NOT ENOUGH MEMORY"), lines, 3, Tr("RESTART"), Tr("EXIT"), NULL, 5) != 1)
+        return true;
+    const Result res = RebootIntoGame();
+    char code[120];
+    snprintf(code, sizeof(code), "NS %08lX, %s", (unsigned long)res, MemoryReport());
+    const char *failed[3] = { Tr("THE CONSOLE COULD NOT RESTART."), Tr("TURN THE CONSOLE OFF AND ON, THEN OPEN THE GAME AGAIN."), code };
+    BottomUi::Ask(Tr("NOT ENOUGH MEMORY"), failed, 3, Tr("EXIT"), NULL);
     return true;
+}
+
+// The console restarted into this title with the model's memory type (6 = 124 MB New 3DS, 3 = 80 MB Old 3DS / 2DS),
+// as HOME does for a game that needs another mode: changing the memory split needs the firmware launched again, which
+// also clears the limit Luma's PM leaves lowered on a New 3DS. Called with the screens and the audio up: NS's restart
+// terminates every process, this one too. Returns only when the restart did not happen (the Result says why).
+Result Port::RebootIntoGame()
+{
+    bool isNew = false;
+    APT_CheckNew3DS(&isNew);
+    u64 title  = 0;
+    Result res = APT_GetProgramID(&title);
+    if (R_SUCCEEDED(res))
+        res = nsInit();
+    if (R_FAILED(res))
+        return res;
+    res = NS_RebootToTitle(MEDIATYPE_SD, title, isNew ? 6 : 3);
+    nsExit();
+    if (R_FAILED(res))
+        return res;
+    // NS takes the console down from here; wait for it rather than run on (10 s at most)
+    for (int i = 0; i < 100; ++i)
+        svcSleepThread(100000000LL);
+    return MAKERESULT(RL_PERMANENT, RS_CANCELED, RM_APPLICATION, RD_TIMEOUT);
 }
 
 void Port::OfferPlus()

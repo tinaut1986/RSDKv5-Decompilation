@@ -33,8 +33,10 @@ void Update();
 void DrawStats(unsigned *count, float *ms);
 // A question over the whole bottom screen, before the game runs (the save import): a title, lines of text and one or
 // two buttons (A / B or a touch), in its own loop. 1: the first button, 0: the second, -1: the app is closing.
-// The top screen shows the title and, when given, `topLine` under it.
-int Ask(const char *title, const char *const *lines, int lineCount, const char *yes, const char *no, const char *topLine = NULL);
+// The top screen shows the title and, when given, `topLine` under it. autoSeconds > 0: the first button counts down in
+// its label and is taken by itself when the time is up.
+int Ask(const char *title, const char *const *lines, int lineCount, const char *yes, const char *no, const char *topLine = NULL,
+        int autoSeconds = 0);
 // After the engine's init: loads the game's HUD, ring and item box sprites for the whole game and copies them into
 // the bottom screen's art, so the GAME tab draws the game's labels and icons from the start.
 void LoadArtAtBoot();
@@ -43,6 +45,8 @@ void Touch(int x, int y);
 // The FPS counter of OPTIONS > SHOW FPS on the top screen: drawn with citro2d into the top target at the end of a
 // GPU frame, or into the software picture (RGB565) before it is presented.
 void DrawTopOverlayGpu(void *target); // C3D_RenderTarget*
+// While a video too big for the console plays (not converted on a PC): a line under its picture saying so
+void SetVideoNotice(bool on);
 void DrawTopOverlaySoft(unsigned short *fb, int pitch);
 // At the end of the top screen's citro3d frame (GPU and CPU presentation): the GAME tab's TIME box, redrawn into the
 // bottom target when the time changed, so the hundredths run at the game's rate between the full redraws.

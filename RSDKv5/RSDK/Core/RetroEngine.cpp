@@ -38,8 +38,38 @@ int32 RSDK::RunRetroEngine(int32 argc, char *argv[])
         InitConsole();
     RenderDevice::isRunning = false;
 
+#if RETRO_PLATFORM == RETRO_3DS
+    DEV_LOG("memory: %s", Port::MemoryReport());
+#endif
     const bool storageOk = InitStorage();
     DEV_LOG("InitStorage: %s", storageOk ? "ok" : "FAILED");
+#if RETRO_PLATFORM == RETRO_3DS && !RETRO_USE_MOD_LOADER
+    if (!storageOk) {
+        // The engine's pools did not fit (a console in its 64 MB mode, #18). Running on without them crashed: no screens
+        // were set up and the dev tools' bottom screen called into libctru's unset framebuffer allocator (PC 0, v0.4.10).
+        // Give the memory back, bring the screens up and say so, as LowMemoryStop does when the mode is caught first.
+        // Small pools in place of the big ones, every one valid: the audio RenderDevice::Init starts takes its mix
+        // buffer from MUS, and a failed pool's table is NULL.
+        for (int32 s = 0; s < DATASET_MAX; ++s) {
+            free(dataStorage[s].memoryTable);
+            dataStorage[s].storageLimit = 256 * 1024;
+            dataStorage[s].memoryTable  = (uint32 *)malloc(dataStorage[s].storageLimit);
+            if (!dataStorage[s].memoryTable)
+                dataStorage[s].storageLimit = 0;
+            dataStorage[s].usedStorage = 0;
+            dataStorage[s].entryCount  = 0;
+        }
+        Port::Load();
+        RenderDevice::Init();
+        BottomUi::Init();
+        Port::LowMemoryStop(true);
+        ReleaseInputDevices();
+        AudioDevice::Release();
+        RenderDevice::Release(false);
+        ReleaseStorage();
+        return 0;
+    }
+#endif
     if (storageOk) {
         SKU::InitUserCore();
         LoadSettingsINI();

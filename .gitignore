@@ -263,6 +263,7 @@ android/local.properties
 
 # Local build outputs and game data (never commit these)
 3ds/out/
+tools/memtrap/out/
 *.rsdk
 *.romfs
 .3ds_ftp_ip
