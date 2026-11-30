@@ -52,7 +52,10 @@ void OfferPlus();
 // A console sometimes starts the game in a smaller memory mode than the RSF asks for (#18): the bottom screen says to
 // power it off and on, and the game does not start (true: leave). Right after the bottom screen is up, before the
 // engine's memory is taken. storageFailed: the engine's memory pools did not fit (InitStorage), whatever the mode says.
+// The screen offers RESTART (the console restarts straight into the game in its full mode: RebootIntoGame) or EXIT.
 bool LowMemoryStop(bool storageFailed = false);
+// Restarts the console into this title in the model's full memory mode (NS_RebootToTitle). Returns only on failure.
+Result RebootIntoGame();
 // One line on the memory the game got and who started it, for the boot log and the NOT ENOUGH MEMORY screen:
 // "MEM 64 MB, LIMIT 64 MB, TYPE 6, FROM 000400000F800100" (FROM: the title that jumped to the game, NONE from HOME).
 // Worked out on the first call (it reads the launch argument once) and kept.

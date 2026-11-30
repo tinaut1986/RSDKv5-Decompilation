@@ -251,10 +251,46 @@ bool Port::LowMemoryStop(bool storageFailed)
                  (unsigned)(expected >> 20));
     else
         snprintf(mode, sizeof(mode), "%s", Tr("THE GAME COULD NOT RESERVE ITS MEMORY."));
-    // The report as the last line: a photo of this screen says what the console did (see MemoryReport)
-    const char *lines[3] = { mode, Tr("TURN THE CONSOLE OFF AND ON, THEN OPEN THE GAME AGAIN."), MemoryReport() };
-    BottomUi::Ask(Tr("NOT ENOUGH MEMORY"), lines, 3, Tr("EXIT"), NULL);
+    // The report as the last line: a photo of this screen says what the console did (see MemoryReport). Started from
+    // the Homebrew Launcher the title is the launcher's host: no restart into it, only the old advice.
+    if (envIsHomebrew()) {
+        const char *lines[3] = { mode, Tr("TURN THE CONSOLE OFF AND ON, THEN OPEN THE GAME AGAIN."), MemoryReport() };
+        BottomUi::Ask(Tr("NOT ENOUGH MEMORY"), lines, 3, Tr("EXIT"), NULL);
+        return true;
+    }
+    const char *lines[3] = { mode, Tr("RESTART RESTARTS THE CONSOLE STRAIGHT INTO THE GAME, WITH ITS FULL MEMORY."), MemoryReport() };
+    if (BottomUi::Ask(Tr("NOT ENOUGH MEMORY"), lines, 3, Tr("RESTART"), Tr("EXIT")) != 1)
+        return true;
+    const Result res = RebootIntoGame();
+    char code[120];
+    snprintf(code, sizeof(code), "NS %08lX, %s", (unsigned long)res, MemoryReport());
+    const char *failed[3] = { Tr("THE CONSOLE COULD NOT RESTART."), Tr("TURN THE CONSOLE OFF AND ON, THEN OPEN THE GAME AGAIN."), code };
+    BottomUi::Ask(Tr("NOT ENOUGH MEMORY"), failed, 3, Tr("EXIT"), NULL);
     return true;
+}
+
+// The console restarted into this title with the model's memory type (6 = 124 MB New 3DS, 3 = 80 MB Old 3DS / 2DS),
+// as HOME does for a game that needs another mode: changing the memory split needs the firmware launched again, which
+// also clears the limit Luma's PM leaves lowered on a New 3DS. Called with the screens and the audio up: NS's restart
+// terminates every process, this one too. Returns only when the restart did not happen (the Result says why).
+Result Port::RebootIntoGame()
+{
+    bool isNew = false;
+    APT_CheckNew3DS(&isNew);
+    u64 title  = 0;
+    Result res = APT_GetProgramID(&title);
+    if (R_SUCCEEDED(res))
+        res = nsInit();
+    if (R_FAILED(res))
+        return res;
+    res = NS_RebootToTitle(MEDIATYPE_SD, title, isNew ? 6 : 3);
+    nsExit();
+    if (R_FAILED(res))
+        return res;
+    // NS takes the console down from here; wait for it rather than run on (10 s at most)
+    for (int i = 0; i < 100; ++i)
+        svcSleepThread(100000000LL);
+    return MAKERESULT(RL_PERMANENT, RS_CANCELED, RM_APPLICATION, RD_TIMEOUT);
 }
 
 void Port::OfferPlus()

@@ -242,3 +242,10 @@ So the GPU order is: **tile layers** (largest everywhere), **Special Stage 3D** 
   which resets the limit, so nothing could be read. PM launches applications asynchronously (LaunchApp, TaskRunner)
   and the failure never reaches NS. Nobody who ended up in 64 MB reported such a freeze first, so if a failed Legacy
   launch is the cause it fails some other way. Left to the boot line (MEM / LIMIT / FROM) on players' reports.
+- 2026-11-30 (`feat/low-memory-reboot`): the NOT ENOUGH MEMORY screen offers RESTART: `NS_RebootToTitle` (service
+  `ns:s`, added to the RSF) restarts the console straight into the game with memory type 6 (124 MB, New 3DS) or 3
+  (80 MB, Old 3DS / 2DS). The memory split is fixed when the firmware starts, so a larger mode always needs this
+  firmware relaunch (HOME does the same for a game that needs another mode); on a New 3DS it also clears the limit
+  Luma's PM leaves lowered. Checked with `force-low-memory.txt` on the New 3DS and the Old 2DS: both came back into
+  Sonic. Started from the Homebrew Launcher there is no restart (the title would be the launcher's host); if NS
+  refuses, the screen says so with its code and the old power off and on advice.
