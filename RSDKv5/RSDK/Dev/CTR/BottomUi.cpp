@@ -2942,14 +2942,26 @@ void BottomUi::Init()
 
 bool BottomUi::Ready() { return sReady; }
 
-int BottomUi::Ask(const char *title, const char *const *lines, int lineCount, const char *yes, const char *no, const char *topLine)
+int BottomUi::Ask(const char *title, const char *const *lines, int lineCount, const char *yes, const char *no, const char *topLine,
+                  int autoSeconds)
 {
     if (!sReady)
         return -1;
     const float bx = PBOX_X, by = PBOX_Y, bw = PBOX_W, bh = PBOX_H, cy = by + bh - 32;
     const float btnW = no ? (bw - 24) / 2 : 120, yesX = no ? bx + 8 : W / 2.0f - 60, noX = bx + 16 + btnW;
     int pressed = -1;
+    const u64 start = svcGetSystemTick();
+    char yesLabel[64];
     while (aptMainLoop()) {
+        if (autoSeconds > 0) { // the first button by itself when the time is up, its label counting down
+            const int left = autoSeconds - (int)((svcGetSystemTick() - start) / SYSCLOCK_ARM11);
+            if (left <= 0)
+                return 1;
+            snprintf(yesLabel, sizeof(yesLabel), "%s (%d)", yes, left);
+        }
+        else {
+            snprintf(yesLabel, sizeof(yesLabel), "%s", yes);
+        }
         hidScanInput();
         const u32 down = hidKeysDown(), held = hidKeysHeld();
         int hit = -1;
@@ -3002,7 +3014,7 @@ int BottomUi::Ask(const char *title, const char *const *lines, int lineCount, co
             const float rows = (float)(int)(tw / ((bw - 24) * 0.85f)) + 1;
             ly += rows * th + 8 > 34 ? rows * th + 8 : 34;
         }
-        Button(yesX, cy, btnW, 24, yes, pressed == 1, T().cellEdge, T().text, 0.9f);
+        Button(yesX, cy, btnW, 24, yesLabel, pressed == 1, T().cellEdge, T().text, 0.9f);
         KeyBadge(yesX, cy, 24, 'A', 0.95f);
         if (no) {
             Button(noX, cy, btnW, 24, no, pressed == 0, T().cellEdge, T().text, 0.9f);

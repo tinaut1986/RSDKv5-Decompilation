@@ -33,8 +33,10 @@ void Update();
 void DrawStats(unsigned *count, float *ms);
 // A question over the whole bottom screen, before the game runs (the save import): a title, lines of text and one or
 // two buttons (A / B or a touch), in its own loop. 1: the first button, 0: the second, -1: the app is closing.
-// The top screen shows the title and, when given, `topLine` under it.
-int Ask(const char *title, const char *const *lines, int lineCount, const char *yes, const char *no, const char *topLine = NULL);
+// The top screen shows the title and, when given, `topLine` under it. autoSeconds > 0: the first button counts down in
+// its label and is taken by itself when the time is up.
+int Ask(const char *title, const char *const *lines, int lineCount, const char *yes, const char *no, const char *topLine = NULL,
+        int autoSeconds = 0);
 // After the engine's init: loads the game's HUD, ring and item box sprites for the whole game and copies them into
 // the bottom screen's art, so the GAME tab draws the game's labels and icons from the start.
 void LoadArtAtBoot();

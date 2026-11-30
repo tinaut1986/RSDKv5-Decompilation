@@ -249,3 +249,5 @@ So the GPU order is: **tile layers** (largest everywhere), **Special Stage 3D** 
   Luma's PM leaves lowered. Checked with `force-low-memory.txt` on the New 3DS and the Old 2DS: both came back into
   Sonic. Started from the Homebrew Launcher there is no restart (the title would be the launcher's host); if NS
   refuses, the screen says so with its code and the old power off and on advice.
+- 2026-11-30 (`feat/low-memory-autorestart`): RESTART goes by itself after a 5 s countdown in its label
+  (`BottomUi::Ask`'s autoSeconds); EXIT (B) stops it. Checked on the New 3DS and the Old 2DS.
