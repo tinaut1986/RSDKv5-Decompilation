@@ -29,8 +29,19 @@ DataStorage RSDK::dataStorage[DATASET_MAX];
 uint32 RSDK::storageDefrags[DATASET_MAX], RSDK::storageFails[DATASET_MAX]; // dev tools: defragmentations, refused allocations
 #endif
 
+#if RETRO_PLATFORM == RETRO_3DS && defined(MANIA_TEST_LOW_HEAP)
+extern "C" u32 __ctru_heap_size;
+void *volatile testBallast; // volatile: an unused malloc is dropped by the compiler
+#endif
+
 bool32 RSDK::InitStorage()
 {
+#if RETRO_PLATFORM == RETRO_3DS && defined(MANIA_TEST_LOW_HEAP)
+    // Test build (EXTRA_DEFINES=-DMANIA_TEST_LOW_HEAP): hold what a console in its 64 MB mode does not have, leaving
+    // the ~46 MB of heap v0.4.10's log showed there (the pools then fail at TMP, as on that console).
+    if (!testBallast && __ctru_heap_size > (46u << 20))
+        testBallast = malloc(__ctru_heap_size - (46u << 20));
+#endif
 #if RETRO_PLATFORM == RETRO_3DS
     // Sized on the most each pool used in a sweep of the game's scenes in Azahar (2026-10-23, see docs/PLAN.md): with
     // the old sizes STG filled up in a Special Stage and MUS in Lava Reef, and a refused allocation is a NULL the

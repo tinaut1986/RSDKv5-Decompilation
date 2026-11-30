@@ -223,3 +223,22 @@ So the GPU order is: **tile layers** (largest everywhere), **Special Stage 3D** 
 - 2026-10-22: base is SaturnSH2x2 `3ds-main` + `gfx-rewrite` merged (clean merge); gfx-rewrite is stale (last commit 2025-07) so treat it as a starting point, not as proven.
 - 2026-10-22: game logic as a submodule instead of the guide's copy-into-`Game/` script.
 - 2026-10-22: own title ID `0x5A230` and data folder so it coexists with the upstream build.
+- 2026-11-30 (`fix/low-memory-boot`): a New 2DS XL (Discord, v0.4.10 beta) crashed at boot with PC 0 (prefetch
+  abort, LR in libctru's `gfxSetScreenFormat`). Its log: `InitStorage: FAILED` at 41500 KB of heap, which matches the
+  64 MB mode exactly (~46 MB of heap: STG, MUS, SFX and STR fit, TMP's 7 MB does not). `RunRetroEngine` skipped the
+  whole init when the storage failed, `LowMemoryStop` included, and went on to `DevTools::Init` -> `BottomUi::Init`
+  with no `gfxInit`: libctru's framebuffer allocator was NULL. Now a failed `InitStorage` swaps in small pools (the
+  audio's mix buffer comes from MUS), brings the screens up, shows NOT ENOUGH MEMORY and exits.
+  `Port::MemoryReport` ("MEM / LIMIT / TYPE / FROM") goes to the boot log and to that screen's last line, to find out
+  why consoles start in 64 MB (#18, ../legend-of-doom-3ds#27). Luma3DS's PM lowers the application's commit limit for
+  a Legacy title before loading it (`launch.c`) and puts it back only when that title has run and quits
+  (`process_monitor.c`, `cleanupProcess`); a 124 MB title never sets it. A Legacy launch that fails in between would
+  leave every later title in 64 MB until a restart, as seen. Unproven: FROM (the title that jumped to the game, NONE
+  from HOME) and LIMIT on a report will say. Checked in Azahar with `EXTRA_DEFINES=-DMANIA_TEST_LOW_HEAP` (holds all but
+  46 MB of heap): the notice shows and the exit is clean. In Azahar a 3DSX gets 96 MB (MEM 96, LIMIT 124, FROM all F).
+  To reproduce it on purpose: tools/memtrap/build.sh makes `memtrap.cia` (Memory Trap, 0x5A2F1), a Legacy 64 MB
+  title whose only dependency does not exist. Tried on the New 3DS (2026-11-30): opened from HOME it stays on the
+  Nintendo 3DS logo, launched from NSA (an application jump) on a black screen; both times only powering off got out,
+  which resets the limit, so nothing could be read. PM launches applications asynchronously (LaunchApp, TaskRunner)
+  and the failure never reaches NS. Nobody who ended up in 64 MB reported such a freeze first, so if a failed Legacy
+  launch is the cause it fails some other way. Left to the boot line (MEM / LIMIT / FROM) on players' reports.
