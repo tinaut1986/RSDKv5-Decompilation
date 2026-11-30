@@ -5,6 +5,7 @@
 #include "RSDK/Graphics/CTR/GpuFrame.hpp"
 #include "RSDK/Graphics/CTR/GpuRender.hpp"
 #include "RSDK/Graphics/CTR/C3DPresent.hpp"
+#include "RSDK/Graphics/CTR/VideoFrame.hpp"
 
 // Production builds (MANIA_DEV_TOOLS=0) keep only the FTP server, in its install-only mode (DevFtp, DevTools.hpp).
 #if RETRO_PLATFORM == RETRO_3DS
@@ -798,6 +799,16 @@ static void HandleSession(int ctrl)
                 sShotRequest = (path && !strncasecmp(path, "bottom", 6)) ? 2 : (path && !strncasecmp(path, "right", 5)) ? 3 : 1;
                 Reply(s, "200 shot queued");
             }
+            else if (!strcmp(sub, "VIDSHOT")) {
+                // The video's shown picture as the converter left it (debug/shot-video.raw), and how much of it is lit:
+                // tells a picture that never got converted from one the screen does not show.
+                char vpath[160];
+                snprintf(vpath, sizeof(vpath), "%s", "sdmc:/3ds/Sonic Mania 3DS/debug/shot-video.raw");
+                const int32 lit = VideoFrame::DumpShown(vpath);
+                Reply(s, "200 slot %d version %u lit %d of %d y2r %d (%u of %u frames)", (int)VideoFrame::Shown(), (unsigned)VideoFrame::Version(),
+                      (int)lit, VideoFrame::W * VideoFrame::H, (int)VideoFrame::useY2R, (unsigned)VideoFrame::HardwareConversions(),
+                      (unsigned)VideoFrame::Conversions());
+            }
             else if (!strcmp(sub, "GPU")) {
                 // SITE GPU <0|1>: the renderer mode (the RENDERER button), switched at the end of the frame
                 sPendingGpuMode = path && atoi(path) != 0;
@@ -816,6 +827,8 @@ static void HandleSession(int ctrl)
                     DevTools::swDraw = v != 0;
                 else if (!strncmp(path, "flipcopy", 8))
                     DevTools::swFlipCopy = v != 0;
+                else if (!strncmp(path, "y2r", 3))
+                    VideoFrame::useY2R = v != 0;
                 else if (!strncmp(path, "gpu3d", 5))
                     DevTools::swGpu3D = v != 0;
                 else if (!strncmp(path, "gpuskip", 7)) // before "gpu": it took gpuskip for gpu (0 turned the GPU renderer off)
@@ -1963,6 +1976,10 @@ static void WriteShot(int request, const char *path)
     const gfxScreen_t screen = request == 2 ? GFX_BOTTOM : GFX_TOP;
     u16 w = 0, h = 0;
     const u8 *fb = gfxGetFramebuffer(screen, request == 3 ? GFX_RIGHT : GFX_LEFT, &w, &h);
+    // Written by the GPU's display transfer, read here by the CPU: lines cached by an earlier read are stale
+    // (CTR-3D e78aca3).
+    if (fb)
+        GSPGPU_InvalidateDataCache(fb, (u32)w * h * (gfxGetScreenFormat(screen) == GSP_RGB565_OES ? 2 : 3));
     FILE *f      = fopen(path, "wb");
     if (f && fb) {
         // Header: width, height (the framebuffer is column-major), bytes per pixel.
