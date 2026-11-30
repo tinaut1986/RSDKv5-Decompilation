@@ -1,0 +1,95 @@
+# Memory Trap (see main.c): an Old 3DS 64 MB title (SystemModeExt Legacy) whose only dependency does not exist.
+BasicInfo:
+  Title                   : "Memory Trap"
+  ProductCode             : "CTR-P-MTRP"
+  Logo                    : Nintendo
+
+TitleInfo:
+  Category                : Application
+  UniqueId                : 0x5A2F1 # next to Sonic Mania 3DS's 0x5A230; uninstall with FBI after the test
+
+Option:
+  UseOnSD                 : true
+  FreeProductCode         : true
+  MediaFootPadding        : false
+  EnableCrypt             : false
+  EnableCompress          : true
+
+AccessControlInfo:
+  CoreVersion                   : 2
+  DescVersion                   : 2
+  ReleaseKernelMajor            : "02"
+  ReleaseKernelMinor            : "33"
+  UseExtSaveData                : false
+  FileSystemAccess:
+   - DirectSdmc
+
+  MemoryType                    : Application
+  SystemMode                    : 64MB # the Old 3DS's default: PM lowers the limit to this
+  IdealProcessor                : 0
+  AffinityMask                  : 1
+  Priority                      : 16
+  MaxCpu                        : 0
+  HandleTableSize               : 0x200
+  DisableDebug                  : false
+  EnableForceDebug              : false
+  CanWriteSharedPage            : true
+  CanUsePrivilegedPriority      : false
+  CanUseNonAlphabetAndNumber    : true
+  PermitMainFunctionArgument    : true
+  CanShareDeviceMemory          : true
+  RunnableOnSleep               : false
+  SpecialMemoryArrange          : true
+
+  SystemModeExt                 : Legacy # use SystemMode (64 MB) on a New 3DS too
+  CpuSpeed                      : 268MHz
+  EnableL2Cache                 : false
+  CanAccessCore2                : false
+
+  SystemCallAccess:
+    ArbitrateAddress: 34
+    Break: 60
+    CloseHandle: 35
+    ConnectToPort: 45
+    ControlMemory: 1
+    CreateAddressArbiter: 33
+    CreateEvent: 23
+    CreateMemoryBlock: 30
+    CreateMutex: 19
+    CreateSemaphore: 21
+    CreateThread: 8
+    DuplicateHandle: 39
+    ExitProcess: 3
+    ExitThread: 9
+    GetProcessId: 53
+    GetResourceLimit: 56
+    GetResourceLimitCurrentValues: 58
+    GetResourceLimitLimitValues: 57
+    GetSystemTick: 40
+    GetThreadId: 55
+    MapMemoryBlock: 31
+    QueryMemory: 2
+    ReleaseMutex: 20
+    ReleaseSemaphore: 22
+    SendSyncRequest: 50
+    SignalEvent: 24
+    SleepThread: 10
+    UnmapMemoryBlock: 32
+    WaitSynchronization1: 36
+    WaitSynchronizationN: 37
+
+  ServiceAccessControl:
+   - APT:U
+   - fs:USER
+   - gsp::Gpu
+   - hid:USER
+
+SystemControlInfo:
+  SaveDataSize: 0KB
+  RemasterVersion: 0
+  StackSize: 0x4000
+
+  # The trap: a system module title that does not exist. PM's dependency loading fails on it after the memory limit
+  # has been lowered, and the launch is abandoned.
+  Dependency:
+    missing: 0x00040130000FFF02

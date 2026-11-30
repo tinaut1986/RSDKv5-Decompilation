@@ -194,13 +194,48 @@ bool Port::DataHasPlus()
 // ../legend-of-doom-3ds as a New 3DS in 64 MB instead of 124), and the engine runs out of memory at startup: a black
 // top screen and a bottom screen that answers nothing. Each model against its own mode: 124 MB on the New 3DS family,
 // 80 MB on the Old 3DS / 2DS. Dev builds show it once when force-low-memory.txt is in the data folder.
-bool Port::LowMemoryStop()
+//
+// Why a console ends up in the smaller mode is not known yet. Luma3DS's PM (sysmodules/pm, launch.c) lowers the
+// application's memory limit for a "Legacy" title (64 MB for most homebrew CIAs, the Homebrew Launcher's hosts, the
+// system's own apps) before it loads it, and puts it back (process_monitor.c, cleanupProcess) only when that title has
+// become the running application and then quits. A title asking for 124 MB never sets the limit, it takes what is
+// there: a Legacy launch that fails between the two would leave every later title in 64 MB until a restart, which
+// fits what is seen (exactly 64 MB, not the 80 of this RSF's old mode; reopening from HOME does not help). Unproven:
+// MemoryReport's FROM and LIMIT are there to tell the cases apart.
+const char *Port::MemoryReport()
+{
+    static char report[96];
+    if (report[0])
+        return report;
+    s64 limit = 0;
+    Handle reslimit = 0;
+    if (R_SUCCEEDED(svcGetResourceLimit(&reslimit, CUR_PROCESS_HANDLE))) {
+        ResourceLimitType type = RESLIMIT_COMMIT;
+        svcGetResourceLimitLimitValues(&limit, reslimit, &type, 1);
+        svcCloseHandle(reslimit);
+    }
+    // An application jump (libctru's chainloader, FBI's "Launch title", the updater's restart) hands over an argument
+    // with the sender's title ID; a launch from HOME normally none.
+    static u8 param[0x300];
+    u8 hmac[0x20];
+    u64 sender    = 0;
+    bool received = false;
+    char from[20] = "NONE";
+    if (R_SUCCEEDED(APT_ReceiveDeliverArg(param, sizeof(param), hmac, &sender, &received)) && received)
+        snprintf(from, sizeof(from), "%016llX", (unsigned long long)sender);
+    snprintf(report, sizeof(report), "MEM %u MB, LIMIT %u MB, TYPE %u, FROM %s", (unsigned)(osGetMemRegionSize(MEMREGION_APPLICATION) >> 20),
+             (unsigned)(limit >> 20), (unsigned)OS_KernelConfig->app_memtype, from);
+    return report;
+}
+
+bool Port::LowMemoryStop(bool storageFailed)
 {
     bool isNew = false;
     APT_CheckNew3DS(&isNew);
     const u32 expected = (isNew ? 124u : 80u) << 20;
     const u32 actual   = osGetMemRegionSize(MEMREGION_APPLICATION);
-    bool low           = actual < expected;
+    const bool smaller = actual < expected;
+    bool low           = smaller || storageFailed;
 #if MANIA_DEV_TOOLS
     if (FILE *forced = fopen("sdmc:/3ds/Sonic Mania 3DS/force-low-memory.txt", "rb")) {
         fclose(forced);
@@ -211,9 +246,13 @@ bool Port::LowMemoryStop()
     if (!low)
         return false;
     char mode[200];
-    snprintf(mode, sizeof(mode), Tr("THE CONSOLE STARTED THE GAME IN ITS %u MB MODE INSTEAD OF %u MB."), (unsigned)(actual >> 20),
-             (unsigned)(expected >> 20));
-    const char *lines[3] = { mode, Tr("TURN THE CONSOLE OFF AND ON, THEN OPEN THE GAME AGAIN."), "" };
+    if (smaller)
+        snprintf(mode, sizeof(mode), Tr("THE CONSOLE STARTED THE GAME IN ITS %u MB MODE INSTEAD OF %u MB."), (unsigned)(actual >> 20),
+                 (unsigned)(expected >> 20));
+    else
+        snprintf(mode, sizeof(mode), "%s", Tr("THE GAME COULD NOT RESERVE ITS MEMORY."));
+    // The report as the last line: a photo of this screen says what the console did (see MemoryReport)
+    const char *lines[3] = { mode, Tr("TURN THE CONSOLE OFF AND ON, THEN OPEN THE GAME AGAIN."), MemoryReport() };
     BottomUi::Ask(Tr("NOT ENOUGH MEMORY"), lines, 3, Tr("EXIT"), NULL);
     return true;
 }
