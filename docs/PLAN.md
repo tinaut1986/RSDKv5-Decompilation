@@ -251,3 +251,9 @@ So the GPU order is: **tile layers** (largest everywhere), **Special Stage 3D** 
   refuses, the screen says so with its code and the old power off and on advice.
 - 2026-11-30 (`feat/low-memory-autorestart`): RESTART goes by itself after a 5 s countdown in its label
   (`BottomUi::Ask`'s autoSeconds); EXIT (B) stops it. Checked on the New 3DS and the Old 2DS.
+- 2026-11-30 (`fix/video-black`): on a New 3DS the converted videos flickered black with 3D on, looked wrong
+  without it and, after a video, stayed black (Discord, KrystalKlarity; reproduced on the owner's New 3DS with her
+  files, identical to ours). `SITE VIDSHOT` showed the Y2R slots all zero (`SET y2r 0`, the CPU, lit them): `EndY2R`
+  took `svcWaitSynchronization`'s timeout (0x09401BFE, positive) for the end, so ConversionDone said "over" while Y2R
+  wrote, and the slot was shown and its cache lines dropped too early. Fixed, and the slot is flushed before the DMA.
+  SHOT now invalidates the framebuffer's cache lines before reading them (CTR-3D e78aca3).

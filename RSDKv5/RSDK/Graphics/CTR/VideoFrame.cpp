@@ -6,6 +6,7 @@
 #include <3ds.h>
 #include <stdlib.h>
 #include <string.h>
+#include <stdio.h>
 
 using namespace RSDK;
 
@@ -191,8 +192,11 @@ bool EndY2R(s64 waitNs)
 {
     if (!sY2RBusy)
         return true;
+    // Only 0 is "signalled": a timeout is 0x09401BFE, which R_FAILED takes for a success, so ConversionDone (no wait)
+    // said "over" while Y2R was still writing; the slot was shown and its lines dropped from the cache too early, and
+    // the New 3DS showed black frames (2026-11-30).
     const Result rc = svcWaitSynchronization(sY2REnd, waitNs);
-    if (R_FAILED(rc)) {
+    if (rc != 0) {
         if (waitNs == 0)
             return false; // still running
         Y2RU_StopConversion(); // no answer in time: the frame is lost, the rest of the video goes through the CPU
@@ -224,6 +228,8 @@ void CloseY2R()
 // borders) and the conversion started; WaitConversion / ConversionDone tell when it is over. False: not started.
 bool ConvertY2R(const Frame &p, uint16 *dst, int32 oy)
 {
+    if (!VideoFrame::useY2R)
+        return false;
     if (p.width != VideoFrame::W || (p.height & 7) || p.shiftX != 1 || p.shiftY != 1 || !OpenY2R())
         return false;
     const int32 cw = p.width >> 1, ch = p.height >> 1;
@@ -261,6 +267,10 @@ bool ConvertY2R(const Frame &p, uint16 *dst, int32 oy)
     svcFlushProcessDataCache(CUR_PROCESS_HANDLE, (u32)sStaging, ySize + 2 * cSize);
     uint16 *out    = dst + oy * VideoFrame::W;
     const u32 outN = (u32)(p.width * p.height * 2);
+    // The destination out of the cache too: the slot's black (Slot's memset) or a CPU-converted frame leaves dirty
+    // lines there, and written back after the DMA they put zeros over the picture. The New 3DS's L2 cache kept them
+    // long enough: its converted videos came out black, the Old 2DS's did not (2026-11-30).
+    svcFlushProcessDataCache(CUR_PROCESS_HANDLE, (u32)out, outN);
 
     const bool ok = R_SUCCEEDED(Y2RU_SetConversionParams(&params)) && R_SUCCEEDED(Y2RU_SetSendingY(sy, ySize, (s16)p.width, 0))
                     && R_SUCCEEDED(Y2RU_SetSendingU(su, cSize, (s16)cw, 0)) && R_SUCCEEDED(Y2RU_SetSendingV(sv, cSize, (s16)cw, 0))
@@ -445,6 +455,25 @@ void VideoFrame::ResetStats()
     sConvertTicks = 0;
     sConversions  = 0;
     sY2RFrames    = 0;
+}
+
+bool VideoFrame::useY2R = true;
+
+int32 VideoFrame::DumpShown(const char *path)
+{
+    const int32 shown = sShown;
+    if (shown < 0 || !sSlots[shown])
+        return -1;
+    const uint16 *pic = sSlots[shown];
+    int32 lit = 0;
+    for (int32 i = 0; i < W * H; ++i) lit += pic[i] != 0;
+    if (FILE *f = fopen(path, "wb")) {
+        const uint32 head[3] = { W, H, 2 };
+        fwrite(head, sizeof(head), 1, f);
+        fwrite(pic, sizeof(uint16), W * H, f);
+        fclose(f);
+    }
+    return lit;
 }
 
 uint64 VideoFrame::ConvertTicks() { return sConvertTicks; }

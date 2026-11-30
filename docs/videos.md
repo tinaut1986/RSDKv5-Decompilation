@@ -39,6 +39,11 @@ played from the pack, a few frames a second, until the owner noticed.)
   converted videos): the planes are copied without the decoder's borders (~0.5 ms) and the conversion runs while the
   thread decodes the next frame; a frame is queued once it is done. Anything else (the pack's 1024x512 videos) is
   scaled to fit on the CPU (~19 ms a frame). Y2R needs ~6 ms for 400x200 on a 2DS; the CPU path took 10-12 ms.
+  A conversion is over only when its end event is signalled (`svcWaitSynchronization` returns 0: a timeout is a
+  positive code that `R_FAILED` passes), and the slot is flushed from the CPU's cache before Y2R writes it. Without
+  both, the New 3DS (its L2 cache) showed converted videos black or flickering, the Old 2DS did not (2026-11-30).
+  Dev tools: `SITE VIDSHOT` dumps the shown slot (`debug/shot-video.raw`, how much of it is lit), `SET y2r 0` converts
+  on the CPU.
 - **The clock** is the real time, pulled gently (5 % a pass) towards the music's position (`GetVideoStreamPos`, which on
   the 3DS is what the mixer plays, `CtrMusicPos`). The music's position moves in steps of a mixer buffer (23 ms, at
   times several at once): followed as it is, two 41.7 ms frames came due in one pass and one was lost (340 of the
