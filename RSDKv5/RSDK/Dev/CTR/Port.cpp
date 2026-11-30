@@ -259,7 +259,8 @@ bool Port::LowMemoryStop(bool storageFailed)
         return true;
     }
     const char *lines[3] = { mode, Tr("RESTART RESTARTS THE CONSOLE STRAIGHT INTO THE GAME, WITH ITS FULL MEMORY."), MemoryReport() };
-    if (BottomUi::Ask(Tr("NOT ENOUGH MEMORY"), lines, 3, Tr("RESTART"), Tr("EXIT")) != 1)
+    // RESTART by itself after a few seconds (the player only has to wait); EXIT stops it
+    if (BottomUi::Ask(Tr("NOT ENOUGH MEMORY"), lines, 3, Tr("RESTART"), Tr("EXIT"), NULL, 5) != 1)
         return true;
     const Result res = RebootIntoGame();
     char code[120];
