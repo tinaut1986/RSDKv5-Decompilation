@@ -60,10 +60,19 @@ bool Update_IsNewer(const char *candidate, const char *installed) {
   if (a.rank != b.rank) return a.rank > b.rank;
   return a.pre && a.experiment > b.experiment;
 }
-bool Update_AllowedDownloadUrl(const char *url) {
-  const char *prefix = "https://github.com/" UPDATE_REPOSITORY "/releases/download/";
-  return url && !strncmp(url, prefix, strlen(prefix));
+static const char *const kRepositories[] = UPDATE_REPOSITORY_NAMES;
+// The repository part of a release download URL, or NULL if it is not one of ours.
+static const char *download_path(const char *url) {
+  static const char host[] = "https://github.com/", path[] = "/releases/download/";
+  if (!url || strncmp(url, host, sizeof(host) - 1)) return NULL;
+  url += sizeof(host) - 1;
+  for (size_t i = 0; i < sizeof(kRepositories) / sizeof(*kRepositories); i++) {
+    size_t n = strlen(kRepositories[i]);
+    if (!strncmp(url, kRepositories[i], n) && !strncmp(url + n, path, sizeof(path) - 1)) return url + n + sizeof(path) - 1;
+  }
+  return NULL;
 }
+bool Update_AllowedDownloadUrl(const char *url) { return download_path(url) != NULL; }
 static bool text(json_t *o, const char *key, char *dst, size_t cap) {
   json_t *v = json_object_get(o, key);
   if (!json_is_string(v) || json_string_length(v) >= cap ||
@@ -79,13 +88,14 @@ static bool candidate(json_t *o, int pre, bool homebrew, UpdateRelease *out) {
   const char *v = tag[0] == 'v' ? tag + 1 : tag;
   char name[96], expected[512];
   snprintf(name, sizeof(name), "sonic-mania-3ds-v%s.%s", v, homebrew ? "3dsx" : "cia");
-  snprintf(expected, sizeof(expected), "https://github.com/" UPDATE_REPOSITORY "/releases/download/%s/%s", tag, name);
+  snprintf(expected, sizeof(expected), "%s/%s", tag, name); // after the repository part (download_path)
   json_t *assets = json_object_get(o, "assets"), *a; size_t i; bool found = false;
   if (!json_is_array(assets)) return false;
   json_array_foreach(assets, i, a) {
     char n[96], url[512], digest[80];
     if (!text(a, "name", n, sizeof(n)) || strcmp(n, name)) continue;
-    if (found || !text(a, "browser_download_url", url, sizeof(url)) || strcmp(url, expected) ||
+    if (found || !text(a, "browser_download_url", url, sizeof(url)) ||
+        !download_path(url) || strcmp(download_path(url), expected) ||
         !text(a, "digest", digest, sizeof(digest)) || strlen(digest) != 71 || strncmp(digest, "sha256:", 7)) return false;
     json_t *s = json_object_get(a, "size");
     if (!json_is_integer(s) || json_integer_value(s) < 4096 || json_integer_value(s) > UPDATE_MAX_FILE) return false;
