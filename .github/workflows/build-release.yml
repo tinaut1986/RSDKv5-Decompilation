@@ -144,7 +144,8 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.vars.outputs.tag }}
-          name: ${{ steps.vars.outputs.channel }} ${{ steps.vars.outputs.tag }}
+          # The title is for search engines and links; the in-game updater reads only tag_name and the assets.
+          name: Sonic Mania 3DS ${{ steps.vars.outputs.tag }}${{ steps.vars.outputs.prerelease == 'true' && ' (beta)' || '' }}
           draft: false
           prerelease: ${{ steps.vars.outputs.prerelease == 'true' }}
           # /releases/latest must be the stable one, not a beta.
