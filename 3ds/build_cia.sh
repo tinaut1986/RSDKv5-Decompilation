@@ -23,8 +23,12 @@ esac
 mkdir -p out
 rm -rf out/*
 
-# make banner
-"$BANNERTOOL" makebanner -i ./banner.png -a ./jingle.wav -o out/banner.bnr
+# make banner: the 3D one (tools/banner3d, built from the title screen) when it is there, else the flat picture
+if [ -f ./banner.cgfx ]; then
+    "$BANNERTOOL" makebanner -ci ./banner.cgfx -a ./jingle.wav -o out/banner.bnr
+else
+    "$BANNERTOOL" makebanner -i ./banner.png -a ./jingle.wav -o out/banner.bnr
+fi
 
 # The version (build_3ds.sh exports it): in the SMDH's long description and as the title's version (major.minor.micro,
 # 6/6/4 bits), so FBI and the HOME menu's data management show it.
