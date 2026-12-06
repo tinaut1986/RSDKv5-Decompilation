@@ -43,6 +43,13 @@ bool RenderDevice::Init()
     videoSettings.windowWidth  = 1920;
     videoSettings.windowHeight = 1080;
     flags |= SDL_WINDOW_FULLSCREEN;
+#elif RETRO_PLATFORM == RETRO_VITA
+    // The rear touchpad would press things by accident while holding the console.
+    SDL_setenv("VITA_DISABLE_TOUCH_BACK", "1", 1);
+    videoSettings.windowed     = false;
+    videoSettings.windowWidth  = 960;
+    videoSettings.windowHeight = 544;
+    flags |= SDL_WINDOW_FULLSCREEN;
 #endif
 
     SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "nearest");
@@ -93,6 +100,56 @@ void RenderDevice::CopyFrameBuffer()
 
         SDL_UnlockTexture(screenTexture[s]);
     }
+
+#if RETRO_PLATFORM == RETRO_VITA
+    // Dev screenshot: when debug/shot.req exists in the data folder, the next frame goes to debug/shot.raw
+    // (u16 width, u16 height, then RGB565 rows) and the request is deleted. tools/vita-shot.py makes a PNG of it.
+    // Polled twice a second; works in Vita3K and on the console (over FTP) alike.
+    static int32 shotPoll = 0;
+    if (++shotPoll >= 30) {
+        shotPoll = 0;
+        char req[0x100], out[0x100];
+        // debug/scene.txt "category index": load that scene (as the 3DS build's SITE SCENE), then the file goes
+        sprintf_s(req, sizeof(req), "%sdebug/scene.txt", SKU::userFileDir);
+        if (FILE *f = fopen(req, "r")) {
+            int32 cat = -1, pos = -1;
+            int32 got = fscanf(f, "%d %d", &cat, &pos);
+            fclose(f);
+            remove(req);
+            if (got == 2 && cat >= 0 && cat < sceneInfo.categoryCount) {
+                sceneInfo.activeCategory = cat;
+                sceneInfo.listPos        = sceneInfo.listCategory[cat].sceneOffsetStart + pos;
+                sceneInfo.state          = ENGINESTATE_LOAD;
+            }
+        }
+        sprintf_s(req, sizeof(req), "%sdebug/shot.req", SKU::userFileDir);
+        FILE *f = fopen(req, "rb");
+        if (f) {
+            fclose(f);
+            remove(req);
+            sprintf_s(out, sizeof(out), "%sdebug/shot.raw", SKU::userFileDir);
+            FILE *o = fopen(out, "wb");
+            if (o) {
+                uint16 size[2] = { (uint16)screens[0].size.x, (uint16)SCREEN_YSIZE };
+                fwrite(size, sizeof(size), 1, o);
+                uint16 *frameBuffer = screens[0].frameBuffer;
+                for (int32 y = 0; y < SCREEN_YSIZE; ++y) {
+                    fwrite(frameBuffer, sizeof(uint16), screens[0].size.x, o);
+                    frameBuffer += screens[0].pitch;
+                }
+                fclose(o);
+            }
+            sprintf_s(out, sizeof(out), "%sdebug/state.txt", SKU::userFileDir);
+            o = fopen(out, "w");
+            if (o) {
+                SceneListEntry *entry = sceneInfo.listData ? &sceneInfo.listData[sceneInfo.listPos] : NULL;
+                fprintf(o, "scene %d %d %s state %d timer %d\n", sceneInfo.activeCategory, sceneInfo.listPos,
+                        entry ? entry->name : "-", sceneInfo.state, sceneInfo.timeCounter);
+                fclose(o);
+            }
+        }
+    }
+#endif
 }
 
 void RenderDevice::FlipScreen()

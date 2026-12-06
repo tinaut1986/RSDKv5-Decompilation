@@ -330,8 +330,8 @@ bool32 RSDK::OpenDataFile(FileInfo *info, const char *filename)
             if (!info->iocache)
               info->iocache = (uint8*)malloc(bufSize);
             setvbuf(info->file, (char*)info->iocache, _IOFBF, bufSize);
-            fSeek(info->file, file->offset, SEEK_SET);
 #endif
+            fSeek(info->file, file->offset, SEEK_SET);
         }
         else {
             // a bit of a hack, but it is how it is in the original

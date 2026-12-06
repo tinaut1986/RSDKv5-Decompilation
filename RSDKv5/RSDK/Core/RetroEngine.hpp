@@ -92,6 +92,7 @@ enum GameRegions {
 #define RETRO_ANDROID (7)
 #define RETRO_UWP     (8)
 #define RETRO_3DS     (9)
+#define RETRO_VITA    (10)
 
 // ============================
 // PLATFORMS (used mostly in legacy but could come in handy here)
@@ -145,6 +146,9 @@ enum GameRegions {
 #define RETRO_DEVICETYPE (RETRO_STANDARD)
 #elif defined __3DS__
 #define RETRO_PLATFORM   (RETRO_3DS)
+#define RETRO_DEVICETYPE (RETRO_STANDARD)
+#elif defined __vita__
+#define RETRO_PLATFORM   (RETRO_VITA)
 #define RETRO_DEVICETYPE (RETRO_STANDARD)
 #else
 #define RETRO_PLATFORM   (RETRO_WIN)
@@ -439,6 +443,23 @@ enum GameRegions {
 #else
 #error RSDK_USE_CTR must be defined.
 #endif
+
+#elif RETRO_PLATFORM == RETRO_VITA
+// First step: the stock software renderer shown through SDL2 (as SonicMastr's port did).
+#if defined RSDK_USE_SDL2
+#undef RETRO_RENDERDEVICE_SDL2
+#define RETRO_RENDERDEVICE_SDL2 (1)
+#undef RETRO_AUDIODEVICE_SDL2
+#define RETRO_AUDIODEVICE_SDL2 (1)
+#undef RETRO_INPUTDEVICE_SDL2
+#define RETRO_INPUTDEVICE_SDL2 (1)
+#else
+#error RSDK_USE_SDL2 must be defined.
+#endif
+
+#undef RETRO_INPUTDEVICE_KEYBOARD
+#define RETRO_INPUTDEVICE_KEYBOARD (0)
+#undef RETRO_USING_MOUSE
 #endif
 
 #if RETRO_PLATFORM == RETRO_3DS
@@ -515,7 +536,7 @@ enum GameRegions {
 #elif RETRO_PLATFORM == RETRO_iOS
 
 #include "cocoaHelpers.hpp"
-#elif RETRO_PLATFORM == RETRO_LINUX || RETRO_PLATFORM == RETRO_SWITCH
+#elif RETRO_PLATFORM == RETRO_LINUX || RETRO_PLATFORM == RETRO_SWITCH || RETRO_PLATFORM == RETRO_VITA
 
 #if RETRO_AUDIODEVICE_PORT
 #include <portaudio.h>

@@ -397,7 +397,7 @@ void LinkGameLogic(EngineInfo info);
 // ORIGINAL CLASS
 
 // Windows.h already included by master header
-#if !(RETRO_PLATFORM == RETRO_WIN || RETRO_PLATFORM == RETRO_SWITCH || RETRO_PLATFORM == RETRO_3DS)
+#if !(RETRO_PLATFORM == RETRO_WIN || RETRO_PLATFORM == RETRO_SWITCH || RETRO_PLATFORM == RETRO_3DS || RETRO_PLATFORM == RETRO_VITA)
 #include <dlfcn.h>
 #endif
 
@@ -443,7 +443,7 @@ public:
 #endif
 
 
-#if RETRO_PLATFORM == RETRO_3DS
+#if RETRO_PLATFORM == RETRO_3DS || RETRO_PLATFORM == RETRO_VITA
     // do nothing for 3ds
     static inline Handle Open(std::string path) { return NULL; }
 #else
@@ -519,7 +519,7 @@ public:
 
     static inline void Close(Handle handle)
     {
-#if RETRO_PLATFORM == RETRO_3DS
+#if RETRO_PLATFORM == RETRO_3DS || RETRO_PLATFORM == RETRO_VITA
         return;
 #else
         if (handle)
@@ -533,7 +533,7 @@ public:
 
     static inline void *GetSymbol(Handle handle, const char *symbol)
     {
-#if RETRO_PLATFORM == RETRO_3DS
+#if RETRO_PLATFORM == RETRO_3DS || RETRO_PLATFORM == RETRO_VITA
         return NULL;
 #else
         if (!handle)
@@ -548,7 +548,7 @@ public:
 
     static inline char *GetError()
     {
-#if RETRO_PLATFORM == RETRO_3DS
+#if RETRO_PLATFORM == RETRO_3DS || RETRO_PLATFORM == RETRO_VITA
         return NULL;
 #else
 #if RETRO_PLATFORM == RETRO_WIN
