@@ -24,7 +24,7 @@ uint16 RSDK::LoadSpriteAnimation(const char *filePath, uint8 scope)
             return i;
     }
 
-#if RETRO_PLATFORM == RETRO_3DS
+#if RETRO_PLATFORM == RETRO_3DS || RETRO_PLATFORM == RETRO_VITA
     TicksTo timed(readerStats.animTicks);
     ++readerStats.anims;
 #endif

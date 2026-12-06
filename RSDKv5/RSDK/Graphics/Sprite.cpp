@@ -183,7 +183,7 @@ uint8 TraceGifPrefix(uint32 *prefix, int32 code, int32 clearCode)
 
     return code;
 }
-#if RETRO_PLATFORM == RETRO_3DS
+#if RETRO_PLATFORM == RETRO_3DS || RETRO_PLATFORM == RETRO_VITA
 bool gifCheck; // SITE SET gifcheck 1: every sheet decoded both ways and compared (the log says where they differ)
 
 // The engine's decoder (ReadGifLine and below, after giflib) walks every new code's whole prefix chain twice to find
@@ -311,7 +311,7 @@ static bool DecodeGifFast(ImageGIF *image, int32 width, int32 height, bool32 int
 
 void ReadGifPictureData(ImageGIF *image, int32 width, int32 height, bool32 interlaced, uint8 *pixels)
 {
-#if RETRO_PLATFORM == RETRO_3DS
+#if RETRO_PLATFORM == RETRO_3DS || RETRO_PLATFORM == RETRO_VITA
     TicksTo timedDecode(readerStats.gifDecodeTicks);
     if (DecodeGifFast(image, width, height, interlaced, pixels)) {
         ++readerStats.gifFast;
@@ -333,7 +333,10 @@ void ReadGifPictureData(ImageGIF *image, int32 width, int32 height, bool32 inter
             if (fast[i] != pixels[i]) {
                 ++readerStats.gifMismatch;
                 PrintLog(PRINT_NORMAL, "gifcheck: %dx%d differs at pixel %u (fast %u, engine %u)", width, height, i, fast[i], pixels[i]);
-#if MANIA_DEV_TOOLS
+#if RETRO_PLATFORM == RETRO_VITA
+                DEV_LOG("gifcheck: %dx%d sheet differs at pixel %u (fast %u, engine %u)", width, height, (unsigned)i, fast[i], pixels[i]);
+#endif
+#if RETRO_PLATFORM == RETRO_3DS && MANIA_DEV_TOOLS
                 DevTools::Log("gifcheck: %dx%d sheet differs at pixel %u (fast %u, engine %u)", width, height, (unsigned)i, fast[i], pixels[i]);
 #endif
                 break;
@@ -1089,7 +1092,7 @@ uint16 RSDK::LoadSpriteSheet(const char *filename, uint8 scope)
     if (id >= SURFACE_COUNT)
         return -1;
 
-#if RETRO_PLATFORM == RETRO_3DS
+#if RETRO_PLATFORM == RETRO_3DS || RETRO_PLATFORM == RETRO_VITA
     TicksTo timed(readerStats.gifTicks);
     ++readerStats.gifs;
 #endif
@@ -1127,7 +1130,7 @@ uint16 RSDK::LoadSpriteSheet(const char *filename, uint8 scope)
 #endif
         image.pixels = surface->pixels;
         image.Load(NULL, false);
-#if RETRO_PLATFORM == RETRO_3DS
+#if RETRO_PLATFORM == RETRO_3DS || RETRO_PLATFORM == RETRO_VITA
         readerStats.gifKB += (unsigned long)((surface->width * surface->height) >> 10);
 #endif
 

@@ -11,9 +11,12 @@
 
 using namespace RSDK;
 
+extern bool gifCheck; // Sprite.cpp: every sprite sheet decoded by both GIF decoders and compared (the log says where not)
+
 bool VitaDev::gpu    = true;
 bool VitaDev::record = true;
 bool VitaDev::gpu3d  = false;
+bool VitaDev::wholeFiles = true;
 
 namespace
 {
@@ -33,7 +36,10 @@ void ReadSwitches()
     char name[32];
     int value;
     while (fscanf(f, "%31s %d", name, &value) == 2) {
-        bool *sw = !strcmp(name, "gpu") ? &VitaDev::gpu : !strcmp(name, "record") ? &VitaDev::record : !strcmp(name, "gpu3d") ? &VitaDev::gpu3d : NULL;
+        bool *sw = !strcmp(name, "gpu") ? &VitaDev::gpu : !strcmp(name, "record") ? &VitaDev::record : !strcmp(name, "gpu3d") ? &VitaDev::gpu3d
+                   : !strcmp(name, "whole") ? &VitaDev::wholeFiles
+                   : !strcmp(name, "gifcheck") ? &gifCheck
+                                            : NULL;
         if (sw) {
             *sw = value != 0;
             VitaDev::Log("switch %s %d", name, value);

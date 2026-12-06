@@ -3,7 +3,7 @@
 
 // The Vita build's developer switches and log. Files in the data folder (ux0:data/SonicMania/), polled twice a second
 // by the render device, drive it from a PC over FTP or in Vita3K (see docs/vita.md):
-//   debug/gpu.txt     "gpu 0|1", "record 0|1", "gpu3d 0|1" lines: the renderer switches (the file is deleted once read)
+//   debug/gpu.txt     "gpu 0|1", "record 0|1", "gpu3d 0|1", "whole 0|1", "gifcheck 0|1" lines: the renderer switches (the file is deleted once read)
 //   debug/scene.txt   "category index": load that scene
 //   debug/shot.req    the next presented picture to debug/shot.raw (u16 w, u16 h, RGB565) and debug/state.txt
 // The log is debug/gpu-log.txt (DEV_LOG).
@@ -18,6 +18,9 @@ namespace VitaDev
 extern bool gpu;    // frames drawn by the GPU renderer (GpuRender); off: replayed by the software renderer
 extern bool record; // frames recorded at all (GpuFrame); off: the software renderer draws immediately, as before
 extern bool gpu3d;  // 3D scenes as model instances (GpuScene3D); off: the engine's own faces (drawn by the GPU anyway)
+// A pack's file read whole with one read when it is opened and decrypted there at once (Reader.cpp, as the 3DS); off:
+// the engine's way, a FILE read a few bytes at a time and decrypted byte by byte as it is read
+extern bool wholeFiles;
 
 void Log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 

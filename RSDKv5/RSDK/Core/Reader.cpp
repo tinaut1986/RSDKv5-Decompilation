@@ -1,5 +1,11 @@
 #include "RSDK/Core/RetroEngine.hpp"
 #include "RSDK/Dev/CTR/Upstream.hpp"
+#if RETRO_PLATFORM == RETRO_VITA
+#include "RSDK/Graphics/Vita/VitaDev.hpp"
+#include <psp2/io/fcntl.h>
+#include <strings.h>
+#include <psp2/kernel/processmgr.h>
+#endif
 
 using namespace RSDK;
 
@@ -294,6 +300,49 @@ static bool LoadPackFileWhole(FileInfo *info, const char *packName, int32 offset
 }
 #endif
 
+#if RETRO_PLATFORM == RETRO_VITA
+ReaderStats readerStats;
+unsigned long long VitaNowUs() { return (unsigned long long)sceKernelGetProcessTimeWide(); }
+
+// As the 3DS (LoadPackFileWhole above): the engine reads a file a few bytes at a time through a FILE it opens anew on
+// the pack for every file, and decrypts each byte as it reads it. A pack's file is read whole here with one read on a
+// handle kept open for the run, then decrypted at once (OpenDataFile); CloseFile frees it (iocache). A video is read a
+// little at a time while it plays, so it keeps the FILE, as does a file over 32 MB or a malloc that fails.
+static bool LoadPackFileWhole(FileInfo *info, const char *packName, const char *filename, int32 offset, int32 size)
+{
+    const size_t len = strlen(filename);
+    if (!VitaDev::wholeFiles || size <= 0 || size > 32 * 1024 * 1024 || (len > 4 && !strcasecmp(filename + len - 4, ".ogv")))
+        return false;
+    static SceUID sPack = -1;
+    static char sPackName[0x100];
+    if (strcmp(sPackName, packName)) {
+        if (sPack >= 0)
+            sceIoClose(sPack);
+        sPack = sceIoOpen(packName, SCE_O_RDONLY, 0);
+        snprintf(sPackName, sizeof(sPackName), "%s", packName);
+    }
+    if (sPack < 0)
+        return false;
+    uint8 *buf = (uint8 *)malloc((size_t)size);
+    if (!buf)
+        return false;
+    const SceInt64 t0 = sceKernelGetProcessTimeWide();
+    const int got     = sceIoPread(sPack, buf, (SceSize)size, (SceOff)offset);
+    readerStats.readUs += sceKernelGetProcessTimeWide() - t0;
+    if (got != size) {
+        free(buf);
+        return false;
+    }
+    info->iocache         = buf;
+    info->file            = (FileIO *)buf;
+    info->fileBuffer      = buf;
+    info->usingFileBuffer = true;
+    ++readerStats.wholeFiles;
+    readerStats.wholeKB += (unsigned long)(size >> 10);
+    return true;
+}
+#endif
+
 bool32 RSDK::OpenDataFile(FileInfo *info, const char *filename)
 {
     char hashBuffer[0x400];
@@ -312,8 +361,15 @@ bool32 RSDK::OpenDataFile(FileInfo *info, const char *filename)
         if (!file->useFileBuffer && LoadPackFileWhole(info, dataPacks[file->packID].name, file->offset, file->size)) {
         }
         else
+#elif RETRO_PLATFORM == RETRO_VITA
+        if (!file->useFileBuffer && LoadPackFileWhole(info, dataPacks[file->packID].name, filename, file->offset, file->size)) {
+        }
+        else
 #endif
         if (!file->useFileBuffer) {
+#if RETRO_PLATFORM == RETRO_VITA
+            ++readerStats.streamed;
+#endif
             info->file = fOpen(dataPacks[file->packID].name, "rb");
             if (!info->file) {
                 PrintLog(PRINT_NORMAL, "File not found (Unable to open datapack): %s", filename);
@@ -353,12 +409,18 @@ bool32 RSDK::OpenDataFile(FileInfo *info, const char *filename)
             info->eKeyPosA    = 0;
             info->eKeyPosB    = 8;
             info->eNybbleSwap = false;
-#if RETRO_PLATFORM == RETRO_3DS
+#if RETRO_PLATFORM == RETRO_3DS || RETRO_PLATFORM == RETRO_VITA
             // A file read whole into its own buffer is decrypted there once: the engine decrypted it a byte at a time
             // as it read (a call per ReadInt8), 2-4 s of a load. Then it reads as plain data; Seek_Set's re-keying is
             // skipped with it. (Not a pack held in memory: that buffer is shared.)
             if (info->usingFileBuffer && info->iocache && info->fileBuffer == info->iocache) {
+#if RETRO_PLATFORM == RETRO_VITA
+                const SceInt64 t0 = sceKernelGetProcessTimeWide();
+#endif
                 DecryptBytes(info, info->iocache, (size_t)info->fileSize);
+#if RETRO_PLATFORM == RETRO_VITA
+                readerStats.decryptUs += sceKernelGetProcessTimeWide() - t0;
+#endif
                 info->encrypted = false;
             }
 #endif
