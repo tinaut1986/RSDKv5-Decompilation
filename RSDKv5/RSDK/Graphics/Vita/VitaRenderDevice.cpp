@@ -6,6 +6,7 @@
 #include "RSDK/Dev/CTR/DevTools.hpp"
 
 #include <psp2/display.h>
+#include <psp2/power.h>
 #include <psp2/kernel/processmgr.h>
 #include <psp2/kernel/sysmem.h>
 
@@ -224,6 +225,11 @@ void SetYUV(int32 width, int32 height, const uint8 *yPlane, const uint8 *uPlane,
 bool RenderDevice::Init()
 {
     // The rear touchpad would press things by accident while holding the console.
+    // The clocks homebrew games run at (the system starts apps at 333 MHz CPU, 111 MHz GPU).
+    scePowerSetArmClockFrequency(444);
+    scePowerSetBusClockFrequency(222);
+    scePowerSetGpuClockFrequency(222);
+    scePowerSetGpuXbarClockFrequency(166);
     SDL_setenv("VITA_DISABLE_TOUCH_BACK", "1", 1);
     SDL_InitSubSystem(SDL_INIT_EVENTS);
 
@@ -276,8 +282,38 @@ void RenderDevice::FlipScreen()
     }
 
     const bool shot      = VitaDev::Poll();
+    const uint64_t flipStart = sceKernelGetProcessTimeWide();
+    static uint64_t lastFlipEnd, sumGame, sumPresent, sumEnd; // dev timings (us, the 5 s window)
+    if (lastFlipEnd)
+        sumGame += flipStart - lastFlipEnd;
     const bool drawnByGpu = GpuFrame::Present(); // the frame's recorded commands: into the GPU's picture, or replayed
+    const uint64_t presentEnd = sceKernelGetProcessTimeWide();
+    sumPresent += presentEnd - flipStart;
     const float dim      = videoSettings.dimMax * videoSettings.dimPercent;
+    // Every 5 s to the log: frames shown a second, how many the GPU drew, the last refusal, the scene.
+    {
+        static uint64_t since;
+        static unsigned frames, gpuFrames;
+        static const char *lastWhy;
+        const uint64_t now = sceKernelGetProcessTimeWide();
+        if (!since)
+            since = now;
+        ++frames;
+        if (drawnByGpu)
+            ++gpuFrames;
+        else if (GpuFrame::LastWhy())
+            lastWhy = GpuFrame::LastWhy();
+        if (now - since >= 5000000) {
+            SceneListEntry *entry = sceneInfo.listData ? &sceneInfo.listData[sceneInfo.listPos] : NULL;
+            VitaDev::Log("perf: %.1f fps, %u of %u frames on the GPU, last refusal %s, scene %s; ms a frame: game %.2f, present %.2f, gpu wait+flip %.2f",
+                         frames * 1e6 / (double)(now - since), gpuFrames, frames, lastWhy ? lastWhy : "-", entry ? entry->name : "-",
+                         sumGame / 1000.0 / frames, sumPresent / 1000.0 / frames, sumEnd / 1000.0 / frames);
+            sumGame = sumPresent = sumEnd = 0;
+            since  = now;
+            frames = gpuFrames = 0;
+            lastWhy            = NULL;
+        }
+    }
 
     if (!sGpu) {
         if (videoSettings.screenCount == 0 && sPicShown >= 0) {
@@ -300,6 +336,7 @@ void RenderDevice::FlipScreen()
             CpuPresent565(screens[0].frameBuffer, screens[0].size.x, SCREEN_YSIZE, screens[0].pitch, dim);
         if (shot)
             VitaDev::WriteShot(screens[0].frameBuffer, screens[0].size.x, SCREEN_YSIZE, screens[0].pitch);
+        lastFlipEnd = sceKernelGetProcessTimeWide();
         return;
     }
 
@@ -317,7 +354,10 @@ void RenderDevice::FlipScreen()
         PresentTexture(GpuRender::VitaPicture(), screens[0].size.x, SCREEN_YSIZE, true, dim);
     else if (SoftwareTexture(&tex))
         PresentTexture(&tex, screens[0].size.x, SCREEN_YSIZE, true, dim);
+    const uint64_t endStart = sceKernelGetProcessTimeWide();
     Gxm::EndDisplayScene();
+    lastFlipEnd = sceKernelGetProcessTimeWide();
+    sumEnd += lastFlipEnd - endStart;
 
     if (shot) {
         if (drawnByGpu) {

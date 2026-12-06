@@ -254,12 +254,29 @@ inline uint16 GetTile(uint16 layerID, int32 tileX, int32 tileY)
     return (uint16)-1;
 }
 
+#if RETRO_GPUFRAME
+// Rows [lo, hi) of each layer's tile map written since the GPU renderer last copied them (the Vita's keeps the maps
+// as textures): SetTile and CopyTileLayer note them; a scene load makes the renderer copy everything anyway.
+extern int32 layoutDirtyLo[LAYER_COUNT], layoutDirtyHi[LAYER_COUNT];
+inline void LayoutRowsChanged(int32 layerID, int32 lo, int32 hi)
+{
+    if (layoutDirtyLo[layerID] > lo)
+        layoutDirtyLo[layerID] = lo;
+    if (layoutDirtyHi[layerID] < hi)
+        layoutDirtyHi[layerID] = hi;
+}
+#endif
+
 inline void SetTile(uint16 layerID, int32 tileX, int32 tileY, uint16 tile)
 {
     if (layerID < LAYER_COUNT) {
         TileLayer *layer = &tileLayers[layerID];
-        if (tileX >= 0 && tileX < layer->xsize && tileY >= 0 && tileY < layer->ysize)
+        if (tileX >= 0 && tileX < layer->xsize && tileY >= 0 && tileY < layer->ysize) {
             layer->layout[tileX + (tileY << layer->widthShift)] = tile;
+#if RETRO_GPUFRAME
+            LayoutRowsChanged(layerID, tileY, tileY + 1);
+#endif
+        }
     }
 }
 

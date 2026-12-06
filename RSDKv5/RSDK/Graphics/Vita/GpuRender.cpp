@@ -77,8 +77,8 @@ const char *const kLayerF = "float4 main(float2 vUv : TEXCOORD0, float4 vColor :
                             "    if (uWrap.z > 0.5f && lo + hi > 509.5f)\n"
                             "        discard;\n"
                             "    float tile = lo + fmod(hi, 16.0f) * 256.0f;\n"
-                            "    float row = floor(tile * (1.0f / 64.0f));\n"
-                            "    float2 tp = float2(tile - row * 64.0f, row) * 16.0f + s + 0.5f;\n"
+                            "    float tileRow = floor(tile * (1.0f / 64.0f));\n"
+                            "    float2 tp = float2(tile - tileRow * 64.0f, tileRow) * 16.0f + s + 0.5f;\n"
                             "    float idx = tex2D(tiles, tp * (1.0f / 1024.0f)).x;\n"
                             "    if (idx < 0.5f / 255.0f)\n"
                             "        discard;\n" PALETTE_LOOKUP "}\n";
@@ -115,15 +115,16 @@ struct TilesetCopy {
 TilesetCopy sTiles[2];
 int32 sTilesCur;
 
-// Every layer's tile map: a cached shadow to notice changes, two GPU copies.
+// Every layer's tile map: two GPU copies, each with the rows it lacks (the engine notes the rows it writes:
+// layoutDirtyLo/Hi in Scene.hpp).
 struct LayoutTex {
-    uint16 *source;
-    int32 w, h, stride; // texels (stride: w rounded up to 8)
-    uint16 *shadow;
+    uint16 *source = NULL;
+    int32 w = 0, h = 0, stride = 0; // texels (stride: w rounded up to 8)
     Gxm::Block block[2];
     SceGxmTexture tex[2];
-    uint32 lastUse[2];
-    int32 cur;
+    uint32 lastUse[2] = {};
+    int32 dirtyLo[2] = {}, dirtyHi[2] = {};
+    int32 cur = 0;
 };
 LayoutTex sLayouts[LAYER_COUNT];
 
@@ -148,7 +149,12 @@ char sRefusal[160];
 
 void InitIndexTexture(SceGxmTexture *tex, void *data, SceGxmTextureFormat format, int32 w, int32 h, int32 strideBytes)
 {
-    sceGxmTextureInitLinearStrided(tex, data, format, w, h, strideBytes);
+    const int rc = sceGxmTextureInitLinearStrided(tex, data, format, w, h, strideBytes);
+    if (rc < 0) {
+        static int logged;
+        if (logged++ < 20)
+            DEV_LOG("gpurender: texture %dx%d stride %d format %08x at %p: 0x%08x", w, h, strideBytes, (unsigned)format, data, (unsigned)rc);
+    }
     sceGxmTextureSetMinFilter(tex, SCE_GXM_TEXTURE_FILTER_POINT);
     sceGxmTextureSetMagFilter(tex, SCE_GXM_TEXTURE_FILTER_POINT);
     sceGxmTextureSetUAddrMode(tex, SCE_GXM_TEXTURE_ADDR_CLAMP);
@@ -201,36 +207,32 @@ LayoutTex *Layout(TileLayer *layer)
     const int32 index = (int32)(layer - tileLayers);
     if (index < 0 || index >= LAYER_COUNT || !layer->layout)
         return NULL;
-    LayoutTex &l    = sLayouts[index];
-    const int32 w   = 1 << layer->widthShift, h = 1 << layer->heightShift;
-    const size_t n  = (size_t)w * h;
-    bool changed    = false;
-    if (l.source != layer->layout || l.w != w || l.h != h) {
+    LayoutTex &l  = sLayouts[index];
+    const int32 w = 1 << layer->widthShift, h = 1 << layer->heightShift;
+    if (l.source != layer->layout || l.w != w || l.h != h || !l.block[0].cpu || !l.block[1].cpu) {
         Gxm::Finish();
         for (int32 c = 0; c < 2; ++c) Gxm::Free(l.block[c]);
-        free(l.shadow);
-        memset(&l, 0, sizeof(l));
-        l.source = layer->layout;
-        l.w = w, l.h = h, l.stride = (w + 7) & ~7;
-        l.shadow = (uint16 *)malloc(n * 2);
+        l        = LayoutTex{};
+        l.stride = (w + 7) & ~7;
         for (int32 c = 0; c < 2; ++c) {
             l.block[c] = Gxm::Alloc(Gxm::POOL_LPDDR, (size_t)l.stride * h * 2, SCE_GXM_MEMORY_ATTRIB_READ, "mania_layout");
             if (!l.block[c].cpu)
                 return NULL;
             InitIndexTexture(&l.tex[c], l.block[c].cpu, SCE_GXM_TEXTURE_FORMAT_U8U8_GR, w, h, l.stride * 2);
+            l.dirtyLo[c] = 0, l.dirtyHi[c] = h;
         }
-        if (!l.shadow)
-            return NULL;
-        changed = true;
+        l.source = layer->layout;
+        l.w = w, l.h = h;
     }
-    else if (memcmp(l.shadow, layer->layout, n * 2))
-        changed = true;
-    if (changed) {
-        memcpy(l.shadow, layer->layout, n * 2);
+
+    if (l.dirtyLo[l.cur] < l.dirtyHi[l.cur]) {
+        // the copy in use is stale: bring the other one up to date (once the GPU is done with it) and switch
         l.cur = 1 - l.cur;
         Gxm::WaitCompleted(l.lastUse[l.cur]);
+        const int32 lo = l.dirtyLo[l.cur] < 0 ? 0 : l.dirtyLo[l.cur], hi = l.dirtyHi[l.cur] > h ? h : l.dirtyHi[l.cur];
         uint16 *dst = (uint16 *)l.block[l.cur].cpu;
-        for (int32 y = 0; y < h; ++y) memcpy(dst + y * l.stride, layer->layout + y * w, w * 2);
+        for (int32 y = lo; y < hi; ++y) memcpy(dst + y * l.stride, layer->layout + y * w, w * 2);
+        l.dirtyLo[l.cur] = h, l.dirtyHi[l.cur] = 0;
     }
     l.lastUse[l.cur] = Gxm::Submitted() + 1;
     return &l;
@@ -257,7 +259,7 @@ SheetTex *Sheet(int32 id)
         return NULL;
     uint8 *dst = (uint8 *)s.block.cpu;
     for (int32 y = 0; y < surface->height; ++y) memcpy(dst + y * stride, surface->pixels + y * surface->width, surface->width);
-    InitIndexTexture(&s.tex, s.block.cpu, SCE_GXM_TEXTURE_FORMAT_U8_R111, surface->width, surface->height, stride);
+    InitIndexTexture(&s.tex, s.block.cpu, SCE_GXM_TEXTURE_FORMAT_U8_111R, surface->width, surface->height, stride);
     s.pixels = surface->pixels;
     s.w = surface->width, s.h = surface->height;
     ++sStats.spriteConversions;
@@ -272,6 +274,11 @@ void DropContent()
         sSheets[i] = SheetTex{};
     }
     for (int32 c = 0; c < 2; ++c) memset(sTiles[c].dirty, 0xFF, sizeof(sTiles[c].dirty));
+    // a scene load fills the maps without noting it: copy them whole
+    for (int32 i = 0; i < LAYER_COUNT; ++i) {
+        layoutDirtyLo[i] = 0;
+        layoutDirtyHi[i] = 1 << 16;
+    }
 }
 
 // ---------------------------------------------------------------- batches
@@ -446,9 +453,35 @@ void Polygon(const Batch &b, const float (*pts)[2], const uint8 (*colors)[4], in
     struct P {
         float x, y, c[4];
     };
-    P bufA[80], bufB[80];
     if (n < 3 || n > 64)
         return;
+    // inside the clip (or the clip is the whole picture, which the GPU clips to): no clipping on the CPU
+    bool inside = clip[0] <= 0 && clip[1] <= 0 && clip[2] >= sPictureW && clip[3] >= kPictureH;
+    if (!inside) {
+        inside = true;
+        for (int32 i = 0; i < n && inside; ++i)
+            inside = pts[i][0] >= clip[0] && pts[i][0] <= clip[2] && pts[i][1] >= clip[1] && pts[i][1] <= clip[3];
+    }
+    if (inside) {
+        uint16 *idx;
+        unsigned base;
+        Vertex *v = Reserve(b, n, (n - 2) * 3, &idx, &base);
+        if (!v)
+            return;
+        for (int32 i = 0; i < n; ++i) {
+            v[i].x = pts[i][0], v[i].y = pts[i][1];
+            v[i].u = v[i].v = 0;
+            memcpy(v[i].bounds, kNoBounds, sizeof(kNoBounds));
+            memcpy(v[i].color, colors[i], 4);
+        }
+        for (int32 i = 0; i < n - 2; ++i) {
+            idx[i * 3 + 0] = (uint16)base;
+            idx[i * 3 + 1] = (uint16)(base + i + 1);
+            idx[i * 3 + 2] = (uint16)(base + i + 2);
+        }
+        return;
+    }
+    P bufA[80], bufB[80];
     int32 count = n;
     for (int32 i = 0; i < n; ++i) {
         bufA[i].x = pts[i][0], bufA[i].y = pts[i][1];
@@ -981,7 +1014,7 @@ SceGxmTexture *LineTexture(const uint8 *banks)
         return NULL;
     memset(data, 0, 256);
     for (int32 i = 0; i < SCREEN_YSIZE; ++i) data[i] = banks[i] & 7;
-    InitIndexTexture(tex, data, SCE_GXM_TEXTURE_FORMAT_U8_R111, 256, 1, 256);
+    InitIndexTexture(tex, data, SCE_GXM_TEXTURE_FORMAT_U8_111R, 256, 1, 256);
     return tex;
 }
 
@@ -1040,7 +1073,7 @@ bool GpuRender::VitaInit()
         if (!sTiles[c].block.cpu)
             return false;
         memset(sTiles[c].block.cpu, 0, 1024 * 1024);
-        InitIndexTexture(&sTiles[c].tex, sTiles[c].block.cpu, SCE_GXM_TEXTURE_FORMAT_U8_R111, 1024, 1024, 1024);
+        InitIndexTexture(&sTiles[c].tex, sTiles[c].block.cpu, SCE_GXM_TEXTURE_FORMAT_U8_111R, 1024, 1024, 1024);
         memset(sTiles[c].dirty, 0xFF, sizeof(sTiles[c].dirty));
     }
 
@@ -1050,7 +1083,7 @@ bool GpuRender::VitaInit()
     for (int32 b = 0; b < PALETTE_BANK_COUNT; ++b) {
         uint8 *row = (uint8 *)sConstLines.cpu + b * 256;
         memset(row, b, 256);
-        InitIndexTexture(&sConstLineTex[b], row, SCE_GXM_TEXTURE_FORMAT_U8_R111, 256, 1, 256);
+        InitIndexTexture(&sConstLineTex[b], row, SCE_GXM_TEXTURE_FORMAT_U8_111R, 256, 1, 256);
     }
     sReady = true;
     DEV_LOG("gpurender: ready, picture %dx%d", sPictureW, kPictureH);
@@ -1084,6 +1117,19 @@ bool GpuRender::Render(const GpuFrame::Stream &stream)
     if (sContentVersion != GpuFrame::contentVersion) {
         sContentVersion = GpuFrame::contentVersion;
         DropContent();
+    }
+
+    // the tile-map rows the engine wrote since the last frame are stale in both copies of every map
+    for (int32 i = 0; i < LAYER_COUNT; ++i) {
+        if (layoutDirtyLo[i] >= layoutDirtyHi[i])
+            continue;
+        LayoutTex &l = sLayouts[i];
+        for (int32 c = 0; c < 2; ++c) {
+            l.dirtyLo[c] = layoutDirtyLo[i] < l.dirtyLo[c] ? layoutDirtyLo[i] : l.dirtyLo[c];
+            l.dirtyHi[c] = layoutDirtyHi[i] > l.dirtyHi[c] ? layoutDirtyHi[i] : l.dirtyHi[c];
+        }
+        layoutDirtyLo[i] = 1 << 16;
+        layoutDirtyHi[i] = 0;
     }
 
     // this frame's vertex and index memory

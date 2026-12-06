@@ -1,8 +1,10 @@
 #include "RSDK/Core/RetroEngine.hpp"
 #include "RSDK/Dev/CTR/DevTools.hpp"
+#include "RSDK/Graphics/CTR/GpuFrame.hpp"
 
 #if RETRO_PLATFORM == RETRO_VITA
 
+#include <psp2/io/stat.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
@@ -65,6 +67,8 @@ void VitaDev::Log(const char *fmt, ...)
 {
     if (!sLog) {
         char path[0x100];
+        DataPath(path, sizeof(path), "debug");
+        sceIoMkdir(path, 0777); // a fresh install has no debug folder
         DataPath(path, sizeof(path), "debug/gpu-log.txt");
         sLog = fopen(path, "w");
         if (!sLog)
@@ -87,6 +91,16 @@ bool VitaDev::Poll()
     ReadSwitches();
     ReadSceneJump();
     char path[0x100];
+    // debug/cmds.req: the next recorded frame's command list to debug/cmds.txt
+    DataPath(path, sizeof(path), "debug/cmds.req");
+    if (FILE *req = fopen(path, "rb")) {
+        fclose(req);
+        remove(path);
+        static char out[0x100];
+        DataPath(out, sizeof(out), "debug/cmds.txt");
+        GpuFrame::dumpPath    = out;
+        GpuFrame::dumpRequest = true;
+    }
     DataPath(path, sizeof(path), "debug/shot.req");
     FILE *f = fopen(path, "rb");
     if (!f)

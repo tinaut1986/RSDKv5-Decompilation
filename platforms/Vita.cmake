@@ -77,7 +77,18 @@ set(VITA_VERSION "00.10" CACHE STRING "Title version (XX.YY)")
 set(VITA_MKSFOEX_FLAGS "${VITA_MKSFOEX_FLAGS} -d PARENTAL_LEVEL=1 -d ATTRIBUTE2=12")
 
 vita_create_self(eboot.bin RetroEngine UNSAFE)
+
+# The shader programs compiled on a console (vita/shaders, named by their source's hash): shipped as app0:shaders/,
+# so players need no shader compiler. A changed shader source has a new hash: run the build once on a console with
+# ur0:data/libshacccg.suprx and copy ux0:data/SonicMania/shaders/ back here (docs/vita.md).
+file(GLOB VITA_SHADERS RELATIVE ${CMAKE_CURRENT_SOURCE_DIR}/vita/shaders ${CMAKE_CURRENT_SOURCE_DIR}/vita/shaders/*.gxp)
+set(VITA_SHADER_FILES)
+foreach(shader ${VITA_SHADERS})
+    list(APPEND VITA_SHADER_FILES FILE ${CMAKE_CURRENT_SOURCE_DIR}/vita/shaders/${shader} shaders/${shader})
+endforeach()
+
 vita_create_vpk(SonicMania.vpk ${VITA_TITLE_ID} eboot.bin
     VERSION ${VITA_VERSION}
     NAME ${VITA_TITLE_NAME}
+    ${VITA_SHADER_FILES}
 )
