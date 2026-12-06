@@ -42,10 +42,11 @@ const char *const kVertex = "void main(float2 aPos, float2 aUv, float4 aBounds, 
                             "}\n";
 
 // The palette of the fragment's screen line: `lines` holds each line's bank (0-7), `pal` the 8 banks of 256 colours.
+// The vertex colour's rgb is white (the colour as it is) or black (its complement: INK_SUB, see SubColours).
 #define PALETTE_LOOKUP                                                                                                                               \
     "    float bank = tex2D(lines, float2(vY * (1.0f / 256.0f), 0.5f)).x;\n"                                                                       \
     "    float4 c = tex2D(pal, float2(idx * (255.0f / 256.0f) + 0.5f / 256.0f, bank * (255.0f / 8.0f) + 0.5f / 8.0f));\n"                           \
-    "    return float4(c.rgb, vColor.a);\n"
+    "    return float4(abs((1.0f - vColor.rgb) - c.rgb), vColor.a);\n"
 
 // Sprite sheets: the index at the source pixel (wrapped by uSheet.xy, the deformed sprites' masks), none outside the
 // source rectangle; index 0 is transparent.
@@ -486,6 +487,8 @@ void Quantize(uint32 rgb, uint8 out[3])
 
 // An axis-aligned box of screen pixels [x0, x1) x [y0, y1), clipped to `clip`, whose pixel (x, y) reads source
 // coordinate a0 + (x - ax) * dx + (y - ay) * dy, where (ax, ay) is the box's unclipped corner.
+void SubColours(const Batch &b, Vertex *v, int32 n);
+
 void Box(const Batch &b, float x0, float y0, float x1, float y1, const int16 *clip, float ax, float ay, const float a0[2], const float dx[2],
          const float dy[2], const float bounds[4], const uint8 color[4])
 {
@@ -515,8 +518,21 @@ void Box(const Batch &b, float x0, float y0, float x1, float y1, const int16 *cl
         memcpy(v[i].bounds, bounds, sizeof(v[i].bounds));
         memcpy(v[i].color, color, 4);
     }
+    SubColours(b, v, 4);
     const uint16 q[6] = { 0, 1, 2, 2, 1, 3 };
     for (int32 i = 0; i < 6; ++i) idx[i] = (uint16)(base + q[i]);
+}
+
+// INK_SUB: the engine subtracts the colour's complement times alpha (subtractLookupTable: 0x1F - x), not the colour
+// (Green Hill's water pool is drawn with it): the vertices of a subtracting batch carry the complement of a flat
+// colour, and black for a sheet or layer (whose shader then returns the complement of the palette colour).
+void SubColours(const Batch &b, Vertex *v, int32 n)
+{
+    if (b.blend != Gxm::BLEND_SUB)
+        return;
+    const bool flat = b.program == &sColor;
+    for (int32 i = 0; i < n; ++i)
+        for (int32 k = 0; k < 3; ++k) v[i].color[k] = flat ? (uint8)(255 - v[i].color[k]) : 0;
 }
 
 const float kNoBounds[4] = { -1e9f, -1e9f, 1e9f, 1e9f };
@@ -549,6 +565,7 @@ void Polygon(const Batch &b, const float (*pts)[2], const uint8 (*colors)[4], in
             memcpy(v[i].bounds, kNoBounds, sizeof(kNoBounds));
             memcpy(v[i].color, colors[i], 4);
         }
+        SubColours(b, v, n);
         for (int32 i = 0; i < n - 2; ++i) {
             idx[i * 3 + 0] = (uint16)base;
             idx[i * 3 + 1] = (uint16)(base + i + 1);
@@ -602,6 +619,7 @@ void Polygon(const Batch &b, const float (*pts)[2], const uint8 (*colors)[4], in
         memcpy(v[i].bounds, kNoBounds, sizeof(kNoBounds));
         for (int32 k = 0; k < 4; ++k) v[i].color[k] = (uint8)(in[i].c[k] + 0.5f);
     }
+    SubColours(b, v, count);
     for (int32 i = 0; i < count - 2; ++i) {
         idx[i * 3 + 0] = (uint16)base;
         idx[i * 3 + 1] = (uint16)(base + i + 1);
@@ -654,6 +672,23 @@ struct Ctx {
     const uint8 *arena;
 };
 
+// Sheet 0 is the tileset as one 16-pixel-wide column (tile t at rows 16t to 16t + 15, the flipped copies after the
+// plain ones), too tall for a texture (Sheet refuses it): DrawTile draws a tile from it (the collapsing floors' and
+// breakable walls' falling pieces). The tileset texture (64 tiles a row) stands in, one tile a draw: *off is what to add
+// to the column's source positions. NULL when the draw is not inside one tile.
+SheetTex sTileSheet;
+SheetTex *TileSheet(int32 sprX, int32 sprY, int32 w, int32 h, float off[2])
+{
+    const int32 tile = sprY >> 4;
+    if (!sTilesTex || sprY < 0 || tile >= 4096 || ((sprY + h - 1) >> 4) != tile || sprX < 0 || sprX + w > TILE_SIZE)
+        return NULL;
+    sTileSheet.tex = *sTilesTex;
+    sTileSheet.w = sTileSheet.h = 1024;
+    off[0] = (float)((tile & 63) * TILE_SIZE);
+    off[1] = (float)((tile >> 6) * TILE_SIZE - tile * TILE_SIZE);
+    return &sTileSheet;
+}
+
 void EmitSprite(const Cmd &c)
 {
     const int32 *p = c.p;
@@ -662,14 +697,15 @@ void EmitSprite(const Cmd &c)
     bool refuse;
     if (!Ink(p[7], p[8], &blend, &a, &refuse))
         return;
-    SheetTex *s = Sheet(p[9]);
+    const int32 x = p[0], y = p[1], w = p[2], h = p[3], sx = p[4], sy = p[5], dir = p[6];
+    float off[2]  = { 0, 0 };
+    SheetTex *s   = p[9] == 0 ? TileSheet(sx, sy, w, h, off) : Sheet(p[9]);
     if (!s)
         return;
-    const int32 x = p[0], y = p[1], w = p[2], h = p[3], sx = p[4], sy = p[5], dir = p[6];
-    const float a0[2]     = { (float)((dir & FLIP_X) ? sx + w - 1 : sx), (float)((dir & FLIP_Y) ? sy + h - 1 : sy) };
+    const float a0[2]     = { (float)((dir & FLIP_X) ? sx + w - 1 : sx) + off[0], (float)((dir & FLIP_Y) ? sy + h - 1 : sy) + off[1] };
     const float dx[2]     = { (dir & FLIP_X) ? -1.0f : 1.0f, 0 };
     const float dy[2]     = { 0, (dir & FLIP_Y) ? -1.0f : 1.0f };
-    const float bounds[4] = { (float)sx, (float)sy, (float)(sx + w), (float)(sy + h) };
+    const float bounds[4] = { sx + off[0], sy + off[1], sx + w + off[0], sy + h + off[1] };
     const uint8 color[4]  = { 255, 255, 255, a };
     Box(SheetBatch(s, blend, 65536.0f, 65536.0f), (float)x, (float)y, (float)(x + w), (float)(y + h), c.clip, (float)x, (float)y, a0, dx, dy, bounds,
         color);
@@ -691,7 +727,8 @@ bool EmitRoto(const Cmd &c)
         return false; // the software draws nothing sensible for these either
     if (!scaleX || !scaleY)
         return true;
-    SheetTex *s = Sheet(p[14]);
+    float off[2] = { 0, 0 };
+    SheetTex *s  = p[14] == 0 ? TileSheet(sprX, sprY, width, height, off) : Sheet(p[14]);
     if (!s)
         return true;
 
@@ -760,10 +797,10 @@ bool EmitRoto(const Cmd &c)
         drawY = sprYPos + deltaYLen * yLen + deltaY * xLen;
     }
     const float k         = 1.0f / 65536.0f;
-    const float a0[2]     = { drawX * k, drawY * k };
+    const float a0[2]     = { drawX * k + off[0], drawY * k + off[1] };
     const float dx[2]     = { deltaX * k, deltaY * k };
     const float dy[2]     = { -deltaXLen * k, deltaYLen * k };
-    const float bounds[4] = { (float)sprX, (float)sprY, (float)(sprX + width), (float)(sprY + height) };
+    const float bounds[4] = { sprX + off[0], sprY + off[1], sprX + width + off[0], sprY + height + off[1] };
     const uint8 color[4]  = { 255, 255, 255, a };
     const int16 clip[4]   = { (int16)left, (int16)top, (int16)right, (int16)bottom };
     Box(SheetBatch(s, blend, 65536.0f, 65536.0f), (float)left, (float)top, (float)right, (float)bottom, clip, (float)left, (float)top, a0, dx, dy,
