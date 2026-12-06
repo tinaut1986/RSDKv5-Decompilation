@@ -18,6 +18,7 @@ bool VitaDev::record = true;
 bool VitaDev::gpu3d  = false;
 bool VitaDev::wholeFiles = true;
 bool VitaDev::videoThread = true;
+bool VitaDev::stencilView = false;
 
 namespace
 {
@@ -41,6 +42,7 @@ void ReadSwitches()
                    : !strcmp(name, "whole") ? &VitaDev::wholeFiles
                    : !strcmp(name, "gifcheck") ? &gifCheck
                    : !strcmp(name, "vthread") ? &VitaDev::videoThread
+                   : !strcmp(name, "stencilview") ? &VitaDev::stencilView
                                             : NULL;
         if (sw) {
             *sw = value != 0;

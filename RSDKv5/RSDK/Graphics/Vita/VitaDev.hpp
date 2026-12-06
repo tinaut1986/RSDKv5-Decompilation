@@ -21,6 +21,7 @@ extern bool gpu3d;  // 3D scenes as model instances (GpuScene3D); off: the engin
 // A pack's file read whole with one read when it is opened and decrypted there at once (Reader.cpp, as the 3DS); off:
 // the engine's way, a FILE read a few bytes at a time and decrypted byte by byte as it is read
 extern bool wholeFiles;
+extern bool stencilView; // debug: the masked inks' stencil painted red each time it is made ("stencilview 0|1")
 extern bool videoThread; // Video.cpp: Theora decoded on a thread of its own (off: one frame a main-loop pass)
 
 void Log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));

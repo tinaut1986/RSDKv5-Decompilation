@@ -4,6 +4,7 @@
 #include "RSDK/Graphics/CTR/GpuRender.hpp"
 #include "RSDK/Graphics/Vita/GpuRenderVita.hpp"
 #include "RSDK/Graphics/Vita/VitaGxm.hpp"
+#include "RSDK/Graphics/Vita/VitaDev.hpp"
 #include "RSDK/Dev/CTR/DevTools.hpp"
 
 #if RETRO_PLATFORM == RETRO_VITA
@@ -310,8 +311,9 @@ struct Batch {
     Gxm::Blend blend;
     SceGxmTexture *tex[4]; // pointers stay valid for the frame
     float uniA[4], uniB[4];
-    int32 stencil; // 0: draws everywhere; 1: where the picture holds the mask colour (MASKED); 2: where not
-                   // (UNMASKED); 3: sets the stencil to 1 (the compare quad)
+    int32 stencil; // 0: draws everywhere; 1: where the picture holds the mask colour (MASKED), and the pixels it
+                   // draws no longer do (the stencil goes to 0); 2: where not (UNMASKED); 3: sets the stencil to 1
+                   // (the compare quad); 4: MASKED in the mask colour itself (the stencil is kept)
 };
 
 Batch sBatch;
@@ -377,8 +379,14 @@ void FlushBatch()
     SceGxmContext *ctx = Gxm::Context();
     switch (sBatch.stencil) {
         case 1:
+            // A masked draw covers mask-coloured pixels: later masked draws must not draw over it (UIDiorama draws its
+            // picture front to back, the sky last, each only where the mask colour is still on the screen)
+            sceGxmSetFrontStencilFunc(ctx, SCE_GXM_STENCIL_FUNC_EQUAL, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_ZERO, SCE_GXM_STENCIL_OP_ZERO,
+                                      0xFF, 0xFF);
+            break;
         case 2:
-            sceGxmSetFrontStencilFunc(ctx, sBatch.stencil == 1 ? SCE_GXM_STENCIL_FUNC_EQUAL : SCE_GXM_STENCIL_FUNC_NOT_EQUAL, SCE_GXM_STENCIL_OP_KEEP,
+        case 4:
+            sceGxmSetFrontStencilFunc(ctx, sBatch.stencil == 4 ? SCE_GXM_STENCIL_FUNC_EQUAL : SCE_GXM_STENCIL_FUNC_NOT_EQUAL, SCE_GXM_STENCIL_OP_KEEP,
                                       SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, 0xFF, 0xFF);
             break;
         case 3:
@@ -437,6 +445,8 @@ bool Ink(int32 ink, int32 alpha, Gxm::Blend *blend, uint8 *a, bool *refuse)
                 return false;
             }
             sInkMask = ink == INK_MASKED ? 1 : 2;
+            if (VitaDev::stencilView)
+                return false; // debug: the red stencil stays visible
             *blend   = Gxm::BLEND_OPAQUE, *a = 255;
             return true;
         case INK_NONE: *blend = Gxm::BLEND_OPAQUE, *a = 255; return true;
@@ -611,7 +621,15 @@ Batch ColorBatch(Gxm::Blend blend)
 
 void ColorRect(Gxm::Blend blend, float x0, float y0, float x1, float y1, const int16 *clip, const uint8 color[4])
 {
-    Box(ColorBatch(blend), x0, y0, x1, y1, clip, x0, y0, kZero2, kZero2, kZero2, kNoBounds, color);
+    Batch b = ColorBatch(blend);
+    if (b.stencil == 1) {
+        // a masked rect in the mask colour leaves the pixels mask-coloured (the stencil stays 1)
+        const uint16 m = (uint16)maskColor;
+        const int32 r = m >> 11, g = (m >> 5) & 63, bl = m & 31;
+        if (color[0] == ((r << 3) | (r >> 2)) && color[1] == ((g << 2) | (g >> 4)) && color[2] == ((bl << 3) | (bl >> 2)))
+            b.stencil = 4;
+    }
+    Box(b, x0, y0, x1, y1, clip, x0, y0, kZero2, kZero2, kZero2, kNoBounds, color);
 }
 
 Batch SheetBatch(SheetTex *s, Gxm::Blend blend, float wrapW, float wrapH)
@@ -1207,7 +1225,13 @@ void MakeStencil(const Gxm::Target &target)
     memset(&b, 0, sizeof(b));
     b.program           = &sPictureCmp;
     b.blend             = Gxm::BLEND_NONE;
-    b.tex[0]            = &sPictureTex;
+    // a copy of the picture's texture, point sampled: the presentation sets sPictureTex to bilinear for the scaling,
+    // and a bilinear read here missed mask pixels in lines (at the 128-pixel macrotile edges)
+    static SceGxmTexture cmpTex;
+    cmpTex = sPictureTex;
+    sceGxmTextureSetMinFilter(&cmpTex, SCE_GXM_TEXTURE_FILTER_POINT);
+    sceGxmTextureSetMagFilter(&cmpTex, SCE_GXM_TEXTURE_FILTER_POINT);
+    b.tex[0]            = &cmpTex;
     b.uniA[0]           = 1.0f / sPictureW;
     b.uniA[1]           = 1.0f / kPictureH;
     b.stencil           = 3;
@@ -1215,6 +1239,14 @@ void MakeStencil(const Gxm::Target &target)
     const float one[2] = { 1, 0 }, down[2] = { 0, 1 };
     Box(b, 0, 0, (float)sPictureW, (float)kPictureH, full, 0, 0, kZero2, one, down, kNoBounds, kOpaque);
     FlushBatch();
+    if (VitaDev::stencilView) {
+        // debug: red where the stencil was set (the masked draws are skipped: Ink)
+        static const uint8 red[4] = { 255, 0, 0, 255 };
+        Batch r = ColorBatch(Gxm::BLEND_OPAQUE);
+        r.stencil = 4;
+        Box(r, 0, 0, (float)sPictureW, (float)kPictureH, full, 0, 0, kZero2, kZero2, kZero2, kNoBounds, red);
+        FlushBatch();
+    }
     sStencilStale = false;
     ++sStencilCount;
 }
