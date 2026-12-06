@@ -155,6 +155,10 @@ enum GameRegions {
 #define RETRO_DEVICETYPE (RETRO_STANDARD)
 #endif
 
+// The recorded frame (Graphics/CTR/GpuFrame): the draw calls of a frame become a command list that a GPU renderer
+// draws, or the software renderer replays. The 3DS (citro3d) and the Vita (SceGxm) have one.
+#define RETRO_GPUFRAME (RETRO_PLATFORM == RETRO_3DS || RETRO_PLATFORM == RETRO_VITA)
+
 #ifndef SCREEN_XMAX
 #define SCREEN_XMAX (1280)
 #endif
@@ -176,6 +180,7 @@ enum GameRegions {
 #define RETRO_RENDERDEVICE_VK   (0)
 #define RETRO_RENDERDEVICE_EGL  (0)
 #define RETRO_RENDERDEVICE_CTR  (0)
+#define RETRO_RENDERDEVICE_VITA (0)
 
 // ============================
 // AUDIO DEVICE BACKENDS
@@ -445,10 +450,10 @@ enum GameRegions {
 #endif
 
 #elif RETRO_PLATFORM == RETRO_VITA
-// First step: the stock software renderer shown through SDL2 (as SonicMastr's port did).
+// The render device is the Vita's own (SceGxm, Graphics/Vita); SDL2 does audio, input and events.
 #if defined RSDK_USE_SDL2
-#undef RETRO_RENDERDEVICE_SDL2
-#define RETRO_RENDERDEVICE_SDL2 (1)
+#undef RETRO_RENDERDEVICE_VITA
+#define RETRO_RENDERDEVICE_VITA (1)
 #undef RETRO_AUDIODEVICE_SDL2
 #define RETRO_AUDIODEVICE_SDL2 (1)
 #undef RETRO_INPUTDEVICE_SDL2

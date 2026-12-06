@@ -516,7 +516,7 @@ uint16 RSDK::Create3DScene(const char *name, uint16 vertexLimit, uint8 scope)
 }
 void RSDK::AddModelToScene(uint16 modelFrames, uint16 sceneIndex, uint8 drawMode, Matrix *matWorld, Matrix *matNormals, color color)
 {
-#if RETRO_PLATFORM == RETRO_3DS
+#if RETRO_GPUFRAME
     if (GpuScene3D::AddModel(modelFrames, sceneIndex, drawMode, matWorld, matNormals, color, false, 0, 0, 0))
         return; // an instance for the GPU
 #endif
@@ -665,7 +665,7 @@ void RSDK::AddModelToScene(uint16 modelFrames, uint16 sceneIndex, uint8 drawMode
 void RSDK::AddMeshFrameToScene(uint16 modelFrames, uint16 sceneIndex, Animator *animator, uint8 drawMode, Matrix *matWorld, Matrix *matNormals,
                                color color)
 {
-#if RETRO_PLATFORM == RETRO_3DS
+#if RETRO_GPUFRAME
     if (animator && modelFrames < MODEL_COUNT) {
         int32 next = animator->frameID + 1;
         if (next >= animator->frameCount)
@@ -877,7 +877,7 @@ static void SortFacesByDepth(Scene3DFace *faces, int32 count)
 void RSDK::Draw3DScene(uint16 sceneID)
 {
     // Not a hazard: the faces below go through DrawFace / DrawBlendedFace / DrawLine, which record themselves.
-#if RETRO_PLATFORM == RETRO_3DS
+#if RETRO_GPUFRAME
     GpuScene3D::OnDraw(sceneID); // the scene's GPU instances, as one command
 #endif
     DEV_STAGE(STAGE_3D);

@@ -829,7 +829,7 @@ void RSDK::ProcessObjectDrawLists()
 #endif
 
     if (sceneInfo.state != ENGINESTATE_LOAD && sceneInfo.state != (ENGINESTATE_LOAD | ENGINESTATE_STEPOVER)) {
-#if RETRO_PLATFORM == RETRO_3DS
+#if RETRO_GPUFRAME
         currentScreen = &screens[0];
         GpuFrame::Begin();
 #endif
@@ -1125,7 +1125,7 @@ void RSDK::ProcessObjectDrawLists()
             currentScreen++;
             sceneInfo.currentScreenID++;
         }
-#if RETRO_PLATFORM == RETRO_3DS
+#if RETRO_GPUFRAME
         GpuFrame::End();
 #endif
     }

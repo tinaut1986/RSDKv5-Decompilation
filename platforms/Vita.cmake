@@ -16,6 +16,15 @@ set(RETRO_SUBSYSTEM "SDL2" CACHE STRING "The subsystem to use")
 
 # The 3DS dev tools, render device and updater are not built here.
 list(FILTER RETRO_FILES EXCLUDE REGEX "/CTR/")
+# ...except the recorded frame (GpuFrame), shared with the 3DS, and the Vita's own GPU renderer and dev hooks.
+# Graphics/Vita/VitaRenderDevice.cpp is included by Drawing.cpp.
+list(APPEND RETRO_FILES
+    RSDKv5/RSDK/Graphics/CTR/GpuFrame.cpp
+    RSDKv5/RSDK/Graphics/CTR/GpuScene3D.cpp
+    RSDKv5/RSDK/Graphics/Vita/VitaDev.cpp
+    RSDKv5/RSDK/Graphics/Vita/VitaGxm.cpp
+    RSDKv5/RSDK/Graphics/Vita/GpuRender.cpp
+)
 
 set(MANIA_DIR ${CMAKE_CURRENT_SOURCE_DIR}/dependencies/Sonic-Mania-Decompilation/SonicMania)
 add_library(SonicMania STATIC ${MANIA_DIR}/Game.c ${MANIA_DIR}/Objects/All.c)
@@ -49,6 +58,7 @@ target_link_libraries(RetroEngine
     SceAudioIn_stub
     SceSysmodule_stub
     SceGxm_stub
+    SceShaccCg_stub_weak
     SceCommonDialog_stub
     SceAppUtil_stub
     SceTouch_stub

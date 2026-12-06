@@ -1,0 +1,35 @@
+#ifndef VITA_DEV_HPP
+#define VITA_DEV_HPP
+
+// The Vita build's developer switches and log. Files in the data folder (ux0:data/SonicMania/), polled twice a second
+// by the render device, drive it from a PC over FTP or in Vita3K (see docs/vita.md):
+//   debug/gpu.txt     "gpu 0|1", "record 0|1", "gpu3d 0|1" lines: the renderer switches (the file is deleted once read)
+//   debug/scene.txt   "category index": load that scene
+//   debug/shot.req    the next presented picture to debug/shot.raw (u16 w, u16 h, RGB565) and debug/state.txt
+// The log is debug/gpu-log.txt (DEV_LOG).
+
+#if RETRO_PLATFORM == RETRO_VITA
+
+namespace RSDK
+{
+namespace VitaDev
+{
+
+extern bool gpu;    // frames drawn by the GPU renderer (GpuRender); off: replayed by the software renderer
+extern bool record; // frames recorded at all (GpuFrame); off: the software renderer draws immediately, as before
+extern bool gpu3d;  // 3D scenes as model instances (GpuScene3D); off: the engine's own faces (drawn by the GPU anyway)
+
+void Log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+
+// Once a frame (the render device's FlipScreen): every 30 calls the files above are looked at. True when a screenshot
+// was asked for: the caller writes it (WriteShot) from what it presents.
+bool Poll();
+// The screenshot (RGB565 rows, `pitch` pixels apart) and the state line.
+void WriteShot(const uint16 *pixels, int32 width, int32 height, int32 pitch);
+
+} // namespace VitaDev
+} // namespace RSDK
+
+#endif
+
+#endif

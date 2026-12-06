@@ -4,7 +4,7 @@
 #include "RSDK/Graphics/CTR/GpuRender.hpp"
 #include "RSDK/Graphics/CTR/GpuScene3D.hpp"
 
-#if RETRO_PLATFORM == RETRO_3DS
+#if RETRO_GPUFRAME
 
 #include <stdio.h>
 #include <string.h>

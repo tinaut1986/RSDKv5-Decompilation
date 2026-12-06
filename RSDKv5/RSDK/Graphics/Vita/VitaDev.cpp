@@ -1,0 +1,120 @@
+#include "RSDK/Core/RetroEngine.hpp"
+#include "RSDK/Dev/CTR/DevTools.hpp"
+
+#if RETRO_PLATFORM == RETRO_VITA
+
+#include <stdarg.h>
+#include <stdio.h>
+#include <string.h>
+
+using namespace RSDK;
+
+bool VitaDev::gpu    = true;
+bool VitaDev::record = true;
+bool VitaDev::gpu3d  = false;
+
+namespace
+{
+
+FILE *sLog;
+
+void DataPath(char *out, size_t size, const char *name) { snprintf(out, size, "%s%s", SKU::userFileDir, name); }
+
+// "name 0|1" lines
+void ReadSwitches()
+{
+    char path[0x100];
+    DataPath(path, sizeof(path), "debug/gpu.txt");
+    FILE *f = fopen(path, "r");
+    if (!f)
+        return;
+    char name[32];
+    int value;
+    while (fscanf(f, "%31s %d", name, &value) == 2) {
+        bool *sw = !strcmp(name, "gpu") ? &VitaDev::gpu : !strcmp(name, "record") ? &VitaDev::record : !strcmp(name, "gpu3d") ? &VitaDev::gpu3d : NULL;
+        if (sw) {
+            *sw = value != 0;
+            VitaDev::Log("switch %s %d", name, value);
+        }
+    }
+    fclose(f);
+    remove(path);
+}
+
+void ReadSceneJump()
+{
+    char path[0x100];
+    DataPath(path, sizeof(path), "debug/scene.txt");
+    FILE *f = fopen(path, "r");
+    if (!f)
+        return;
+    int32 cat = -1, pos = -1;
+    const int32 got = fscanf(f, "%d %d", &cat, &pos);
+    fclose(f);
+    remove(path);
+    if (got == 2 && cat >= 0 && cat < sceneInfo.categoryCount) {
+        sceneInfo.activeCategory = cat;
+        sceneInfo.listPos        = sceneInfo.listCategory[cat].sceneOffsetStart + pos;
+        sceneInfo.state          = ENGINESTATE_LOAD;
+    }
+}
+
+} // namespace
+
+void VitaDev::Log(const char *fmt, ...)
+{
+    if (!sLog) {
+        char path[0x100];
+        DataPath(path, sizeof(path), "debug/gpu-log.txt");
+        sLog = fopen(path, "w");
+        if (!sLog)
+            return;
+    }
+    va_list args;
+    va_start(args, fmt);
+    vfprintf(sLog, fmt, args);
+    va_end(args);
+    fputc('\n', sLog);
+    fflush(sLog);
+}
+
+bool VitaDev::Poll()
+{
+    static int32 poll = 0;
+    if (++poll < 30)
+        return false;
+    poll = 0;
+    ReadSwitches();
+    ReadSceneJump();
+    char path[0x100];
+    DataPath(path, sizeof(path), "debug/shot.req");
+    FILE *f = fopen(path, "rb");
+    if (!f)
+        return false;
+    fclose(f);
+    remove(path);
+    return true;
+}
+
+void VitaDev::WriteShot(const uint16 *pixels, int32 width, int32 height, int32 pitch)
+{
+    char path[0x100];
+    DataPath(path, sizeof(path), "debug/shot.raw");
+    FILE *o = fopen(path, "wb");
+    if (o) {
+        const uint16 size[2] = { (uint16)width, (uint16)height };
+        fwrite(size, sizeof(size), 1, o);
+        for (int32 y = 0; y < height; ++y) fwrite(pixels + y * pitch, sizeof(uint16), width, o);
+        fclose(o);
+    }
+    DataPath(path, sizeof(path), "debug/state.txt");
+    o = fopen(path, "w");
+    if (o) {
+        SceneListEntry *entry = sceneInfo.listData ? &sceneInfo.listData[sceneInfo.listPos] : NULL;
+        fprintf(o, "scene %d %d %s state %d timer %d\n", sceneInfo.activeCategory, sceneInfo.listPos, entry ? entry->name : "-", sceneInfo.state,
+                sceneInfo.timeCounter);
+        fclose(o);
+    }
+}
+
+#endif

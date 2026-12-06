@@ -184,7 +184,7 @@ int32 RSDK::RunRetroEngine(int32 argc, char *argv[])
 #if RETRO_PLATFORM == RETRO_3DS && MANIA_DEV_TOOLS
     DevTools::Init(); // the FTP server first (256 KB of network on the 2DS): the remote control must always come up
 #endif
-#if RETRO_PLATFORM == RETRO_3DS
+#if RETRO_GPUFRAME
     GpuFrame::Reserve(); // then the GPU renderer's buffers, before the updater's check takes curl's share
 #endif
 #if RETRO_PLATFORM == RETRO_3DS
@@ -480,6 +480,8 @@ void RSDK::ProcessEngine()
                 InitObjects();
 #if RETRO_PLATFORM == RETRO_3DS
                 BottomUi::LoadEnd();
+#endif
+#if RETRO_GPUFRAME
                 GpuFrame::InvalidateContent();
 #endif
 

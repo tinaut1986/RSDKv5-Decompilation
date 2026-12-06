@@ -1,0 +1,1175 @@
+#include "RSDK/Core/RetroEngine.hpp"
+#include "RSDK/Graphics/CTR/GpuFrame.hpp"
+#include "RSDK/Graphics/CTR/GpuFrameCmd.hpp"
+#include "RSDK/Graphics/CTR/GpuRender.hpp"
+#include "RSDK/Graphics/Vita/GpuRenderVita.hpp"
+#include "RSDK/Graphics/Vita/VitaGxm.hpp"
+#include "RSDK/Dev/CTR/DevTools.hpp"
+
+#if RETRO_PLATFORM == RETRO_VITA
+
+#include <math.h>
+#include <stdio.h>
+#include <string.h>
+
+using namespace RSDK;
+using namespace RSDK::GpuFrame;
+
+namespace
+{
+
+// ---------------------------------------------------------------- programs
+
+// One vertex layout for every 2D draw: the screen position (game pixels), an affine source coordinate (sheet or layer
+// pixels, interpolated), a source rectangle outside which nothing is drawn, and a colour (the ink's alpha in a).
+struct Vertex {
+    float x, y;
+    float u, v;
+    float bounds[4];
+    uint8 color[4];
+};
+
+const char *const kVertex = "void main(float2 aPos, float2 aUv, float4 aBounds, float4 aColor, uniform float4 uScreen,\n"
+                            "          out float4 oPos : POSITION, out float2 oUv : TEXCOORD0, out float4 oBounds : TEXCOORD1,\n"
+                            "          out float4 oColor : TEXCOORD2, out float oY : TEXCOORD3)\n"
+                            "{\n"
+                            "    oPos    = float4(aPos.x * uScreen.x + uScreen.z, aPos.y * uScreen.y + uScreen.w, 0.5f, 1.0f);\n"
+                            "    oUv     = aUv;\n"
+                            "    oBounds = aBounds;\n"
+                            "    oColor  = aColor;\n"
+                            "    oY      = aPos.y;\n"
+                            "}\n";
+
+// The palette of the fragment's screen line: `lines` holds each line's bank (0-7), `pal` the 8 banks of 256 colours.
+#define PALETTE_LOOKUP                                                                                                                               \
+    "    float bank = tex2D(lines, float2(vY * (1.0f / 256.0f), 0.5f)).x;\n"                                                                       \
+    "    float4 c = tex2D(pal, float2(idx * (255.0f / 256.0f) + 0.5f / 256.0f, bank * (255.0f / 8.0f) + 0.5f / 8.0f));\n"                           \
+    "    return float4(c.rgb, vColor.a);\n"
+
+// Sprite sheets: the index at the source pixel (wrapped by uSheet.xy, the deformed sprites' masks), none outside the
+// source rectangle; index 0 is transparent.
+const char *const kSheetF = "float4 main(float2 vUv : TEXCOORD0, float4 vBounds : TEXCOORD1, float4 vColor : TEXCOORD2, float vY : TEXCOORD3,\n"
+                            "            uniform sampler2D sheet : TEXUNIT0, uniform sampler2D pal : TEXUNIT1, uniform sampler2D lines : TEXUNIT2,\n"
+                            "            uniform float4 uSheet) : COLOR\n"
+                            "{\n"
+                            "    float2 p = floor(vUv + 1.0f / 128.0f);\n"
+                            "    if (p.x < vBounds.x || p.y < vBounds.y || p.x >= vBounds.z || p.y >= vBounds.w)\n"
+                            "        discard;\n"
+                            "    p = p - floor(p / uSheet.xy) * uSheet.xy;\n"
+                            "    float idx = tex2D(sheet, (p + 0.5f) * uSheet.zw).x;\n"
+                            "    if (idx < 0.5f / 255.0f)\n"
+                            "        discard;\n" PALETTE_LOOKUP "}\n";
+
+// Tile layers: the layer pixel (wrapped by uWrap.xy) -> its tile in the layout (16-bit entries as two bytes; 0xFFFF
+// is no tile unless uWrap.z is 0, as the rotozoom draw reads it) -> the tile's pixel in the tileset (4096 tiles of
+// 16x16, the flipped copies included, 64 a row of a 1024x1024 texture).
+const char *const kLayerF = "float4 main(float2 vUv : TEXCOORD0, float4 vColor : TEXCOORD2, float vY : TEXCOORD3,\n"
+                            "            uniform sampler2D layout : TEXUNIT0, uniform sampler2D pal : TEXUNIT1, uniform sampler2D lines : TEXUNIT2,\n"
+                            "            uniform sampler2D tiles : TEXUNIT3, uniform float4 uWrap, uniform float4 uLayout) : COLOR\n"
+                            "{\n"
+                            "    float2 p = floor(vUv + 1.0f / 128.0f);\n"
+                            "    p = p - floor(p / uWrap.xy) * uWrap.xy;\n"
+                            "    float2 t = floor(p * (1.0f / 16.0f));\n"
+                            "    float2 s = p - t * 16.0f;\n"
+                            "    float4 L = tex2D(layout, (t + 0.5f) * uLayout.xy);\n"
+                            "    float lo = floor(L.x * 255.0f + 0.5f);\n"
+                            "    float hi = floor(L.y * 255.0f + 0.5f);\n"
+                            "    if (uWrap.z > 0.5f && lo + hi > 509.5f)\n"
+                            "        discard;\n"
+                            "    float tile = lo + fmod(hi, 16.0f) * 256.0f;\n"
+                            "    float row = floor(tile * (1.0f / 64.0f));\n"
+                            "    float2 tp = float2(tile - row * 64.0f, row) * 16.0f + s + 0.5f;\n"
+                            "    float idx = tex2D(tiles, tp * (1.0f / 1024.0f)).x;\n"
+                            "    if (idx < 0.5f / 255.0f)\n"
+                            "        discard;\n" PALETTE_LOOKUP "}\n";
+
+const char *const kColorF = "float4 main(float4 vColor : TEXCOORD2) : COLOR\n"
+                            "{\n"
+                            "    return vColor;\n"
+                            "}\n";
+
+Gxm::Program sSheet, sLayer, sColor;
+struct Params {
+    const SceGxmProgramParameter *screen, *a, *b;
+} sSheetP, sLayerP, sColorP;
+
+bool sReady;
+
+// ---------------------------------------------------------------- the picture
+
+Gxm::Block sPictureMem;
+SceGxmColorSurface sPictureSurface;
+SceGxmTexture sPictureTex;
+int32 sPictureW, sPictureStride;
+const int32 kPictureH = SCREEN_YSIZE;
+
+// ---------------------------------------------------------------- textures
+
+// The tileset: two copies (one may be read by a frame in flight while the other is brought up to date).
+struct TilesetCopy {
+    Gxm::Block block;
+    SceGxmTexture tex;
+    uint32 lastUse;
+    uint32 dirty[TILE_COUNT / 32]; // base tiles (all four flips) not copied yet
+};
+TilesetCopy sTiles[2];
+int32 sTilesCur;
+
+// Every layer's tile map: a cached shadow to notice changes, two GPU copies.
+struct LayoutTex {
+    uint16 *source;
+    int32 w, h, stride; // texels (stride: w rounded up to 8)
+    uint16 *shadow;
+    Gxm::Block block[2];
+    SceGxmTexture tex[2];
+    uint32 lastUse[2];
+    int32 cur;
+};
+LayoutTex sLayouts[LAYER_COUNT];
+
+// Sprite sheets, made when first drawn after a scene load.
+struct SheetTex {
+    Gxm::Block block;
+    SceGxmTexture tex;
+    const uint8 *pixels;
+    int32 w, h;
+};
+SheetTex sSheets[SURFACE_COUNT];
+unsigned sContentVersion = ~0u;
+
+// Constant line banks (vertical-scroll and basic layers read bank 0 or line 0's for the whole layer).
+Gxm::Block sConstLines;
+SceGxmTexture sConstLineTex[PALETTE_BANK_COUNT];
+
+GpuRender::Stats sStats;
+unsigned sReason;
+const char *sReasonName;
+char sRefusal[160];
+
+void InitIndexTexture(SceGxmTexture *tex, void *data, SceGxmTextureFormat format, int32 w, int32 h, int32 strideBytes)
+{
+    sceGxmTextureInitLinearStrided(tex, data, format, w, h, strideBytes);
+    sceGxmTextureSetMinFilter(tex, SCE_GXM_TEXTURE_FILTER_POINT);
+    sceGxmTextureSetMagFilter(tex, SCE_GXM_TEXTURE_FILTER_POINT);
+    sceGxmTextureSetUAddrMode(tex, SCE_GXM_TEXTURE_ADDR_CLAMP);
+    sceGxmTextureSetVAddrMode(tex, SCE_GXM_TEXTURE_ADDR_CLAMP);
+}
+
+// Tile t's four flip variants into the copy (64 tiles a row of 16x16 in a 1024-wide texture).
+void CopyTile(uint8 *dst, unsigned t)
+{
+    for (unsigned v = 0; v < 4; ++v) {
+        const unsigned tile = t + v * TILE_COUNT;
+        const uint8 *src    = &tilesetPixels[tile * TILE_DATASIZE];
+        uint8 *out          = dst + (tile >> 6) * 16 * 1024 + (tile & 63) * 16;
+        for (int32 y = 0; y < 16; ++y) memcpy(out + y * 1024, src + y * 16, 16);
+    }
+}
+
+// The tileset copy this frame reads, brought up to date.
+SceGxmTexture *Tileset()
+{
+    if (GpuFrame::tileDirtyAny) {
+        for (int32 c = 0; c < 2; ++c)
+            for (unsigned i = 0; i < TILE_COUNT / 32; ++i) sTiles[c].dirty[i] |= GpuFrame::tileDirty[i];
+        memset(GpuFrame::tileDirty, 0, sizeof(GpuFrame::tileDirty));
+        GpuFrame::tileDirtyAny = false;
+    }
+    bool dirty = false;
+    for (unsigned i = 0; i < TILE_COUNT / 32 && !dirty; ++i) dirty = sTiles[sTilesCur].dirty[i] != 0;
+    if (dirty) {
+        sTilesCur        = 1 - sTilesCur;
+        TilesetCopy &c   = sTiles[sTilesCur];
+        Gxm::WaitCompleted(c.lastUse);
+        for (unsigned i = 0; i < TILE_COUNT / 32; ++i) {
+            uint32 bits = c.dirty[i];
+            while (bits) {
+                const unsigned b = __builtin_ctz(bits);
+                bits &= bits - 1;
+                CopyTile((uint8 *)c.block.cpu, i * 32 + b);
+            }
+            c.dirty[i] = 0;
+        }
+    }
+    sTiles[sTilesCur].lastUse = Gxm::Submitted() + 1;
+    return &sTiles[sTilesCur].tex;
+}
+
+// The layer's tile map as a texture, copied again when the game changed it. NULL without memory.
+LayoutTex *Layout(TileLayer *layer)
+{
+    const int32 index = (int32)(layer - tileLayers);
+    if (index < 0 || index >= LAYER_COUNT || !layer->layout)
+        return NULL;
+    LayoutTex &l    = sLayouts[index];
+    const int32 w   = 1 << layer->widthShift, h = 1 << layer->heightShift;
+    const size_t n  = (size_t)w * h;
+    bool changed    = false;
+    if (l.source != layer->layout || l.w != w || l.h != h) {
+        Gxm::Finish();
+        for (int32 c = 0; c < 2; ++c) Gxm::Free(l.block[c]);
+        free(l.shadow);
+        memset(&l, 0, sizeof(l));
+        l.source = layer->layout;
+        l.w = w, l.h = h, l.stride = (w + 7) & ~7;
+        l.shadow = (uint16 *)malloc(n * 2);
+        for (int32 c = 0; c < 2; ++c) {
+            l.block[c] = Gxm::Alloc(Gxm::POOL_LPDDR, (size_t)l.stride * h * 2, SCE_GXM_MEMORY_ATTRIB_READ, "mania_layout");
+            if (!l.block[c].cpu)
+                return NULL;
+            InitIndexTexture(&l.tex[c], l.block[c].cpu, SCE_GXM_TEXTURE_FORMAT_U8U8_GR, w, h, l.stride * 2);
+        }
+        if (!l.shadow)
+            return NULL;
+        changed = true;
+    }
+    else if (memcmp(l.shadow, layer->layout, n * 2))
+        changed = true;
+    if (changed) {
+        memcpy(l.shadow, layer->layout, n * 2);
+        l.cur = 1 - l.cur;
+        Gxm::WaitCompleted(l.lastUse[l.cur]);
+        uint16 *dst = (uint16 *)l.block[l.cur].cpu;
+        for (int32 y = 0; y < h; ++y) memcpy(dst + y * l.stride, layer->layout + y * w, w * 2);
+    }
+    l.lastUse[l.cur] = Gxm::Submitted() + 1;
+    return &l;
+}
+
+// The sheet as a texture (made after every scene load). NULL when it cannot be.
+SheetTex *Sheet(int32 id)
+{
+    if (id < 0 || id >= SURFACE_COUNT)
+        return NULL;
+    GFXSurface *surface = &gfxSurface[id];
+    SheetTex &s         = sSheets[id];
+    if (s.block.cpu && s.pixels == surface->pixels && s.w == surface->width && s.h == surface->height)
+        return &s;
+    if (!surface->pixels || surface->width <= 0 || surface->height <= 0 || surface->width > 4096 || surface->height > 4096)
+        return NULL;
+    if (s.block.cpu) {
+        Gxm::Finish();
+        Gxm::Free(s.block);
+    }
+    const int32 stride = (surface->width + 7) & ~7;
+    s.block            = Gxm::Alloc(Gxm::POOL_LPDDR, (size_t)stride * surface->height, SCE_GXM_MEMORY_ATTRIB_READ, "mania_sheet");
+    if (!s.block.cpu)
+        return NULL;
+    uint8 *dst = (uint8 *)s.block.cpu;
+    for (int32 y = 0; y < surface->height; ++y) memcpy(dst + y * stride, surface->pixels + y * surface->width, surface->width);
+    InitIndexTexture(&s.tex, s.block.cpu, SCE_GXM_TEXTURE_FORMAT_U8_R111, surface->width, surface->height, stride);
+    s.pixels = surface->pixels;
+    s.w = surface->width, s.h = surface->height;
+    ++sStats.spriteConversions;
+    return &s;
+}
+
+void DropContent()
+{
+    Gxm::Finish();
+    for (int32 i = 0; i < SURFACE_COUNT; ++i) {
+        Gxm::Free(sSheets[i].block);
+        sSheets[i] = SheetTex{};
+    }
+    for (int32 c = 0; c < 2; ++c) memset(sTiles[c].dirty, 0xFF, sizeof(sTiles[c].dirty));
+}
+
+// ---------------------------------------------------------------- batches
+
+struct Batch {
+    Gxm::Program *program;
+    Gxm::Blend blend;
+    SceGxmTexture *tex[4]; // pointers stay valid for the frame
+    float uniA[4], uniB[4];
+};
+
+Batch sBatch;
+bool sBatchOpen;
+Vertex *sVerts;      // this frame's vertex memory
+uint16 *sIndices;    // and index memory
+unsigned sVertCap, sIndexCap;
+unsigned sVertUsed, sIndexUsed;
+unsigned sBatchVert, sBatchIndex; // where the open batch starts
+bool sOutOfMemory;
+
+SceGxmTexture *sPalTex;  // the palette of the commands being emitted
+SceGxmTexture *sLineTex; // their line banks
+SceGxmTexture *sTilesTex;
+
+bool SameBatch(const Batch &b)
+{
+    return sBatchOpen && b.program == sBatch.program && b.blend == sBatch.blend && !memcmp(b.tex, sBatch.tex, sizeof(b.tex))
+           && !memcmp(b.uniA, sBatch.uniA, sizeof(b.uniA)) && !memcmp(b.uniB, sBatch.uniB, sizeof(b.uniB));
+}
+
+void FlushBatch()
+{
+    if (!sBatchOpen)
+        return;
+    sBatchOpen = false;
+    const unsigned count = sIndexUsed - sBatchIndex;
+    if (!count)
+        return;
+    SceGxmContext *ctx = Gxm::Context();
+    const Params &p    = sBatch.program == &sSheet ? sSheetP : sBatch.program == &sLayer ? sLayerP : sColorP;
+    SceGxmFragmentProgram *fragment = Gxm::Fragment(*sBatch.program, sBatch.blend);
+    if (!fragment)
+        return;
+    sceGxmSetVertexProgram(ctx, sBatch.program->vertex);
+    sceGxmSetFragmentProgram(ctx, fragment);
+    void *buffer = NULL;
+    sceGxmReserveVertexDefaultUniformBuffer(ctx, &buffer);
+    const float screen[4] = { 2.0f / sPictureW, -2.0f / kPictureH, -1.0f, 1.0f };
+    sceGxmSetUniformDataF(buffer, p.screen, 0, 4, screen);
+    if (p.a || p.b) {
+        sceGxmReserveFragmentDefaultUniformBuffer(ctx, &buffer);
+        if (p.a)
+            sceGxmSetUniformDataF(buffer, p.a, 0, 4, sBatch.uniA);
+        if (p.b)
+            sceGxmSetUniformDataF(buffer, p.b, 0, 4, sBatch.uniB);
+    }
+    for (int32 t = 0; t < 4; ++t)
+        if (sBatch.tex[t])
+            sceGxmSetFragmentTexture(ctx, t, sBatch.tex[t]);
+    sceGxmSetVertexStream(ctx, 0, sVerts + sBatchVert);
+    sceGxmDraw(ctx, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16, sIndices + sBatchIndex, count);
+    ++sStats.batches;
+}
+
+// Room for `nv` vertices and `ni` indices in a batch of state `b`; the indices written are relative to the returned
+// base. NULL when this frame's memory is used up.
+Vertex *Reserve(const Batch &b, unsigned nv, unsigned ni, uint16 **indices, unsigned *base)
+{
+    if (!SameBatch(b) || sVertUsed - sBatchVert + nv > 65000) {
+        FlushBatch();
+        sBatch      = b;
+        sBatchOpen  = true;
+        sBatchVert  = sVertUsed;
+        sBatchIndex = sIndexUsed;
+    }
+    if (sVertUsed + nv > sVertCap || sIndexUsed + ni > sIndexCap) {
+        sOutOfMemory = true;
+        return NULL;
+    }
+    Vertex *v = sVerts + sVertUsed;
+    *base     = sVertUsed - sBatchVert;
+    *indices  = sIndices + sIndexUsed;
+    sVertUsed += nv;
+    sIndexUsed += ni;
+    return v;
+}
+
+// ---------------------------------------------------------------- inks
+
+// The blend and alpha (0-255) of an ink, as the software functions resolve them. False: nothing is drawn (skip);
+// *refuse: an ink the GPU path does not do.
+bool Ink(int32 ink, int32 alpha, Gxm::Blend *blend, uint8 *a, bool *refuse)
+{
+    *refuse = false;
+    switch (ink) {
+        case INK_NONE: *blend = Gxm::BLEND_OPAQUE, *a = 255; return true;
+        case INK_BLEND: *blend = Gxm::BLEND_ALPHA, *a = 128; return true;
+        case INK_ALPHA:
+            if (alpha > 0xFF) {
+                *blend = Gxm::BLEND_OPAQUE, *a = 255;
+                return true;
+            }
+            if (alpha <= 0)
+                return false;
+            *blend = Gxm::BLEND_ALPHA, *a = (uint8)alpha;
+            return true;
+        case INK_ADD:
+        case INK_SUB:
+            if (alpha <= 0)
+                return false;
+            *blend = ink == INK_ADD ? Gxm::BLEND_ADD : Gxm::BLEND_SUB;
+            *a     = (uint8)(alpha > 0xFF ? 0xFF : alpha);
+            return true;
+        default: *refuse = true; return false;
+    }
+}
+
+inline uint8 Expand5(int32 v) { return (uint8)((v << 3) | (v >> 2)); }
+inline uint8 Expand6(int32 v) { return (uint8)((v << 2) | (v >> 4)); }
+
+// An 8-bit colour as the software renderer stores it (RGB565), widened again.
+void Quantize(uint32 rgb, uint8 out[3])
+{
+    out[0] = Expand5(((rgb >> 16) & 0xFF) >> 3);
+    out[1] = Expand6(((rgb >> 8) & 0xFF) >> 2);
+    out[2] = Expand5((rgb & 0xFF) >> 3);
+}
+
+// ---------------------------------------------------------------- primitives
+
+// An axis-aligned box of screen pixels [x0, x1) x [y0, y1), clipped to `clip`, whose pixel (x, y) reads source
+// coordinate a0 + (x - ax) * dx + (y - ay) * dy, where (ax, ay) is the box's unclipped corner.
+void Box(const Batch &b, float x0, float y0, float x1, float y1, const int16 *clip, float ax, float ay, const float a0[2], const float dx[2],
+         const float dy[2], const float bounds[4], const uint8 color[4])
+{
+    if (x0 < clip[0])
+        x0 = clip[0];
+    if (y0 < clip[1])
+        y0 = clip[1];
+    if (x1 > clip[2])
+        x1 = clip[2];
+    if (y1 > clip[3])
+        y1 = clip[3];
+    if (x1 <= x0 || y1 <= y0)
+        return;
+    uint16 *idx;
+    unsigned base;
+    Vertex *v = Reserve(b, 4, 6, &idx, &base);
+    if (!v)
+        return;
+    const float xs[4] = { x0, x1, x0, x1 }, ys[4] = { y0, y0, y1, y1 };
+    for (int32 i = 0; i < 4; ++i) {
+        // the source value at the pixel's centre is the value of its integer position: the corner reads half a step back
+        const float px = xs[i] - 0.5f - ax, py = ys[i] - 0.5f - ay;
+        v[i].x = xs[i];
+        v[i].y = ys[i];
+        v[i].u = a0[0] + px * dx[0] + py * dy[0];
+        v[i].v = a0[1] + px * dx[1] + py * dy[1];
+        memcpy(v[i].bounds, bounds, sizeof(v[i].bounds));
+        memcpy(v[i].color, color, 4);
+    }
+    const uint16 q[6] = { 0, 1, 2, 2, 1, 3 };
+    for (int32 i = 0; i < 6; ++i) idx[i] = (uint16)(base + q[i]);
+}
+
+const float kNoBounds[4] = { -1e9f, -1e9f, 1e9f, 1e9f };
+const float kZero2[2]    = { 0, 0 };
+
+// A convex polygon of `n` points (screen pixels, a colour each), clipped to `clip` and drawn as a fan.
+void Polygon(const Batch &b, const float (*pts)[2], const uint8 (*colors)[4], int32 n, const int16 *clip)
+{
+    struct P {
+        float x, y, c[4];
+    };
+    P bufA[80], bufB[80];
+    if (n < 3 || n > 64)
+        return;
+    int32 count = n;
+    for (int32 i = 0; i < n; ++i) {
+        bufA[i].x = pts[i][0], bufA[i].y = pts[i][1];
+        for (int32 k = 0; k < 4; ++k) bufA[i].c[k] = colors[i][k];
+    }
+    P *in = bufA, *out = bufB;
+    for (int32 edge = 0; edge < 4 && count >= 3; ++edge) {
+        int32 outCount = 0;
+        for (int32 i = 0; i < count; ++i) {
+            const P &a = in[i], &c = in[(i + 1) % count];
+            float da, dc;
+            switch (edge) {
+                default:
+                case 0: da = a.x - clip[0], dc = c.x - clip[0]; break;
+                case 1: da = clip[2] - a.x, dc = clip[2] - c.x; break;
+                case 2: da = a.y - clip[1], dc = c.y - clip[1]; break;
+                case 3: da = clip[3] - a.y, dc = clip[3] - c.y; break;
+            }
+            if (da >= 0)
+                out[outCount++] = a;
+            if ((da >= 0) != (dc >= 0) && outCount < 78) {
+                const float t = da / (da - dc);
+                P &m          = out[outCount++];
+                m.x           = a.x + (c.x - a.x) * t;
+                m.y           = a.y + (c.y - a.y) * t;
+                for (int32 k = 0; k < 4; ++k) m.c[k] = a.c[k] + (c.c[k] - a.c[k]) * t;
+            }
+        }
+        P *t = in;
+        in = out, out = t;
+        count = outCount;
+    }
+    if (count < 3)
+        return;
+    uint16 *idx;
+    unsigned base;
+    Vertex *v = Reserve(b, count, (count - 2) * 3, &idx, &base);
+    if (!v)
+        return;
+    for (int32 i = 0; i < count; ++i) {
+        v[i].x = in[i].x, v[i].y = in[i].y;
+        v[i].u = v[i].v = 0;
+        memcpy(v[i].bounds, kNoBounds, sizeof(kNoBounds));
+        for (int32 k = 0; k < 4; ++k) v[i].color[k] = (uint8)(in[i].c[k] + 0.5f);
+    }
+    for (int32 i = 0; i < count - 2; ++i) {
+        idx[i * 3 + 0] = (uint16)base;
+        idx[i * 3 + 1] = (uint16)(base + i + 1);
+        idx[i * 3 + 2] = (uint16)(base + i + 2);
+    }
+}
+
+Batch ColorBatch(Gxm::Blend blend)
+{
+    Batch b;
+    memset(&b, 0, sizeof(b));
+    b.program = &sColor;
+    b.blend   = blend;
+    return b;
+}
+
+void ColorRect(Gxm::Blend blend, float x0, float y0, float x1, float y1, const int16 *clip, const uint8 color[4])
+{
+    Box(ColorBatch(blend), x0, y0, x1, y1, clip, x0, y0, kZero2, kZero2, kZero2, kNoBounds, color);
+}
+
+Batch SheetBatch(SheetTex *s, Gxm::Blend blend, float wrapW, float wrapH)
+{
+    Batch b;
+    memset(&b, 0, sizeof(b));
+    b.program = &sSheet;
+    b.blend   = blend;
+    b.tex[0]  = &s->tex;
+    b.tex[1]  = sPalTex;
+    b.tex[2]  = sLineTex;
+    b.uniA[0] = wrapW, b.uniA[1] = wrapH;
+    b.uniA[2] = 1.0f / s->w, b.uniA[3] = 1.0f / s->h;
+    return b;
+}
+
+// ---------------------------------------------------------------- commands
+
+struct Ctx {
+    const Cmd *c;
+    const uint8 *arena;
+};
+
+void EmitSprite(const Cmd &c)
+{
+    const int32 *p = c.p;
+    Gxm::Blend blend;
+    uint8 a;
+    bool refuse;
+    if (!Ink(p[7], p[8], &blend, &a, &refuse))
+        return;
+    SheetTex *s = Sheet(p[9]);
+    if (!s)
+        return;
+    const int32 x = p[0], y = p[1], w = p[2], h = p[3], sx = p[4], sy = p[5], dir = p[6];
+    const float a0[2]     = { (float)((dir & FLIP_X) ? sx + w - 1 : sx), (float)((dir & FLIP_Y) ? sy + h - 1 : sy) };
+    const float dx[2]     = { (dir & FLIP_X) ? -1.0f : 1.0f, 0 };
+    const float dy[2]     = { 0, (dir & FLIP_Y) ? -1.0f : 1.0f };
+    const float bounds[4] = { (float)sx, (float)sy, (float)(sx + w), (float)(sy + h) };
+    const uint8 color[4]  = { 255, 255, 255, a };
+    Box(SheetBatch(s, blend, 65536.0f, 65536.0f), (float)x, (float)y, (float)(x + w), (float)(y + h), c.clip, (float)x, (float)y, a0, dx, dy, bounds,
+        color);
+}
+
+// DrawSpriteRotozoom's own arithmetic: the screen box it fills and the source position of its first pixel and steps.
+bool EmitRoto(const Cmd &c)
+{
+    const int32 *p = c.p;
+    const int32 x = p[0], y = p[1], pivotX = p[2], pivotY = p[3], width = p[4], height = p[5], sprX = p[6], sprY = p[7];
+    const int32 scaleX = p[8], scaleY = p[9], direction = p[10];
+    const int16 rotation = (int16)p[11];
+    Gxm::Blend blend;
+    uint8 a;
+    bool refuse;
+    if (!Ink(p[12], p[13], &blend, &a, &refuse))
+        return !refuse;
+    if (direction != FLIP_NONE && direction != FLIP_X)
+        return false; // the software draws nothing sensible for these either
+    if (!scaleX || !scaleY)
+        return true;
+    SheetTex *s = Sheet(p[14]);
+    if (!s)
+        return true;
+
+    int32 angle = 0x200 - (rotation & 0x1FF);
+    if (!(rotation & 0x1FF))
+        angle = rotation & 0x1FF;
+    const int32 sine = sin512LookupTable[angle], cosine = cos512LookupTable[angle];
+    const int32 fullScaleXS = scaleX * sine >> 9, fullScaleXC = scaleX * cosine >> 9;
+    const int32 fullScaleYS = scaleY * sine >> 9, fullScaleYC = scaleY * cosine >> 9;
+    int32 posX[4], posY[4];
+    const int32 sprXPos = TO_FIXED(sprX - pivotX), sprYPos = TO_FIXED(sprY - pivotY);
+    int32 xMax, scaledX1, scaledX2, scaledY1, scaledY2;
+    if (direction == FLIP_NONE) {
+        scaledX1 = fullScaleXS * (pivotX - 2);
+        scaledX2 = fullScaleXC * (pivotX - 2);
+        scaledY1 = fullScaleYS * (pivotY - 2);
+        scaledY2 = fullScaleYC * (pivotY - 2);
+        xMax     = pivotX + 2 + width;
+    }
+    else {
+        scaledX1 = fullScaleXS * (2 - pivotX);
+        scaledX2 = fullScaleXC * (2 - pivotX);
+        scaledY1 = fullScaleYS * (pivotY - 2);
+        scaledY2 = fullScaleYC * (pivotY - 2);
+        xMax     = -2 - pivotX - width;
+    }
+    posX[0] = x + ((scaledX2 + scaledY1) >> 9);
+    posY[0] = y + ((fullScaleYC * (pivotY - 2) - scaledX1) >> 9);
+    const int32 scaledXMaxS = fullScaleXS * xMax, scaledXMaxC = fullScaleXC * xMax;
+    const int32 scaledYMaxC = fullScaleYC * (pivotY + 2 + height), scaledYMaxS = fullScaleYS * (pivotY + 2 + height);
+    posX[1] = x + ((scaledXMaxC + scaledY1) >> 9);
+    posY[1] = y + ((scaledY2 - scaledXMaxS) >> 9);
+    posX[2] = x + ((scaledYMaxS + scaledX2) >> 9);
+    posY[2] = y + ((scaledYMaxC - scaledX1) >> 9);
+    posX[3] = x + ((scaledXMaxC + scaledYMaxS) >> 9);
+    posY[3] = y + ((scaledYMaxC - scaledXMaxS) >> 9);
+
+    int32 left = screens[0].pitch, right = 0, top = screens[0].size.y, bottom = 0;
+    for (int32 i = 0; i < 4; ++i) {
+        left   = posX[i] < left ? posX[i] : left;
+        right  = posX[i] > right ? posX[i] : right;
+        top    = posY[i] < top ? posY[i] : top;
+        bottom = posY[i] > bottom ? posY[i] : bottom;
+    }
+    left   = left < c.clip[0] ? c.clip[0] : left;
+    right  = right > c.clip[2] ? c.clip[2] : right;
+    top    = top < c.clip[1] ? c.clip[1] : top;
+    bottom = bottom > c.clip[3] ? c.clip[3] : bottom;
+    if (right - left < 1 || bottom - top < 1)
+        return true;
+
+    const int32 fullScaleX = (int32)((512.0 / (float)scaleX) * 512.0);
+    const int32 fullScaleY = (int32)((512.0 / (float)scaleY) * 512.0);
+    int32 deltaXLen = fullScaleX * sine >> 2, deltaX = fullScaleX * cosine >> 2;
+    const int32 deltaYLen = fullScaleY * cosine >> 2, deltaY = fullScaleY * sine >> 2;
+    const int32 xLen = left - x, yLen = top - y;
+    int32 drawX, drawY;
+    if (direction == FLIP_X) {
+        drawX     = sprXPos + deltaXLen * yLen - deltaX * xLen - (fullScaleX >> 1);
+        drawY     = sprYPos + deltaYLen * yLen + deltaY * xLen;
+        deltaX    = -deltaX;
+        deltaXLen = -deltaXLen;
+    }
+    else {
+        drawX = sprXPos + deltaX * xLen - deltaXLen * yLen;
+        drawY = sprYPos + deltaYLen * yLen + deltaY * xLen;
+    }
+    const float k         = 1.0f / 65536.0f;
+    const float a0[2]     = { drawX * k, drawY * k };
+    const float dx[2]     = { deltaX * k, deltaY * k };
+    const float dy[2]     = { -deltaXLen * k, deltaYLen * k };
+    const float bounds[4] = { (float)sprX, (float)sprY, (float)(sprX + width), (float)(sprY + height) };
+    const uint8 color[4]  = { 255, 255, 255, a };
+    const int16 clip[4]   = { (int16)left, (int16)top, (int16)right, (int16)bottom };
+    Box(SheetBatch(s, blend, 65536.0f, 65536.0f), (float)left, (float)top, (float)right, (float)bottom, clip, (float)left, (float)top, a0, dx, dy,
+        bounds, color);
+    return true;
+}
+
+void EmitDeformed(const Cmd &c, const uint8 *arena)
+{
+    const int32 *p = c.p;
+    Gxm::Blend blend;
+    uint8 a;
+    bool refuse;
+    if (!Ink(p[1], p[2], &blend, &a, &refuse))
+        return;
+    SheetTex *s = Sheet(p[0]);
+    if (!s)
+        return;
+    const ScanlineInfo *lines = (const ScanlineInfo *)(arena + c.arena);
+    const uint8 color[4]      = { 255, 255, 255, a };
+    const Batch b             = SheetBatch(s, blend, (float)s->w, (float)s->h);
+    const float k             = 1.0f / 65536.0f;
+    const float width         = (float)screens[0].pitch;
+    for (int32 y = c.clip[1]; y < c.clip[3]; ++y) {
+        const ScanlineInfo &l = lines[y - c.clip[1]];
+        const float a0[2]     = { l.position.x * k, l.position.y * k };
+        const float dx[2]     = { l.deform.x * k, l.deform.y * k };
+        const int16 clip[4]   = { 0, (int16)y, (int16)width, (int16)(y + 1) };
+        Box(b, 0, (float)y, width, (float)(y + 1), clip, 0, (float)y, a0, dx, kZero2, kNoBounds, color);
+    }
+}
+
+Batch LayerBatch(LayoutTex *l, SceGxmTexture *lines, float wrapW, float wrapH, bool emptyDiscard)
+{
+    Batch b;
+    memset(&b, 0, sizeof(b));
+    b.program = &sLayer;
+    b.blend   = Gxm::BLEND_OPAQUE;
+    b.tex[0]  = &l->tex[l->cur];
+    b.tex[1]  = sPalTex;
+    b.tex[2]  = lines;
+    b.tex[3]  = sTilesTex;
+    b.uniA[0] = wrapW, b.uniA[1] = wrapH, b.uniA[2] = emptyDiscard ? 1.0f : 0.0f;
+    b.uniB[0] = 1.0f / l->w, b.uniB[1] = 1.0f / l->h;
+    return b;
+}
+
+const uint8 kOpaque[4] = { 255, 255, 255, 255 };
+
+// One quad for each run of lines (columns) that continue one another; scanline positions are 16.16.
+void EmitLayer(const Cmd &c, const uint8 *arena)
+{
+    TileLayer *layer = (TileLayer *)(uintptr_t)c.p[0];
+    if (!layer->xsize || !layer->ysize)
+        return;
+    LayoutTex *l = Layout(layer);
+    if (!l)
+        return;
+    const ScanlineInfo *scan = (const ScanlineInfo *)(arena + c.arena);
+    const int32 layerW = TILE_SIZE * layer->xsize, layerH = TILE_SIZE * layer->ysize;
+    const float texW = (float)(TILE_SIZE << layer->widthShift), texH = (float)(TILE_SIZE << layer->heightShift);
+    const float screenW = (float)screens[0].pitch, screenH = (float)screens[0].size.y;
+    const int16 full[4] = { 0, 0, (int16)screenW, (int16)screenH };
+    const float one[2] = { 1, 0 }, down[2] = { 0, 1 };
+
+    switch (c.kind) {
+        case LAYER_HSCROLL: {
+            // every line from screen x 0 to the pitch (the clip's x is not looked at); x wraps by the layer's width
+            const Batch b = LayerBatch(l, sLineTex, (float)layerW, texH, true);
+            int32 y       = c.clip[1];
+            while (y < c.clip[3]) {
+                const ScanlineInfo &s = scan[y - c.clip[1]];
+                int32 tx              = FROM_FIXED(s.position.x);
+                if (tx >= layerW)
+                    tx -= layerW;
+                else if (tx < 0)
+                    tx += layerW;
+                const int32 ty = FROM_FIXED(s.position.y);
+                int32 end      = y + 1;
+                while (end < c.clip[3]) {
+                    const ScanlineInfo &n = scan[end - c.clip[1]];
+                    int32 nx              = FROM_FIXED(n.position.x);
+                    if (nx >= layerW)
+                        nx -= layerW;
+                    else if (nx < 0)
+                        nx += layerW;
+                    if (nx != tx || FROM_FIXED(n.position.y) != ty + (end - y))
+                        break;
+                    ++end;
+                }
+                const float a0[2]   = { (float)tx, (float)ty };
+                const int16 clip[4] = { 0, (int16)y, (int16)screenW, (int16)end };
+                Box(b, 0, (float)y, screenW, (float)end, clip, 0, (float)y, a0, one, down, kNoBounds, kOpaque);
+                y = end;
+            }
+            break;
+        }
+
+        case LAYER_VSCROLL: {
+            // every column from screen y 0 down (the clip's y is not looked at); y wraps by the layer's height; the
+            // whole layer in line 0's bank
+            const Batch b = LayerBatch(l, &sConstLineTex[gfxLineBuffer[0] & 7], texW, (float)layerH, true);
+            int32 x       = c.clip[0];
+            while (x < c.clip[2]) {
+                const ScanlineInfo &s = scan[x - c.clip[0]];
+                int32 ty              = FROM_FIXED(s.position.y);
+                if (ty >= layerH)
+                    ty -= layerH;
+                else if (ty < 0)
+                    ty += layerH;
+                const int32 tx = FROM_FIXED(s.position.x);
+                int32 end      = x + 1;
+                while (end < c.clip[2]) {
+                    const ScanlineInfo &n = scan[end - c.clip[0]];
+                    int32 ny              = FROM_FIXED(n.position.y);
+                    if (ny >= layerH)
+                        ny -= layerH;
+                    else if (ny < 0)
+                        ny += layerH;
+                    if (ny != ty || FROM_FIXED(n.position.x) != tx + (end - x))
+                        break;
+                    ++end;
+                }
+                const float a0[2]   = { (float)tx, (float)ty };
+                const int16 clip[4] = { (int16)x, 0, (int16)end, (int16)screenH };
+                Box(b, (float)x, 0, (float)end, screenH, clip, (float)x, 0, a0, one, down, kNoBounds, kOpaque);
+                x = end;
+            }
+            break;
+        }
+
+        case LAYER_ROTOZOOM: {
+            // each line from the clip's left: position + n * deform (16.16), wrapped by the map's power-of-two size;
+            // empty entries draw tile 0xFFF as the software does
+            const Batch b = LayerBatch(l, sLineTex, texW, texH, false);
+            const float k = 1.0f / 65536.0f;
+            int32 y       = c.clip[1];
+            while (y < c.clip[3]) {
+                const ScanlineInfo &s = scan[y - c.clip[1]];
+                int32 end             = y + 1;
+                if (end < c.clip[3]) {
+                    const ScanlineInfo &n = scan[end - c.clip[1]];
+                    const int32 stepX = n.position.x - s.position.x, stepY = n.position.y - s.position.y;
+                    while (end < c.clip[3]) {
+                        const ScanlineInfo &m = scan[end - c.clip[1]];
+                        const ScanlineInfo &q = scan[end - 1 - c.clip[1]];
+                        if (m.deform.x != s.deform.x || m.deform.y != s.deform.y || m.position.x - q.position.x != stepX
+                            || m.position.y - q.position.y != stepY)
+                            break;
+                        ++end;
+                    }
+                    const float a0[2]   = { s.position.x * k, s.position.y * k };
+                    const float dx[2]   = { s.deform.x * k, s.deform.y * k };
+                    const float dy[2]   = { stepX * k, stepY * k };
+                    const int16 clip[4] = { c.clip[0], (int16)y, c.clip[2], (int16)end };
+                    Box(b, c.clip[0], (float)y, c.clip[2], (float)end, clip, c.clip[0], (float)y, a0, dx, dy, kNoBounds, kOpaque);
+                }
+                else {
+                    const float a0[2]   = { s.position.x * k, s.position.y * k };
+                    const float dx[2]   = { s.deform.x * k, s.deform.y * k };
+                    const int16 clip[4] = { c.clip[0], (int16)y, c.clip[2], (int16)end };
+                    Box(b, c.clip[0], (float)y, c.clip[2], (float)end, clip, c.clip[0], (float)y, a0, dx, kZero2, kNoBounds, kOpaque);
+                }
+                y = end;
+            }
+            break;
+        }
+
+        case LAYER_BASIC: {
+            // the clip's box from the first line's position, in bank 0
+            if (c.clip[0] >= c.clip[2] || c.clip[1] >= c.clip[3])
+                break;
+            const Batch b         = LayerBatch(l, &sConstLineTex[0], (float)layerW, texH, true);
+            const ScanlineInfo &s = scan[0];
+            const float a0[2]     = { (float)(FROM_FIXED(s.position.x) + c.clip[0]), (float)FROM_FIXED(s.position.y) };
+            Box(b, c.clip[0], c.clip[1], c.clip[2], c.clip[3], c.clip, c.clip[0], c.clip[1], a0, one, down, kNoBounds, kOpaque);
+            break;
+        }
+        default: break;
+    }
+    (void)full;
+}
+
+void EmitRect(const Cmd &c)
+{
+    const int32 *p = c.p;
+    Gxm::Blend blend;
+    uint8 a;
+    bool refuse;
+    if (!Ink(p[6], p[5], &blend, &a, &refuse))
+        return;
+    int32 x = p[0], y = p[1], w = p[2], h = p[3];
+    if (!p[7]) {
+        x = FROM_FIXED(x) - c.pos[0];
+        y = FROM_FIXED(y) - c.pos[1];
+        w = FROM_FIXED(w);
+        h = FROM_FIXED(h);
+    }
+    uint8 color[4];
+    Quantize((uint32)p[4], color);
+    color[3] = a;
+    ColorRect(blend, (float)x, (float)y, (float)(x + w), (float)(y + h), c.clip, color);
+}
+
+void EmitFill(const Cmd &c)
+{
+    const int32 *p = c.p;
+    int32 aR = p[1] < 0 ? 0 : p[1] > 255 ? 255 : p[1];
+    int32 aG = p[2] < 0 ? 0 : p[2] > 255 ? 255 : p[2];
+    int32 aB = p[3] < 0 ? 0 : p[3] > 255 ? 255 : p[3];
+    if (!(aR + aG + aB))
+        return;
+    uint8 rgb[3];
+    Quantize((uint32)p[0], rgb);
+    const int16 full[4] = { 0, 0, (int16)screens[0].pitch, (int16)screens[0].size.y };
+    // dst * (1 - a) + colour * a, per channel: a multiply, then an add
+    const uint8 keep[4] = { (uint8)(255 - aR), (uint8)(255 - aG), (uint8)(255 - aB), 255 };
+    const uint8 add[4]  = { (uint8)(rgb[0] * aR / 255), (uint8)(rgb[1] * aG / 255), (uint8)(rgb[2] * aB / 255), 255 };
+    ColorRect(Gxm::BLEND_MUL, 0, 0, full[2], full[3], full, keep);
+    ColorRect(Gxm::BLEND_ONE_ONE, 0, 0, full[2], full[3], full, add);
+}
+
+void EmitFaces(const Cmd &c, const uint8 *arena, bool blended)
+{
+    const int32 *p = c.p;
+    Gxm::Blend blend;
+    uint8 a;
+    bool refuse;
+    if (!Ink(p[2], p[1], &blend, &a, &refuse))
+        return;
+    const Batch b   = ColorBatch(blend);
+    const uint8 *at = arena + c.arena;
+    const float k   = 1.0f / 65536.0f;
+    float pts[64][2];
+    uint8 colors[64][4];
+    for (int32 f = 0; f < p[0]; ++f) {
+        const int32 n = ((const int32 *)at)[0];
+        const Vector2 *v;
+        const uint32 *vc = NULL;
+        uint8 flat[4];
+        if (blended) {
+            v  = (const Vector2 *)(at + 4);
+            vc = (const uint32 *)(at + 4 + n * sizeof(Vector2));
+            at += 4 + n * (sizeof(Vector2) + sizeof(uint32));
+        }
+        else {
+            const int32 rgb = ((const int32 *)at)[1];
+            Quantize((uint32)rgb, flat);
+            flat[3] = a;
+            v       = (const Vector2 *)(at + 8);
+            at += 8 + n * sizeof(Vector2);
+        }
+        if (n < 3 || n > 64)
+            continue;
+        for (int32 i = 0; i < n; ++i) {
+            pts[i][0] = v[i].x * k;
+            pts[i][1] = v[i].y * k;
+            if (vc) {
+                Quantize(vc[i], colors[i]);
+                colors[i][3] = a;
+            }
+            else
+                memcpy(colors[i], flat, 4);
+        }
+        Polygon(b, pts, colors, n, c.clip);
+        ++sStats.faces;
+    }
+}
+
+// Whether the GPU path draws every command of the stream (before anything is drawn).
+bool Supported(const Stream &s)
+{
+    for (unsigned i = 0; i < s.count; ++i) {
+        const Cmd &c = s.cmds[i];
+        int32 ink    = INK_NONE;
+        switch (c.type) {
+            case CMD_LINEBUF:
+            case CMD_PALETTE:
+            case CMD_FILL:
+            case CMD_LAYER: continue;
+            case CMD_RECT: ink = c.p[6]; break;
+            case CMD_SPRITE: ink = c.p[7]; break;
+            case CMD_ROTO:
+                ink = c.p[12];
+                if (c.p[10] != FLIP_NONE && c.p[10] != FLIP_X) {
+                    sReason = GpuRender::REASON_UNSUPPORTED;
+                    sReasonName = "ROTO FLIP Y";
+                    return false;
+                }
+                break;
+            case CMD_DEFORMED: ink = c.p[1]; break;
+            case CMD_FACES:
+            case CMD_BLENDED_FACES: ink = c.p[2]; break;
+            default:
+                sReason          = GpuRender::REASON_UNSUPPORTED;
+                sStats.unsupportedCmd = c.type;
+                sReasonName      = c.type == CMD_LINE ? "LINE" : c.type == CMD_CIRCLE ? "CIRCLE" : c.type == CMD_CIRCLE_OUTLINE ? "CIRCLE OUTLINE"
+                                   : c.type == CMD_SCENE3D ? "SCENE3D" : c.type == CMD_FACE ? "FACE" : "UNSUPPORTED";
+                snprintf(sRefusal, sizeof(sRefusal), "#%u type %u", i, (unsigned)c.type);
+                return false;
+        }
+        if (ink == INK_TINT || ink == INK_MASKED || ink == INK_UNMASKED) {
+            sReason     = GpuRender::REASON_INK;
+            sReasonName = ink == INK_TINT ? "INK TINT" : ink == INK_MASKED ? "INK MASKED" : "INK UNMASKED";
+            snprintf(sRefusal, sizeof(sRefusal), "#%u type %u ink %d", i, (unsigned)c.type, (int)ink);
+            return false;
+        }
+    }
+    return true;
+}
+
+// The 8 banks as a 256x8 RGBA texture in this frame's memory.
+SceGxmTexture *PaletteTexture(const uint16 (*pal)[256])
+{
+    uint32 *data = (uint32 *)Gxm::FrameAlloc(256 * PALETTE_BANK_COUNT * 4, 128);
+    SceGxmTexture *tex = (SceGxmTexture *)Gxm::FrameAlloc(sizeof(SceGxmTexture));
+    if (!data || !tex)
+        return NULL;
+    for (int32 b = 0; b < PALETTE_BANK_COUNT; ++b)
+        for (int32 i = 0; i < 256; ++i) {
+            const uint16 c          = pal[b][i];
+            data[b * 256 + i] = 0xFF000000u | ((uint32)Expand5(c & 31) << 16) | ((uint32)Expand6((c >> 5) & 63) << 8) | Expand5(c >> 11);
+        }
+    InitIndexTexture(tex, data, SCE_GXM_TEXTURE_FORMAT_U8U8U8U8_ABGR, 256, PALETTE_BANK_COUNT, 256 * 4);
+    return tex;
+}
+
+SceGxmTexture *LineTexture(const uint8 *banks)
+{
+    uint8 *data        = (uint8 *)Gxm::FrameAlloc(256, 128);
+    SceGxmTexture *tex = (SceGxmTexture *)Gxm::FrameAlloc(sizeof(SceGxmTexture));
+    if (!data || !tex)
+        return NULL;
+    memset(data, 0, 256);
+    for (int32 i = 0; i < SCREEN_YSIZE; ++i) data[i] = banks[i] & 7;
+    InitIndexTexture(tex, data, SCE_GXM_TEXTURE_FORMAT_U8_R111, 256, 1, 256);
+    return tex;
+}
+
+Gxm::Program *ProgramFor(const char *name, Gxm::Program &program, Params &params, const char *fragment)
+{
+    const Gxm::Attr attrs[] = {
+        { "aPos", SCE_GXM_ATTRIBUTE_FORMAT_F32, 2, 0 },
+        { "aUv", SCE_GXM_ATTRIBUTE_FORMAT_F32, 2, 8 },
+        { "aBounds", SCE_GXM_ATTRIBUTE_FORMAT_F32, 4, 16 },
+        { "aColor", SCE_GXM_ATTRIBUTE_FORMAT_U8N, 4, 32 },
+    };
+    if (!Gxm::MakeProgram(program, name, kVertex, fragment, attrs, 4, sizeof(Vertex)))
+        return NULL;
+    params.screen = Gxm::VertexParam(program, "uScreen");
+    params.a      = NULL;
+    params.b      = NULL;
+    return params.screen ? &program : NULL;
+}
+
+} // namespace
+
+// ---------------------------------------------------------------- public
+
+bool GpuRender::VitaReady() { return sReady; }
+
+bool GpuRender::VitaInit()
+{
+    if (sReady)
+        return true;
+    if (!ProgramFor("sheet", sSheet, sSheetP, kSheetF) || !ProgramFor("layer", sLayer, sLayerP, kLayerF) || !ProgramFor("color", sColor, sColorP, kColorF))
+        return false;
+    sSheetP.a = Gxm::FragmentParam(sSheet, "uSheet");
+    sLayerP.a = Gxm::FragmentParam(sLayer, "uWrap");
+    sLayerP.b = Gxm::FragmentParam(sLayer, "uLayout");
+    if (!sSheetP.a || !sLayerP.a || !sLayerP.b) {
+        DEV_LOG("gpurender: uniforms not found");
+        return false;
+    }
+
+    // the picture: as wide as the screens, a 32-pixel aligned stride
+    sPictureW      = screens[0].size.x;
+    sPictureStride = (sPictureW + 31) & ~31;
+    sPictureMem    = Gxm::Alloc(Gxm::POOL_CDRAM, (size_t)sPictureStride * kPictureH * 4, SCE_GXM_MEMORY_ATTRIB_READ | SCE_GXM_MEMORY_ATTRIB_WRITE,
+                                "mania_picture");
+    if (!sPictureMem.cpu)
+        return false;
+    memset(sPictureMem.cpu, 0, (size_t)sPictureStride * kPictureH * 4);
+    sceGxmColorSurfaceInit(&sPictureSurface, SCE_GXM_COLOR_FORMAT_A8B8G8R8, SCE_GXM_COLOR_SURFACE_LINEAR, SCE_GXM_COLOR_SURFACE_SCALE_NONE,
+                           SCE_GXM_OUTPUT_REGISTER_SIZE_32BIT, sPictureW, kPictureH, sPictureStride, sPictureMem.cpu);
+    sceGxmTextureInitLinearStrided(&sPictureTex, sPictureMem.cpu, SCE_GXM_TEXTURE_FORMAT_U8U8U8U8_ABGR, sPictureW, kPictureH, sPictureStride * 4);
+    if (!Gxm::RenderTarget(sPictureW, kPictureH))
+        return false;
+
+    for (int32 c = 0; c < 2; ++c) {
+        sTiles[c].block = Gxm::Alloc(Gxm::POOL_LPDDR, 1024 * 1024, SCE_GXM_MEMORY_ATTRIB_READ, "mania_tileset");
+        if (!sTiles[c].block.cpu)
+            return false;
+        memset(sTiles[c].block.cpu, 0, 1024 * 1024);
+        InitIndexTexture(&sTiles[c].tex, sTiles[c].block.cpu, SCE_GXM_TEXTURE_FORMAT_U8_R111, 1024, 1024, 1024);
+        memset(sTiles[c].dirty, 0xFF, sizeof(sTiles[c].dirty));
+    }
+
+    sConstLines = Gxm::Alloc(Gxm::POOL_LPDDR, 256 * PALETTE_BANK_COUNT, SCE_GXM_MEMORY_ATTRIB_READ, "mania_lines");
+    if (!sConstLines.cpu)
+        return false;
+    for (int32 b = 0; b < PALETTE_BANK_COUNT; ++b) {
+        uint8 *row = (uint8 *)sConstLines.cpu + b * 256;
+        memset(row, b, 256);
+        InitIndexTexture(&sConstLineTex[b], row, SCE_GXM_TEXTURE_FORMAT_U8_R111, 256, 1, 256);
+    }
+    sReady = true;
+    DEV_LOG("gpurender: ready, picture %dx%d", sPictureW, kPictureH);
+    return true;
+}
+
+SceGxmTexture *GpuRender::VitaPicture() { return &sPictureTex; }
+
+void GpuRender::VitaReadPicture(uint16 *out, int32 pitch)
+{
+    const uint32 *src = (const uint32 *)sPictureMem.cpu;
+    for (int32 y = 0; y < kPictureH; ++y)
+        for (int32 x = 0; x < sPictureW; ++x) {
+            const uint32 c   = src[y * sPictureStride + x];
+            out[y * pitch + x] = (uint16)(((c & 0xF8) << 8) | ((c >> 5) & 0x7E0) | ((c >> 19) & 0x1F));
+        }
+}
+
+bool GpuRender::Render(const GpuFrame::Stream &stream)
+{
+    sReason     = REASON_OK;
+    sReasonName = NULL;
+    if (!sReady) {
+        sReason     = REASON_NO_GPU;
+        sReasonName = "NO GPU";
+        return false;
+    }
+    if (!Supported(stream))
+        return false;
+
+    if (sContentVersion != GpuFrame::contentVersion) {
+        sContentVersion = GpuFrame::contentVersion;
+        DropContent();
+    }
+
+    // this frame's vertex and index memory
+    sVertCap  = 24000;
+    sIndexCap = 36000;
+    sVerts    = (Vertex *)Gxm::FrameAlloc(sVertCap * sizeof(Vertex), 64);
+    sIndices  = (uint16 *)Gxm::FrameAlloc(sIndexCap * sizeof(uint16), 64);
+    if (!sVerts || !sIndices) {
+        sReason     = REASON_QUAD_LIMIT;
+        sReasonName = "NO MEMORY";
+        return false;
+    }
+    sVertUsed = sIndexUsed = 0;
+    sBatchOpen             = false;
+    sOutOfMemory           = false;
+    sStats.batches = sStats.faces = 0;
+
+    sTilesTex = Tileset();
+    sPalTex   = PaletteTexture(stream.basePalette ? stream.basePalette : (const uint16(*)[256])fullPalette);
+    sLineTex  = LineTexture(gfxLineBuffer);
+    if (!sPalTex || !sLineTex) {
+        sReason     = REASON_QUAD_LIMIT;
+        sReasonName = "NO MEMORY";
+        return false;
+    }
+
+    Gxm::Target target;
+    target.color  = &sPictureSurface;
+    target.width  = sPictureW;
+    target.height = kPictureH;
+    Gxm::BeginScene(target);
+    SceGxmContext *ctx = Gxm::Context();
+    Gxm::SetViewport(0, 0, (float)sPictureW, (float)kPictureH);
+    sceGxmSetRegionClip(ctx, SCE_GXM_REGION_CLIP_OUTSIDE, 0, 0, sPictureW - 1, kPictureH - 1);
+    sceGxmSetCullMode(ctx, SCE_GXM_CULL_NONE);
+    sceGxmSetFrontDepthFunc(ctx, SCE_GXM_DEPTH_FUNC_ALWAYS);
+    sceGxmSetFrontDepthWriteEnable(ctx, SCE_GXM_DEPTH_WRITE_DISABLED);
+
+    for (unsigned i = 0; i < stream.count && !sOutOfMemory; ++i) {
+        const Cmd &c = stream.cmds[i];
+        switch (c.type) {
+            case CMD_LINEBUF: {
+                SceGxmTexture *t = LineTexture(stream.arena + c.arena);
+                if (t)
+                    sLineTex = t;
+                else
+                    sOutOfMemory = true;
+                break;
+            }
+            case CMD_PALETTE: {
+                SceGxmTexture *t = PaletteTexture((const uint16(*)[256])(stream.arena + c.arena));
+                if (t)
+                    sPalTex = t;
+                else
+                    sOutOfMemory = true;
+                break;
+            }
+            case CMD_FILL: EmitFill(c); break;
+            case CMD_RECT: EmitRect(c); break;
+            case CMD_SPRITE: EmitSprite(c); break;
+            case CMD_ROTO: EmitRoto(c); break;
+            case CMD_DEFORMED: EmitDeformed(c, stream.arena); break;
+            case CMD_LAYER: EmitLayer(c, stream.arena); break;
+            case CMD_FACES: EmitFaces(c, stream.arena, false); break;
+            case CMD_BLENDED_FACES: EmitFaces(c, stream.arena, true); break;
+            default: break;
+        }
+    }
+    FlushBatch();
+    Gxm::EndScene();
+    sStats.quads = sVertUsed / 4;
+    if (sOutOfMemory) {
+        sReason     = REASON_QUAD_LIMIT;
+        sReasonName = "QUAD LIMIT";
+        return false; // the picture is half drawn: the software replays the frame and that is shown instead
+    }
+    return true;
+}
+
+const GpuRender::Stats &GpuRender::GetStats()
+{
+    sStats.reason = sReason;
+    return sStats;
+}
+
+const char *GpuRender::ReasonName() { return sReasonName; }
+const char *GpuRender::LastRefusal() { return sRefusal; }
+
+#endif
