@@ -73,6 +73,9 @@ Target DisplayTarget();
 // made ready.
 void EndDisplayScene();
 
+// The display's depth/stencil surface (as large as the screen); other scenes may use it too, nothing is kept.
+SceGxmDepthStencilSurface *DepthSurface();
+
 void SetViewport(float x, float y, float width, float height);
 
 // ---- programs: a vertex program and its fragment program, one fragment variant per blend mode (made on first use)
@@ -83,6 +86,7 @@ enum Blend {
     BLEND_SUB,     // dst - src * a
     BLEND_MUL,     // dst * src (colour)
     BLEND_ONE_ONE, // dst + src
+    BLEND_NONE,    // no colour written (stencil passes)
     BLEND_COUNT
 };
 struct Attr {

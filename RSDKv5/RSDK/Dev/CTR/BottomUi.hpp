@@ -57,6 +57,10 @@ void DrawInTopFrame();
 
 #else
 
+#if RETRO_PLATFORM == RETRO_VITA
+#include "RSDK/Dev/Vita/VitaUi.hpp"
+#endif
+
 namespace RSDK
 {
 namespace BottomUi
@@ -67,11 +71,20 @@ inline void Update() {}
 inline void DrawTopOverlayGpu(void *) {}
 inline void DrawTopOverlaySoft(unsigned short *, int) {}
 inline void DrawInTopFrame() {}
+#if RETRO_PLATFORM == RETRO_VITA
+// The Vita draws the loading box over the game (Dev/Vita/VitaUi.hpp)
+inline void LoadBegin(const char *t) { VitaUi::LoadBegin(t); }
+inline void LoadPhase(const char *s, float lo, float hi) { VitaUi::LoadPhase(s, lo, hi); }
+inline void LoadItem(int i, int n) { VitaUi::LoadItem(i, n); }
+inline void LoadDetail(const char *f) { VitaUi::LoadDetail(f); }
+inline void LoadEnd() { VitaUi::LoadEnd(); }
+#else
 inline void LoadBegin(const char *) {}
 inline void LoadPhase(const char *, float, float) {}
 inline void LoadItem(int, int) {}
 inline void LoadDetail(const char *) {}
 inline void LoadEnd() {}
+#endif
 inline void LoadArtAtBoot() {}
 } // namespace BottomUi
 } // namespace RSDK

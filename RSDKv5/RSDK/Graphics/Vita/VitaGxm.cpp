@@ -461,6 +461,8 @@ SceGxmRenderTarget *Gxm::RenderTarget(uint32_t width, uint32_t height)
     return target;
 }
 
+SceGxmDepthStencilSurface *Gxm::DepthSurface() { return &sDepthSurface; }
+
 void Gxm::BeginScene(const Target &target)
 {
     sceGxmBeginScene(sContext, 0, RenderTarget(target.width, target.height), nullptr, nullptr, target.sync, target.color, target.depth);
@@ -577,6 +579,12 @@ SceGxmFragmentProgram *Gxm::Fragment(Program &program, Blend blend)
             info.colorFunc = SCE_GXM_BLEND_FUNC_ADD;
             info.colorSrc  = SCE_GXM_BLEND_FACTOR_ONE;
             info.colorDst  = SCE_GXM_BLEND_FACTOR_ONE;
+            break;
+        case BLEND_NONE:
+            info.colorMask = SCE_GXM_COLOR_MASK_NONE;
+            info.colorFunc = SCE_GXM_BLEND_FUNC_ADD;
+            info.colorSrc  = SCE_GXM_BLEND_FACTOR_ONE;
+            info.colorDst  = SCE_GXM_BLEND_FACTOR_ZERO;
             break;
         case BLEND_OPAQUE: break;
     }

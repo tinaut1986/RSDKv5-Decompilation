@@ -4,6 +4,8 @@
 #include "RSDK/Graphics/Vita/GpuRenderVita.hpp"
 #include "RSDK/Graphics/Vita/VitaGxm.hpp"
 #include "RSDK/Dev/CTR/DevTools.hpp"
+#include "RSDK/Dev/Vita/VitaPort.hpp"
+#include "RSDK/Dev/Vita/VitaUi.hpp"
 
 #include <psp2/display.h>
 #include <psp2/power.h>
@@ -41,18 +43,43 @@ const char *const kPresentF = "float4 main(float2 vUv : TEXCOORD0, uniform sampl
                               "    return float4(c.rgb * uMul.rgb, 1.0f);\n"
                               "}\n";
 
+// Video frames: the decoder's Y, U and V planes as three 8-bit textures (chroma at its own size, filtered), converted
+// here with the BT.601 numbers the CPU conversion uses.
+const char *const kYuvF = "float4 main(float2 vUv : TEXCOORD0, uniform sampler2D texY : TEXUNIT0, uniform sampler2D texU : TEXUNIT1,\n"
+                          "            uniform sampler2D texV : TEXUNIT2, uniform float4 uMul) : COLOR\n"
+                          "{\n"
+                          "    float y = tex2D(texY, vUv).x * 1.1640625f - 0.0730392f;\n"
+                          "    float u = tex2D(texU, vUv).x - 0.5019608f;\n"
+                          "    float v = tex2D(texV, vUv).x - 0.5019608f;\n"
+                          "    float3 c = float3(y + 1.59765625f * v, y - 0.390625f * u - 0.8125f * v, y + 2.015625f * u);\n"
+                          "    return float4(saturate(c) * uMul.rgb, 1.0f);\n"
+                          "}\n";
+
+// The pause menu, the loading box and the FPS counter (VitaUi's 480x272 canvas) over the picture, 2x, blended.
+const char *const kOverlayF = "float4 main(float2 vUv : TEXCOORD0, uniform sampler2D tex : TEXUNIT0) : COLOR\n"
+                              "{\n"
+                              "    return tex2D(tex, vUv);\n"
+                              "}\n";
+
 struct PresentVertex {
     float x, y, u, v;
 };
 
-RSDK::Gxm::Program sPresent;
-const SceGxmProgramParameter *sPresentSize, *sPresentSharp, *sPresentMul;
+RSDK::Gxm::Program sPresent, sYuv, sOverlay;
+const SceGxmProgramParameter *sPresentSize, *sPresentSharp, *sPresentMul, *sYuvMul;
+bool sYuvReady, sOverlayReady;
+bool sLastGpu;    // the last game frame was drawn by the GPU (its picture is still in GpuRender's target)
+bool perfRestart; // the 5 s perf window starts again after the menu or a load (their time is no game frame's)
 
 // A full-screen image or a video frame (screenCount 0): two pictures, one written while the other may still be read.
 struct Picture {
     RSDK::Gxm::Block block;
     int32 w = 0, h = 0;
     uint32 lastUse = 0; // the frame that last presented it
+    // a video frame for the GPU: three planes in the block (Y, then U and V of cw x ch), strides in bytes
+    bool yuv          = false;
+    int32 cw = 0, ch = 0, strideY = 0, strideC = 0;
+    size_t offU = 0, offV = 0;
 };
 Picture sPic[2];
 int32 sPicShown = -1;
@@ -114,11 +141,16 @@ bool InitPresent()
     sPresentSize  = RSDK::Gxm::FragmentParam(sPresent, "uSize");
     sPresentSharp = RSDK::Gxm::FragmentParam(sPresent, "uSharp");
     sPresentMul   = RSDK::Gxm::FragmentParam(sPresent, "uMul");
+    if (RSDK::Gxm::MakeProgram(sYuv, "yuv", kPresentV, kYuvF, attrs, 2, sizeof(PresentVertex))) {
+        sYuvMul   = RSDK::Gxm::FragmentParam(sYuv, "uMul");
+        sYuvReady = sYuvMul != NULL;
+    }
+    sOverlayReady = RSDK::Gxm::MakeProgram(sOverlay, "overlay", kPresentV, kOverlayF, attrs, 2, sizeof(PresentVertex));
     return sPresentSize && sPresentSharp && sPresentMul;
 }
 
 // `tex` (w x h texels) over the whole display. `sharp`: the sharp-bilinear scale, else plain bilinear.
-void PresentTexture(SceGxmTexture *tex, int32 w, int32 h, bool sharp, float dim)
+void PresentTexture(SceGxmTexture *tex, int32 w, int32 h, bool sharp, float dim, SceGxmTexture *texU = NULL, SceGxmTexture *texV = NULL)
 {
     using namespace RSDK;
     SceGxmContext *ctx = Gxm::Context();
@@ -132,10 +164,15 @@ void PresentTexture(SceGxmTexture *tex, int32 w, int32 h, bool sharp, float dim)
     uint16 *idx = (uint16 *)(v + 4);
     for (uint16 i = 0; i < 4; ++i) idx[i] = i;
 
-    sceGxmTextureSetMinFilter(tex, SCE_GXM_TEXTURE_FILTER_LINEAR);
-    sceGxmTextureSetMagFilter(tex, SCE_GXM_TEXTURE_FILTER_LINEAR);
-    sceGxmTextureSetUAddrMode(tex, SCE_GXM_TEXTURE_ADDR_CLAMP);
-    sceGxmTextureSetVAddrMode(tex, SCE_GXM_TEXTURE_ADDR_CLAMP);
+    SceGxmTexture *texs[3] = { tex, texU, texV };
+    for (SceGxmTexture *t : texs) {
+        if (!t)
+            continue;
+        sceGxmTextureSetMinFilter(t, SCE_GXM_TEXTURE_FILTER_LINEAR);
+        sceGxmTextureSetMagFilter(t, SCE_GXM_TEXTURE_FILTER_LINEAR);
+        sceGxmTextureSetUAddrMode(t, SCE_GXM_TEXTURE_ADDR_CLAMP);
+        sceGxmTextureSetVAddrMode(t, SCE_GXM_TEXTURE_ADDR_CLAMP);
+    }
 
     sceGxmSetFrontDepthFunc(ctx, SCE_GXM_DEPTH_FUNC_ALWAYS);
     sceGxmSetFrontDepthWriteEnable(ctx, SCE_GXM_DEPTH_WRITE_DISABLED);
@@ -143,13 +180,30 @@ void PresentTexture(SceGxmTexture *tex, int32 w, int32 h, bool sharp, float dim)
     sceGxmSetCullMode(ctx, SCE_GXM_CULL_NONE);
     sceGxmSetRegionClip(ctx, SCE_GXM_REGION_CLIP_OUTSIDE, 0, 0, Gxm::DISPLAY_W - 1, Gxm::DISPLAY_H - 1);
     Gxm::SetViewport(0, 0, Gxm::DISPLAY_W, Gxm::DISPLAY_H);
+    void *buffer = NULL;
+    if (texU) {
+        sceGxmSetVertexProgram(ctx, sYuv.vertex);
+        sceGxmSetFragmentProgram(ctx, Gxm::Fragment(sYuv, Gxm::BLEND_OPAQUE));
+        sceGxmReserveFragmentDefaultUniformBuffer(ctx, &buffer);
+        const float mul[4] = { dim, dim, dim, 1.0f };
+        sceGxmSetUniformDataF(buffer, sYuvMul, 0, 4, mul);
+        for (int32 i = 0; i < 3; ++i) sceGxmSetFragmentTexture(ctx, i, texs[i]);
+        sceGxmSetVertexStream(ctx, 0, v);
+        sceGxmDraw(ctx, SCE_GXM_PRIMITIVE_TRIANGLE_STRIP, SCE_GXM_INDEX_FORMAT_U16, idx, 4);
+        return;
+    }
     sceGxmSetVertexProgram(ctx, sPresent.vertex);
     sceGxmSetFragmentProgram(ctx, Gxm::Fragment(sPresent, Gxm::BLEND_OPAQUE));
-    void *buffer = NULL;
     sceGxmReserveFragmentDefaultUniformBuffer(ctx, &buffer);
     const float size[4]  = { (float)w, (float)h, 1.0f / w, 1.0f / h };
-    // texels per screen pixel inverted: screen pixels per texel (a big value = hard edges; 1 = plain bilinear)
-    const float sharpness[4] = { sharp ? (float)Gxm::DISPLAY_W / w : 1.0f, sharp ? (float)Gxm::DISPLAY_H / h : 1.0f, 0, 0 };
+    // texels per screen pixel inverted: screen pixels per texel (a big value = hard edges; 1 = plain bilinear).
+    // OPTIONS > SCALING picks it for the game's picture: SHARP, SMOOTH (bilinear) or PIXEL (nearest, hard edges).
+    float sx = 1.0f, sy = 1.0f;
+    if (sharp && Port::scale == 0)
+        sx = (float)Gxm::DISPLAY_W / w, sy = (float)Gxm::DISPLAY_H / h;
+    else if (sharp && Port::scale == 2)
+        sx = sy = 64.0f;
+    const float sharpness[4] = { sx, sy, 0, 0 };
     const float mul[4]   = { dim, dim, dim, 1.0f };
     sceGxmSetUniformDataF(buffer, sPresentSize, 0, 4, size);
     sceGxmSetUniformDataF(buffer, sPresentSharp, 0, 4, sharpness);
@@ -174,14 +228,59 @@ bool SoftwareTexture(SceGxmTexture *tex)
     return true;
 }
 
+// VitaUi's canvas over the whole display, when something is on it.
+void PresentOverlay()
+{
+    using namespace RSDK;
+    if (!sOverlayReady)
+        return;
+    SceGxmTexture *tex = VitaUi::Overlay(Gxm::Submitted() + 1);
+    if (!tex)
+        return;
+    SceGxmContext *ctx = Gxm::Context();
+    PresentVertex *v   = (PresentVertex *)Gxm::FrameAlloc(4 * sizeof(PresentVertex) + 4 * sizeof(uint16));
+    if (!v)
+        return;
+    v[0]        = { -1.f, 1.f, 0.f, 0.f };
+    v[1]        = { 1.f, 1.f, 1.f, 0.f };
+    v[2]        = { -1.f, -1.f, 0.f, 1.f };
+    v[3]        = { 1.f, -1.f, 1.f, 1.f };
+    uint16 *idx = (uint16 *)(v + 4);
+    for (uint16 i = 0; i < 4; ++i) idx[i] = i;
+    sceGxmSetVertexProgram(ctx, sOverlay.vertex);
+    sceGxmSetFragmentProgram(ctx, Gxm::Fragment(sOverlay, Gxm::BLEND_ALPHA));
+    sceGxmSetFragmentTexture(ctx, 0, tex);
+    sceGxmSetVertexStream(ctx, 0, v);
+    sceGxmDraw(ctx, SCE_GXM_PRIMITIVE_TRIANGLE_STRIP, SCE_GXM_INDEX_FORMAT_U16, idx, 4);
+}
+
+void PresentPicture(Picture &p, float dim);
+
+// The game's last picture (the GPU's, the software one, or a full-screen picture or video frame) and the overlay,
+// in an open display scene.
+void PresentGame(bool drawnByGpu, float dim)
+{
+    using namespace RSDK;
+    SceGxmTexture tex;
+    if (videoSettings.screenCount == 0) {
+        if (sPicShown >= 0)
+            PresentPicture(sPic[sPicShown], dim);
+    }
+    else if (drawnByGpu)
+        PresentTexture(GpuRender::VitaPicture(), screens[0].size.x, SCREEN_YSIZE, true, dim);
+    else if (SoftwareTexture(&tex))
+        PresentTexture(&tex, screens[0].size.x, SCREEN_YSIZE, true, dim);
+    PresentOverlay();
+}
+
 // A picture slot at least w x h (RGBA), waited for if the GPU may still read it.
-Picture *PictureSlot(int32 w, int32 h)
+Picture *PictureSlot(int32 w, int32 h, size_t needBytes = 0)
 {
     using namespace RSDK;
     const int32 slot = sPicShown == 0 ? 1 : 0;
     Picture &p       = sPic[slot];
     Gxm::WaitCompleted(p.lastUse);
-    const size_t bytes = (size_t)((w + 7) & ~7) * h * 4;
+    const size_t bytes = needBytes ? needBytes : (size_t)((w + 7) & ~7) * h * 4;
     if (p.block.size < bytes) {
         Gxm::Free(p.block);
         p.block = Gxm::Alloc(Gxm::POOL_LPDDR, bytes, SCE_GXM_MEMORY_ATTRIB_READ, "mania_picture");
@@ -189,16 +288,54 @@ Picture *PictureSlot(int32 w, int32 h)
             return NULL;
     }
     p.w = w, p.h = h;
+    p.yuv = false;
     return &p;
 }
 
 void ShowPicture(Picture *p) { sPicShown = (int32)(p - sPic); }
+
+void PresentPicture(Picture &p, float dim)
+{
+    using namespace RSDK;
+    SceGxmTexture tex;
+    if (p.yuv) {
+        SceGxmTexture texU, texV;
+        uint8 *base = (uint8 *)p.block.cpu;
+        sceGxmTextureInitLinearStrided(&tex, base, SCE_GXM_TEXTURE_FORMAT_U8_111R, p.w, p.h, p.strideY);
+        sceGxmTextureInitLinearStrided(&texU, base + p.offU, SCE_GXM_TEXTURE_FORMAT_U8_111R, p.cw, p.ch, p.strideC);
+        sceGxmTextureInitLinearStrided(&texV, base + p.offV, SCE_GXM_TEXTURE_FORMAT_U8_111R, p.cw, p.ch, p.strideC);
+        PresentTexture(&tex, p.w, p.h, false, dim, &texU, &texV);
+    }
+    else {
+        sceGxmTextureInitLinear(&tex, p.block.cpu, SCE_GXM_TEXTURE_FORMAT_U8U8U8U8_ABGR, p.w, p.h, 0);
+        PresentTexture(&tex, p.w, p.h, false, dim);
+    }
+    p.lastUse = Gxm::Submitted() + 1;
+}
 
 inline uint8 Clamp8(int32 v) { return v < 0 ? 0 : v > 255 ? 255 : (uint8)v; }
 
 void SetYUV(int32 width, int32 height, const uint8 *yPlane, const uint8 *uPlane, const uint8 *vPlane, int32 strideY, int32 strideU, int32 strideV,
             int32 shiftX, int32 shiftY)
 {
+    if (sGpu && sYuvReady) {
+        // the planes as they are (the GPU converts): rows copied into the picture's block
+        const int32 cw = (width + (1 << shiftX) - 1) >> shiftX, ch = (height + (1 << shiftY) - 1) >> shiftY;
+        const int32 sY = (width + 15) & ~15, sC = (cw + 15) & ~15;
+        const size_t offU = ((size_t)sY * height + 255) & ~(size_t)255, offV = (offU + (size_t)sC * ch + 255) & ~(size_t)255;
+        Picture *p = PictureSlot(width, height, offV + (size_t)sC * ch);
+        if (!p)
+            return;
+        uint8 *base = (uint8 *)p->block.cpu;
+        for (int32 y = 0; y < height; ++y) memcpy(base + (size_t)y * sY, yPlane + y * strideY, width);
+        for (int32 y = 0; y < ch; ++y) {
+            memcpy(base + offU + (size_t)y * sC, uPlane + y * strideU, cw);
+            memcpy(base + offV + (size_t)y * sC, vPlane + y * strideV, cw);
+        }
+        p->yuv = true, p->cw = cw, p->ch = ch, p->strideY = sY, p->strideC = sC, p->offU = offU, p->offV = offV;
+        ShowPicture(p);
+        return;
+    }
     Picture *p = PictureSlot(width, height);
     if (!p)
         return;
@@ -221,6 +358,18 @@ void SetYUV(int32 width, int32 height, const uint8 *yPlane, const uint8 *uPlane,
 }
 
 } // namespace
+
+// VitaUi.hpp: one display frame from outside the main loop's flip (the loading box, the boot's question).
+void RSDK::VitaPresentHold(float dim)
+{
+    if (!sGpu)
+        return;
+    perfRestart = true;
+    Gxm::BeginScene(Gxm::DisplayTarget());
+    PresentGame(sLastGpu, dim);
+    Gxm::EndDisplayScene();
+    VitaUi::FrameShown();
+}
 
 bool RenderDevice::Init()
 {
@@ -281,9 +430,20 @@ void RenderDevice::FlipScreen()
         return;
     }
 
+    const bool paused = VitaUi::Paused(); // SELECT's menu: the last picture, dimmed, under it; no timings
+    if (paused && sGpu) {
+        perfRestart = true;
+        Gxm::BeginScene(Gxm::DisplayTarget());
+        PresentGame(sLastGpu, 0.45f * videoSettings.dimMax * videoSettings.dimPercent);
+        Gxm::EndDisplayScene();
+        VitaUi::FrameShown();
+        return;
+    }
     const bool shot      = VitaDev::Poll();
     const uint64_t flipStart = sceKernelGetProcessTimeWide();
     static uint64_t lastFlipEnd, sumGame, sumPresent, sumEnd; // dev timings (us, the 5 s window)
+    if (perfRestart)
+        lastFlipEnd = 0;
     if (lastFlipEnd)
         sumGame += flipStart - lastFlipEnd;
     const bool drawnByGpu = GpuFrame::Present(); // the frame's recorded commands: into the GPU's picture, or replayed
@@ -294,24 +454,45 @@ void RenderDevice::FlipScreen()
     {
         static uint64_t since;
         static unsigned frames, gpuFrames;
-        static const char *lastWhy;
+        static const char *whys[6];
+        static unsigned whyCount[6];
         const uint64_t now = sceKernelGetProcessTimeWide();
-        if (!since)
-            since = now;
+        if (!since || perfRestart) {
+            since  = now;
+            frames = gpuFrames = 0;
+            sumGame = sumPresent = sumEnd = 0;
+            memset(whys, 0, sizeof(whys));
+            memset(whyCount, 0, sizeof(whyCount));
+            perfRestart = false;
+        }
         ++frames;
         if (drawnByGpu)
             ++gpuFrames;
-        else if (GpuFrame::LastWhy())
-            lastWhy = GpuFrame::LastWhy();
+        else if (const char *why = GpuFrame::LastWhy()) { // static strings: the pointer is the key
+            int32 k = 0;
+            while (k < 6 && whys[k] && whys[k] != why) ++k;
+            if (k < 6) {
+                whys[k] = why;
+                ++whyCount[k];
+            }
+        }
         if (now - since >= 5000000) {
             SceneListEntry *entry = sceneInfo.listData ? &sceneInfo.listData[sceneInfo.listPos] : NULL;
-            VitaDev::Log("perf: %.1f fps, %u of %u frames on the GPU, last refusal %s, scene %s; ms a frame: game %.2f, present %.2f, gpu wait+flip %.2f",
-                         frames * 1e6 / (double)(now - since), gpuFrames, frames, lastWhy ? lastWhy : "-", entry ? entry->name : "-",
-                         sumGame / 1000.0 / frames, sumPresent / 1000.0 / frames, sumEnd / 1000.0 / frames);
+            char refused[160] = "-";
+            int32 at = 0;
+            for (int32 k = 0; k < 6 && whys[k]; ++k)
+                at += snprintf(refused + at, sizeof(refused) - at, "%s%s x%u", k ? ", " : "", whys[k], whyCount[k]);
+            char line[320];
+            snprintf(line, sizeof(line), "%.1f fps, %u of %u frames on the GPU (refused: %s), scene %s; ms a frame: game %.2f, present %.2f, gpu wait+flip %.2f",
+                     frames * 1e6 / (double)(now - since), gpuFrames, frames, refused, entry ? entry->name : "-", sumGame / 1000.0 / frames,
+                     sumPresent / 1000.0 / frames, sumEnd / 1000.0 / frames);
+            VitaDev::Log("perf: %s", line);
+            VitaUi::SetPerfLine(line);
+            memset(whys, 0, sizeof(whys));
+            memset(whyCount, 0, sizeof(whyCount));
             sumGame = sumPresent = sumEnd = 0;
             since  = now;
             frames = gpuFrames = 0;
-            lastWhy            = NULL;
         }
     }
 
@@ -340,20 +521,10 @@ void RenderDevice::FlipScreen()
         return;
     }
 
+    sLastGpu = drawnByGpu;
     Gxm::BeginScene(Gxm::DisplayTarget());
-    SceGxmTexture tex;
-    if (videoSettings.screenCount == 0) {
-        if (sPicShown >= 0) {
-            Picture &p = sPic[sPicShown];
-            sceGxmTextureInitLinear(&tex, p.block.cpu, SCE_GXM_TEXTURE_FORMAT_U8U8U8U8_ABGR, p.w, p.h, 0);
-            PresentTexture(&tex, p.w, p.h, false, dim);
-            p.lastUse = Gxm::Submitted() + 1;
-        }
-    }
-    else if (drawnByGpu)
-        PresentTexture(GpuRender::VitaPicture(), screens[0].size.x, SCREEN_YSIZE, true, dim);
-    else if (SoftwareTexture(&tex))
-        PresentTexture(&tex, screens[0].size.x, SCREEN_YSIZE, true, dim);
+    PresentGame(drawnByGpu, dim);
+    VitaUi::FrameShown();
     const uint64_t endStart = sceKernelGetProcessTimeWide();
     Gxm::EndDisplayScene();
     lastFlipEnd = sceKernelGetProcessTimeWide();

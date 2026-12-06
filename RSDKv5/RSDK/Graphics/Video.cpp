@@ -6,6 +6,10 @@
 #include <errno.h>
 #include "RSDK/Graphics/CTR/VideoFrame.hpp"
 #endif
+#if RETRO_PLATFORM == RETRO_VITA
+#include "RSDK/Dev/CTR/DevTools.hpp"
+#include <psp2/kernel/processmgr.h>
+#endif
 
 using namespace RSDK;
 
@@ -823,9 +827,30 @@ void RSDK::ProcessVideo()
             while (ogg_sync_pageout(&VideoManager::oy, &VideoManager::og) > 0) ogg_stream_pagein(&VideoManager::to, &VideoManager::og);
         }
 
+#if RETRO_PLATFORM == RETRO_VITA
+        const SceInt64 decodeStart = sceKernelGetProcessTimeWide();
+#endif
         if (!finished && !th_decode_packetin(VideoManager::td, &VideoManager::op, &VideoManager::granulePos)) {
             th_ycbcr_buffer yuv;
             th_decode_ycbcr_out(VideoManager::td, yuv);
+#if RETRO_PLATFORM == RETRO_VITA
+            const SceInt64 decodeEnd = sceKernelGetProcessTimeWide();
+            static SceInt64 sumDecode, sumConvert;
+            static int32 frames;
+            struct ConvertTimer {
+                SceInt64 start, decodeEnd;
+                int32 w, h;
+                ~ConvertTimer()
+                {
+                    sumDecode += decodeEnd - start;
+                    sumConvert += sceKernelGetProcessTimeWide() - decodeEnd;
+                    if (++frames == 60) {
+                        DEV_LOG("video: %dx%d, ms a frame: decode %.1f, convert+show %.1f", w, h, sumDecode / 60000.0, sumConvert / 60000.0);
+                        frames = 0, sumDecode = sumConvert = 0;
+                    }
+                }
+            } timer = { decodeStart, decodeEnd, (int32)yuv[0].width, (int32)yuv[0].height };
+#endif
 
             int32 dataPos = (VideoManager::ti.pic_x & 0xFFFFFFFE) + (VideoManager::ti.pic_y & 0xFFFFFFFE) * yuv[0].stride;
             switch (VideoManager::pixelFormat) {

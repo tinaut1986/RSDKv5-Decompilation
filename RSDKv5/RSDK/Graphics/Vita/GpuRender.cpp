@@ -88,10 +88,32 @@ const char *const kColorF = "float4 main(float4 vColor : TEXCOORD2) : COLOR\n"
                             "    return vColor;\n"
                             "}\n";
 
-Gxm::Program sSheet, sLayer, sColor;
+// Masked inks (INK_MASKED / INK_UNMASKED): the software draws a masked pixel only where the screen already holds
+// maskColor; the stencil keeps that here. Before a masked draw (when anything else was drawn since the last time) the
+// scene is closed, so the picture is in memory, and a new one starts on it with one quad that reads the picture and
+// sets the stencil to 1 where it holds the mask colour (uMask). Masked batches draw where the stencil is 1, unmasked
+// ones where it is not. (Keeping the stencil up to date with every draw instead, a pass with discard and stencil
+// writes each, cost ~15 ms of GPU time on the title screen.)
+const char *const kPictureCmpF = "float4 main(float2 vUv : TEXCOORD0, uniform sampler2D picture : TEXUNIT0, uniform float4 uInv, uniform float4 uMask) : COLOR\n"
+                                 "{\n"
+                                 "    float4 c = tex2D(picture, (floor(vUv + 1.0f / 128.0f) + 0.5f) * uInv.xy);\n"
+                                 "    if (any(abs(c.rgb - uMask.rgb) > 0.006f))\n"
+                                 "        discard;\n"
+                                 "    return c;\n"
+                                 "}\n";
+
+Gxm::Program sSheet, sLayer, sColor, sPictureCmp;
 struct Params {
-    const SceGxmProgramParameter *screen, *a, *b;
-} sSheetP, sLayerP, sColorP;
+    const SceGxmProgramParameter *screen, *a, *b, *mask;
+} sSheetP, sLayerP, sColorP, sPictureCmpP;
+bool sMaskReady;   // the compare program compiled
+bool sStencilStale; // something was drawn since the stencil was made (or it was not made yet this frame)
+unsigned sStencilCount; // stencils made (debug)
+
+const Params &ParamsOf(const Gxm::Program *program)
+{
+    return program == &sSheet ? sSheetP : program == &sLayer ? sLayerP : program == &sPictureCmp ? sPictureCmpP : sColorP;
+}
 
 bool sReady;
 
@@ -288,6 +310,8 @@ struct Batch {
     Gxm::Blend blend;
     SceGxmTexture *tex[4]; // pointers stay valid for the frame
     float uniA[4], uniB[4];
+    int32 stencil; // 0: draws everywhere; 1: where the picture holds the mask colour (MASKED); 2: where not
+                   // (UNMASKED); 3: sets the stencil to 1 (the compare quad)
 };
 
 Batch sBatch;
@@ -306,7 +330,40 @@ SceGxmTexture *sTilesTex;
 bool SameBatch(const Batch &b)
 {
     return sBatchOpen && b.program == sBatch.program && b.blend == sBatch.blend && !memcmp(b.tex, sBatch.tex, sizeof(b.tex))
-           && !memcmp(b.uniA, sBatch.uniA, sizeof(b.uniA)) && !memcmp(b.uniB, sBatch.uniB, sizeof(b.uniB));
+           && !memcmp(b.uniA, sBatch.uniA, sizeof(b.uniA)) && !memcmp(b.uniB, sBatch.uniB, sizeof(b.uniB)) && b.stencil == sBatch.stencil;
+}
+
+void DrawBatch(SceGxmContext *ctx, Gxm::Program *program, Gxm::Blend blend, unsigned count)
+{
+    const Params &p                 = ParamsOf(program);
+    SceGxmFragmentProgram *fragment = Gxm::Fragment(*program, blend);
+    if (!fragment)
+        return;
+    sceGxmSetVertexProgram(ctx, program->vertex);
+    sceGxmSetFragmentProgram(ctx, fragment);
+    void *buffer = NULL;
+    sceGxmReserveVertexDefaultUniformBuffer(ctx, &buffer);
+    const float screen[4] = { 2.0f / sPictureW, -2.0f / kPictureH, -1.0f, 1.0f };
+    sceGxmSetUniformDataF(buffer, p.screen, 0, 4, screen);
+    if (p.a || p.b || p.mask) {
+        sceGxmReserveFragmentDefaultUniformBuffer(ctx, &buffer);
+        if (p.a)
+            sceGxmSetUniformDataF(buffer, p.a, 0, 4, sBatch.uniA);
+        if (p.b)
+            sceGxmSetUniformDataF(buffer, p.b, 0, 4, sBatch.uniB);
+        if (p.mask) {
+            const uint16 m        = (uint16)maskColor;
+            const float k         = 1.0f / 255.0f;
+            const int32 r = m >> 11, g = (m >> 5) & 63, bl = m & 31; // widened as the palette is
+            const float mask[4] = { ((r << 3) | (r >> 2)) * k, ((g << 2) | (g >> 4)) * k, ((bl << 3) | (bl >> 2)) * k, 1.0f };
+            sceGxmSetUniformDataF(buffer, p.mask, 0, 4, mask);
+        }
+    }
+    for (int32 t = 0; t < 4; ++t)
+        if (sBatch.tex[t])
+            sceGxmSetFragmentTexture(ctx, t, sBatch.tex[t]);
+    sceGxmSetVertexStream(ctx, 0, sVerts + sBatchVert);
+    sceGxmDraw(ctx, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16, sIndices + sBatchIndex, count);
 }
 
 void FlushBatch()
@@ -318,28 +375,23 @@ void FlushBatch()
     if (!count)
         return;
     SceGxmContext *ctx = Gxm::Context();
-    const Params &p    = sBatch.program == &sSheet ? sSheetP : sBatch.program == &sLayer ? sLayerP : sColorP;
-    SceGxmFragmentProgram *fragment = Gxm::Fragment(*sBatch.program, sBatch.blend);
-    if (!fragment)
-        return;
-    sceGxmSetVertexProgram(ctx, sBatch.program->vertex);
-    sceGxmSetFragmentProgram(ctx, fragment);
-    void *buffer = NULL;
-    sceGxmReserveVertexDefaultUniformBuffer(ctx, &buffer);
-    const float screen[4] = { 2.0f / sPictureW, -2.0f / kPictureH, -1.0f, 1.0f };
-    sceGxmSetUniformDataF(buffer, p.screen, 0, 4, screen);
-    if (p.a || p.b) {
-        sceGxmReserveFragmentDefaultUniformBuffer(ctx, &buffer);
-        if (p.a)
-            sceGxmSetUniformDataF(buffer, p.a, 0, 4, sBatch.uniA);
-        if (p.b)
-            sceGxmSetUniformDataF(buffer, p.b, 0, 4, sBatch.uniB);
+    switch (sBatch.stencil) {
+        case 1:
+        case 2:
+            sceGxmSetFrontStencilFunc(ctx, sBatch.stencil == 1 ? SCE_GXM_STENCIL_FUNC_EQUAL : SCE_GXM_STENCIL_FUNC_NOT_EQUAL, SCE_GXM_STENCIL_OP_KEEP,
+                                      SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, 0xFF, 0xFF);
+            break;
+        case 3:
+            sceGxmSetFrontStencilFunc(ctx, SCE_GXM_STENCIL_FUNC_ALWAYS, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_REPLACE, SCE_GXM_STENCIL_OP_REPLACE,
+                                      0xFF, 0xFF);
+            break;
+        default:
+            sceGxmSetFrontStencilFunc(ctx, SCE_GXM_STENCIL_FUNC_ALWAYS, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, 0xFF,
+                                      0xFF);
+            break;
     }
-    for (int32 t = 0; t < 4; ++t)
-        if (sBatch.tex[t])
-            sceGxmSetFragmentTexture(ctx, t, sBatch.tex[t]);
-    sceGxmSetVertexStream(ctx, 0, sVerts + sBatchVert);
-    sceGxmDraw(ctx, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16, sIndices + sBatchIndex, count);
+    sceGxmSetFrontStencilRef(ctx, 1);
+    DrawBatch(ctx, sBatch.program, sBatch.blend, count);
     ++sStats.batches;
 }
 
@@ -368,12 +420,25 @@ Vertex *Reserve(const Batch &b, unsigned nv, unsigned ni, uint16 **indices, unsi
 
 // ---------------------------------------------------------------- inks
 
+// The masked ink of the command being emitted (Batch::stencil), set by Ink.
+int32 sInkMask;
+
 // The blend and alpha (0-255) of an ink, as the software functions resolve them. False: nothing is drawn (skip);
 // *refuse: an ink the GPU path does not do.
 bool Ink(int32 ink, int32 alpha, Gxm::Blend *blend, uint8 *a, bool *refuse)
 {
-    *refuse = false;
+    *refuse  = false;
+    sInkMask = 0;
     switch (ink) {
+        case INK_MASKED:
+        case INK_UNMASKED:
+            if (!sMaskReady) {
+                *refuse = true;
+                return false;
+            }
+            sInkMask = ink == INK_MASKED ? 1 : 2;
+            *blend   = Gxm::BLEND_OPAQUE, *a = 255;
+            return true;
         case INK_NONE: *blend = Gxm::BLEND_OPAQUE, *a = 255; return true;
         case INK_BLEND: *blend = Gxm::BLEND_ALPHA, *a = 128; return true;
         case INK_ALPHA:
@@ -540,6 +605,7 @@ Batch ColorBatch(Gxm::Blend blend)
     memset(&b, 0, sizeof(b));
     b.program = &sColor;
     b.blend   = blend;
+    b.stencil = sInkMask;
     return b;
 }
 
@@ -559,6 +625,7 @@ Batch SheetBatch(SheetTex *s, Gxm::Blend blend, float wrapW, float wrapH)
     b.tex[2]  = sLineTex;
     b.uniA[0] = wrapW, b.uniA[1] = wrapH;
     b.uniA[2] = 1.0f / s->w, b.uniA[3] = 1.0f / s->h;
+    b.stencil = sInkMask;
     return b;
 }
 
@@ -948,6 +1015,210 @@ void EmitFaces(const Cmd &c, const uint8 *arena, bool blended)
     }
 }
 
+// DrawCircle (inner radius 0: one fan) and DrawCircleOutline (a ring of quads), 16-64 steps by size.
+void EmitRing(const Cmd &c, int32 x, int32 y, int32 inner, int32 outer, uint32 rgb, int32 alpha, int32 ink, bool screenRelative)
+{
+    if (outer <= 0 || inner >= outer)
+        return;
+    Gxm::Blend blend;
+    uint8 a;
+    bool refuse;
+    if (!Ink(ink, alpha, &blend, &a, &refuse))
+        return;
+    if (!screenRelative) {
+        x = FROM_FIXED(x) - c.pos[0];
+        y = FROM_FIXED(y) - c.pos[1];
+    }
+    if (x + outer < c.clip[0] || x - outer >= c.clip[2] || y + outer < c.clip[1] || y - outer >= c.clip[3])
+        return;
+    static float sx[65], sy[65];
+    static bool ready;
+    if (!ready) {
+        for (int32 i = 0; i <= 64; ++i) {
+            sx[i] = cosf(i * (6.2831853f / 64));
+            sy[i] = sinf(i * (6.2831853f / 64));
+        }
+        ready = true;
+    }
+    uint8 color[4];
+    Quantize(rgb, color);
+    color[3] = a;
+    uint8 colors[64][4];
+    for (int32 i = 0; i < 64; ++i) memcpy(colors[i], color, 4);
+    const Batch b  = ColorBatch(blend);
+    const int32 step = outer >= 48 ? 1 : outer >= 16 ? 2 : 4;
+    const float cx = x + 0.5f, cy = y + 0.5f, ro = outer + 0.5f, ri = inner > 0 ? inner - 0.5f : 0.0f;
+    float pts[64][2];
+    if (ri <= 0) {
+        int32 n = 0;
+        for (int32 i = 0; i < 64; i += step, ++n) pts[n][0] = cx + ro * sx[i], pts[n][1] = cy + ro * sy[i];
+        Polygon(b, pts, colors, n, c.clip);
+        return;
+    }
+    for (int32 i = 0; i < 64; i += step) {
+        const int32 k = i + step;
+        pts[0][0] = cx + ro * sx[i], pts[0][1] = cy + ro * sy[i];
+        pts[1][0] = cx + ro * sx[k], pts[1][1] = cy + ro * sy[k];
+        pts[2][0] = cx + ri * sx[k], pts[2][1] = cy + ri * sy[k];
+        pts[3][0] = cx + ri * sx[i], pts[3][1] = cy + ri * sy[i];
+        Polygon(b, pts, colors, 4, c.clip);
+    }
+}
+
+// DrawLine: the software's clipping, then one quad a pixel thick across the major axis.
+void EmitLine(const Cmd &c)
+{
+    const int32 *p = c.p;
+    Gxm::Blend blend;
+    uint8 a;
+    bool refuse;
+    if (!Ink(p[6], p[5], &blend, &a, &refuse))
+        return;
+    int32 drawX1 = p[0], drawY1 = p[1], drawX2 = p[2], drawY2 = p[3];
+    if (!p[7]) {
+        drawX1 = FROM_FIXED(p[0]) - c.pos[0];
+        drawY1 = FROM_FIXED(p[1]) - c.pos[1];
+        drawX2 = FROM_FIXED(p[2]) - c.pos[0];
+        drawY2 = FROM_FIXED(p[3]) - c.pos[1];
+    }
+    const int32 cx1 = c.clip[0], cy1 = c.clip[1], cx2 = c.clip[2], cy2 = c.clip[3];
+    auto outcode = [&](int32 x, int32 y, bool strict) {
+        int32 f = 0;
+        if (strict ? x >= cx2 : x > cx2)
+            f = 2;
+        else if (x < cx1)
+            f = 1;
+        if (strict ? y >= cy2 : y > cy2)
+            f |= 8;
+        else if (y < cy1)
+            f |= 4;
+        return f;
+    };
+    int32 flags1 = outcode(drawX1, drawY1, true), flags2 = outcode(drawX2, drawY2, true);
+    while (flags1 || flags2) {
+        if (flags1 & flags2)
+            return;
+        const int32 curFlags = flags1 ? flags1 : flags2;
+        int32 x = 0, y = 0;
+        if (curFlags & 8) {
+            int32 div = drawY2 - drawY1;
+            if (!div)
+                div = 1;
+            x = drawX1 + ((drawX2 - drawX1) * (((cy2 - drawY1) << 8) / div) >> 8);
+            y = cy2;
+        }
+        else if (curFlags & 4) {
+            int32 div = drawY2 - drawY1;
+            if (!div)
+                div = 1;
+            x = drawX1 + ((drawX2 - drawX1) * (((cy1 - drawY1) << 8) / div) >> 8);
+            y = cy1;
+        }
+        else if (curFlags & 2) {
+            int32 div = drawX2 - drawX1;
+            if (!div)
+                div = 1;
+            x = cx2;
+            y = drawY1 + ((drawY2 - drawY1) * (((cx2 - drawX1) << 8) / div) >> 8);
+        }
+        else if (curFlags & 1) {
+            int32 div = drawX2 - drawX1;
+            if (!div)
+                div = 1;
+            x = cx1;
+            y = drawY1 + ((drawY2 - drawY1) * (((cx1 - drawX1) << 8) / div) >> 8);
+        }
+        if (curFlags == flags1)
+            drawX1 = x, drawY1 = y, flags1 = outcode(x, y, false);
+        else
+            drawX2 = x, drawY2 = y, flags2 = outcode(x, y, false);
+    }
+    auto clampTo = [](int32 v, int32 lo, int32 hi) { return v > hi ? hi : v < lo ? lo : v; };
+    drawX1 = clampTo(drawX1, cx1, cx2), drawY1 = clampTo(drawY1, cy1, cy2);
+    drawX2 = clampTo(drawX2, cx1, cx2), drawY2 = clampTo(drawY2, cy1, cy2);
+
+    float pts[4][2];
+    if (abs(drawX2 - drawX1) >= abs(drawY2 - drawY1)) { // x-major: a pixel tall
+        if (drawX2 < drawX1) {
+            int32 t = drawX1;
+            drawX1 = drawX2, drawX2 = t;
+            t = drawY1, drawY1 = drawY2, drawY2 = t;
+        }
+        pts[0][0] = (float)drawX1, pts[0][1] = (float)drawY1;
+        pts[1][0] = drawX2 + 1.0f, pts[1][1] = (float)drawY2;
+        pts[2][0] = drawX2 + 1.0f, pts[2][1] = drawY2 + 1.0f;
+        pts[3][0] = (float)drawX1, pts[3][1] = drawY1 + 1.0f;
+    }
+    else { // y-major: a pixel wide
+        if (drawY2 < drawY1) {
+            int32 t = drawX1;
+            drawX1 = drawX2, drawX2 = t;
+            t = drawY1, drawY1 = drawY2, drawY2 = t;
+        }
+        pts[0][0] = (float)drawX1, pts[0][1] = (float)drawY1;
+        pts[1][0] = drawX1 + 1.0f, pts[1][1] = (float)drawY1;
+        pts[2][0] = drawX2 + 1.0f, pts[2][1] = drawY2 + 1.0f;
+        pts[3][0] = (float)drawX2, pts[3][1] = drawY2 + 1.0f;
+    }
+    uint8 color[4];
+    Quantize((uint32)p[4], color);
+    color[3] = a;
+    const uint8 colors[4][4] = { { color[0], color[1], color[2], color[3] }, { color[0], color[1], color[2], color[3] },
+                                 { color[0], color[1], color[2], color[3] }, { color[0], color[1], color[2], color[3] } };
+    Polygon(ColorBatch(blend), pts, colors, 4, c.clip);
+}
+
+// A command's ink (INK_NONE for those without one).
+int32 CmdInk(const Cmd &c)
+{
+    switch (c.type) {
+        case CMD_RECT: return c.p[6];
+        case CMD_SPRITE: return c.p[7];
+        case CMD_ROTO: return c.p[12];
+        case CMD_DEFORMED: return c.p[1];
+        case CMD_FACES:
+        case CMD_BLENDED_FACES: return c.p[2];
+        case CMD_LINE: return c.p[6];
+        case CMD_CIRCLE: return c.p[5];
+        case CMD_CIRCLE_OUTLINE: return c.p[6];
+        default: return INK_NONE;
+    }
+}
+
+void BeginPictureScene(const Gxm::Target &target)
+{
+    Gxm::BeginScene(target);
+    SceGxmContext *ctx = Gxm::Context();
+    Gxm::SetViewport(0, 0, (float)sPictureW, (float)kPictureH);
+    sceGxmSetRegionClip(ctx, SCE_GXM_REGION_CLIP_OUTSIDE, 0, 0, sPictureW - 1, kPictureH - 1);
+    sceGxmSetCullMode(ctx, SCE_GXM_CULL_NONE);
+    sceGxmSetFrontDepthFunc(ctx, SCE_GXM_DEPTH_FUNC_ALWAYS);
+    sceGxmSetFrontDepthWriteEnable(ctx, SCE_GXM_DEPTH_WRITE_DISABLED);
+}
+
+// Closes the scene (the picture goes to memory) and opens another on it whose stencil is 1 where the picture holds the
+// mask colour.
+void MakeStencil(const Gxm::Target &target)
+{
+    FlushBatch();
+    Gxm::EndScene();
+    BeginPictureScene(target);
+    Batch b;
+    memset(&b, 0, sizeof(b));
+    b.program           = &sPictureCmp;
+    b.blend             = Gxm::BLEND_NONE;
+    b.tex[0]            = &sPictureTex;
+    b.uniA[0]           = 1.0f / sPictureW;
+    b.uniA[1]           = 1.0f / kPictureH;
+    b.stencil           = 3;
+    const int16 full[4] = { 0, 0, (int16)sPictureW, (int16)kPictureH };
+    const float one[2] = { 1, 0 }, down[2] = { 0, 1 };
+    Box(b, 0, 0, (float)sPictureW, (float)kPictureH, full, 0, 0, kZero2, one, down, kNoBounds, kOpaque);
+    FlushBatch();
+    sStencilStale = false;
+    ++sStencilCount;
+}
+
 // Whether the GPU path draws every command of the stream (before anything is drawn).
 bool Supported(const Stream &s)
 {
@@ -972,6 +1243,9 @@ bool Supported(const Stream &s)
             case CMD_DEFORMED: ink = c.p[1]; break;
             case CMD_FACES:
             case CMD_BLENDED_FACES: ink = c.p[2]; break;
+            case CMD_LINE: ink = c.p[6]; break;
+            case CMD_CIRCLE: ink = c.p[5]; break;
+            case CMD_CIRCLE_OUTLINE: ink = c.p[6]; break;
             default:
                 sReason          = GpuRender::REASON_UNSUPPORTED;
                 sStats.unsupportedCmd = c.type;
@@ -980,7 +1254,7 @@ bool Supported(const Stream &s)
                 snprintf(sRefusal, sizeof(sRefusal), "#%u type %u", i, (unsigned)c.type);
                 return false;
         }
-        if (ink == INK_TINT || ink == INK_MASKED || ink == INK_UNMASKED) {
+        if (ink == INK_TINT || (!sMaskReady && (ink == INK_MASKED || ink == INK_UNMASKED))) {
             sReason     = GpuRender::REASON_INK;
             sReasonName = ink == INK_TINT ? "INK TINT" : ink == INK_MASKED ? "INK MASKED" : "INK UNMASKED";
             snprintf(sRefusal, sizeof(sRefusal), "#%u type %u ink %d", i, (unsigned)c.type, (int)ink);
@@ -1031,6 +1305,7 @@ Gxm::Program *ProgramFor(const char *name, Gxm::Program &program, Params &params
     params.screen = Gxm::VertexParam(program, "uScreen");
     params.a      = NULL;
     params.b      = NULL;
+    params.mask   = NULL;
     return params.screen ? &program : NULL;
 }
 
@@ -1053,6 +1328,13 @@ bool GpuRender::VitaInit()
         DEV_LOG("gpurender: uniforms not found");
         return false;
     }
+    // the masked inks' compare program: optional (without it masked frames go to the software renderer)
+    if (ProgramFor("picturecmp", sPictureCmp, sPictureCmpP, kPictureCmpF)) {
+        sPictureCmpP.a    = Gxm::FragmentParam(sPictureCmp, "uInv");
+        sPictureCmpP.mask = Gxm::FragmentParam(sPictureCmp, "uMask");
+        sMaskReady        = sPictureCmpP.a && sPictureCmpP.mask;
+    }
+    DEV_LOG("gpurender: masked inks %s", sMaskReady ? "on the GPU" : "in software (no compare program)");
 
     // the picture: as wide as the screens, a 32-pixel aligned stride
     sPictureW      = screens[0].size.x;
@@ -1158,18 +1440,24 @@ bool GpuRender::Render(const GpuFrame::Stream &stream)
 
     Gxm::Target target;
     target.color  = &sPictureSurface;
+    target.depth  = Gxm::DepthSurface(); // the stencil of mask frames; cleared at every scene start
     target.width  = sPictureW;
     target.height = kPictureH;
-    Gxm::BeginScene(target);
-    SceGxmContext *ctx = Gxm::Context();
-    Gxm::SetViewport(0, 0, (float)sPictureW, (float)kPictureH);
-    sceGxmSetRegionClip(ctx, SCE_GXM_REGION_CLIP_OUTSIDE, 0, 0, sPictureW - 1, kPictureH - 1);
-    sceGxmSetCullMode(ctx, SCE_GXM_CULL_NONE);
-    sceGxmSetFrontDepthFunc(ctx, SCE_GXM_DEPTH_FUNC_ALWAYS);
-    sceGxmSetFrontDepthWriteEnable(ctx, SCE_GXM_DEPTH_WRITE_DISABLED);
+    BeginPictureScene(target);
+    sStencilStale = true;
 
     for (unsigned i = 0; i < stream.count && !sOutOfMemory; ++i) {
         const Cmd &c = stream.cmds[i];
+        sInkMask     = 0;
+        if (sMaskReady) {
+            const int32 ink = CmdInk(c);
+            if (ink == INK_MASKED || ink == INK_UNMASKED) {
+                if (sStencilStale)
+                    MakeStencil(target);
+            }
+            else if (c.type != CMD_LINEBUF && c.type != CMD_PALETTE)
+                sStencilStale = true;
+        }
         switch (c.type) {
             case CMD_LINEBUF: {
                 SceGxmTexture *t = LineTexture(stream.arena + c.arena);
@@ -1195,6 +1483,9 @@ bool GpuRender::Render(const GpuFrame::Stream &stream)
             case CMD_LAYER: EmitLayer(c, stream.arena); break;
             case CMD_FACES: EmitFaces(c, stream.arena, false); break;
             case CMD_BLENDED_FACES: EmitFaces(c, stream.arena, true); break;
+            case CMD_LINE: EmitLine(c); break;
+            case CMD_CIRCLE: EmitRing(c, c.p[0], c.p[1], 0, c.p[2], (uint32)c.p[3], c.p[4], c.p[5], c.p[6] != 0); break;
+            case CMD_CIRCLE_OUTLINE: EmitRing(c, c.p[0], c.p[1], c.p[2], c.p[3], (uint32)c.p[4], c.p[5], c.p[6], c.p[7] != 0); break;
             default: break;
         }
     }

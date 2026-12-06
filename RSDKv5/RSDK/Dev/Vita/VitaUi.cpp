@@ -1,0 +1,2255 @@
+#include "RSDK/Core/RetroEngine.hpp"
+#include "RSDK/Dev/Vita/VitaUi.hpp"
+#include "RSDK/Dev/Vita/VitaPort.hpp"
+#include "RSDK/Dev/CTR/DevTools.hpp"
+#include "RSDK/Dev/CTR/GameInfo.h"
+#include "RSDK/Graphics/Vita/VitaGxm.hpp"
+#include "RSDK/Graphics/Vita/VitaDev.hpp"
+
+#if RETRO_PLATFORM == RETRO_VITA
+
+#include <psp2/ctrl.h>
+#include <psp2/touch.h>
+#include <psp2/display.h>
+#include <psp2/power.h>
+#include <psp2/rtc.h>
+#include <psp2/pvf.h>
+#include <psp2/sysmodule.h>
+#include <psp2/kernel/processmgr.h>
+#include <stdio.h>
+#include <string.h>
+#include <ctype.h>
+#include <time.h>
+#include <math.h>
+
+extern uint8 devTextStencil[]; // Dev/DevFont.hpp (in Drawing.cpp): 8x8 glyphs, a byte a pixel, 0x40 bytes a character
+
+using namespace RSDK;
+
+// The Vita's version of the 3DS bottom screen (Dev/CTR/BottomUi.cpp), drawn by the CPU into a canvas as large as the
+// display (960x544) that the render device lays over the game. It follows the 3DS screen's MANIA theme: the navy of
+// the game's menus with its diagonal stripes, panels with a cut corner and a shadow, each tab and cell in one of the
+// game's four colours, the game's own HUD art (TIME / RINGS / SCORE labels and digits, the ring, the lives' heads, the
+// item boxes' icons) and the save select's emeralds, copied out of the game's sprite sheets at boot. The text is the
+// console's own font (ScePvf, antialiased, at the display's resolution), the buttons are drawn as the console's
+// (cross, circle, the d-pad, L / R), the options are a grid of cells as on the 3DS, and the front touch screen works.
+
+namespace
+{
+
+// ---------------------------------------------------------------- the canvas
+
+enum { W = 960, H = 544, M = 24, HEADER_H = 60, FOOTER_Y = 500 };
+
+uint32 sCanvas[W * H]; // RGBA (R in the low byte), straight alpha
+bool sReady;
+
+// The GPU's two copies: one may be read by a frame in flight while the other is brought up to date. Each keeps the
+// rows it lacks.
+struct Copy {
+    Gxm::Block block;
+    SceGxmTexture tex;
+    unsigned lastUse = 0;
+    int32 lo = 0, hi = H;
+};
+Copy sCopy[2];
+int32 sCur;
+int32 sDrawnLo = H, sDrawnHi = 0; // rows the last redraw put something on (cleared by the next)
+bool sDirty    = true;            // the canvas must be redrawn
+bool sVisible;                    // something is on it
+
+inline uint32 Rgba(int r, int g, int b, int a = 255) { return (uint32)a << 24 | (uint32)b << 16 | (uint32)g << 8 | (uint32)r; }
+inline uint32 Hex(uint32 rgb, int a = 255) { return Rgba(rgb >> 16, (rgb >> 8) & 0xFF, rgb & 0xFF, a); }
+inline int R(uint32 c) { return c & 0xFF; }
+inline int G(uint32 c) { return (c >> 8) & 0xFF; }
+inline int B(uint32 c) { return (c >> 16) & 0xFF; }
+inline int A(uint32 c) { return c >> 24; }
+uint32 Mix(uint32 a, uint32 b, float t) // canvas colours, t of the way from a to b (alpha of a)
+{
+    return Rgba((int)(R(a) + (R(b) - R(a)) * t), (int)(G(a) + (G(b) - G(a)) * t), (int)(B(a) + (B(b) - B(a)) * t), A(a));
+}
+uint32 WithAlpha(uint32 c, int a) { return (c & 0xFFFFFF) | (uint32)a << 24; }
+
+// The 3DS screen's MANIA theme
+const uint32 kNavy     = 0x0A1438;
+const uint32 kMania[4] = { 0x2A6CF0, 0xE8333C, 0xF8C820, 0x34B24A }; // blue, red, yellow, green
+uint32 CellEdge(int i) { return Hex(kMania[i & 3]); }
+uint32 CellFill(int i) { return Mix(Hex(kMania[i & 3]), Hex(kNavy), 0.8f); }
+uint32 CellLine(int i) { return Mix(Hex(kMania[i & 3]), Hex(0xFFFFFF), 0.4f); }
+const uint32 kBg       = Hex(kNavy);
+const uint32 kTabOffE  = Hex(0x2A3C78);
+const uint32 kTabOffF  = Hex(0x101C48);
+const uint32 kTabIcon  = Hex(0xB4C0E6);
+const uint32 kText     = Hex(0xFFFFFF);
+const uint32 kLabel    = Hex(0xE6ECFF);
+const uint32 kDim      = Hex(0xC8D2F0);
+const uint32 kFooter   = Hex(0x8CA0D8);
+const uint32 kAccent   = Hex(0xFFE45C);
+const uint32 kPopEdge  = Hex(0xF8C820);
+const uint32 kPopFill  = Hex(0x12245C);
+const uint32 kNoteEdge = Hex(0x2A6CF0);
+const uint32 kNoteFill = Hex(0x070E28);
+const uint32 kCyan     = Rgba(100, 220, 255);
+const uint32 kGreen    = Rgba(110, 220, 130);
+const uint32 kRed      = Rgba(240, 100, 100);
+const uint32 kGold     = Rgba(255, 215, 0);
+
+void Mark(int32 y, int32 h)
+{
+    if (h <= 0)
+        return;
+    if (y < sDrawnLo)
+        sDrawnLo = y < 0 ? 0 : y;
+    if (y + h > sDrawnHi)
+        sDrawnHi = y + h > H ? H : y + h;
+}
+
+// `c` over the canvas pixel (straight alpha)
+inline void Plot(int32 x, int32 y, uint32 c)
+{
+    if ((unsigned)x >= W || (unsigned)y >= H)
+        return;
+    uint32 &d    = sCanvas[y * W + x];
+    const int sa = A(c);
+    if (sa >= 255 || !A(d)) {
+        d = c;
+        return;
+    }
+    if (!sa)
+        return;
+    const int da = A(d) * (255 - sa) / 255, oa = sa + da;
+    d            = Rgba((R(c) * sa + R(d) * da) / oa, (G(c) * sa + G(d) * da) / oa, (B(c) * sa + B(d) * da) / oa, oa);
+}
+
+void Fill(int32 x, int32 y, int32 w, int32 h, uint32 c)
+{
+    if (x < 0)
+        w += x, x = 0;
+    if (y < 0)
+        h += y, y = 0;
+    if (x + w > W)
+        w = W - x;
+    if (y + h > H)
+        h = H - y;
+    if (w <= 0 || h <= 0)
+        return;
+    Mark(y, h);
+    if (A(c) == 255) { // opaque: written as is
+        for (int32 j = 0; j < h; ++j) {
+            uint32 *row = sCanvas + (y + j) * W + x;
+            for (int32 i = 0; i < w; ++i) row[i] = c;
+        }
+        return;
+    }
+    for (int32 j = 0; j < h; ++j)
+        for (int32 i = 0; i < w; ++i) Plot(x + i, y + j, c);
+}
+
+// A filled triangle (pixel centres inside the edges)
+void Tri(float x0, float y0, float x1, float y1, float x2, float y2, uint32 c)
+{
+    const int32 minX = (int32)floorf(fminf(x0, fminf(x1, x2))), maxX = (int32)ceilf(fmaxf(x0, fmaxf(x1, x2)));
+    const int32 minY = (int32)floorf(fminf(y0, fminf(y1, y2))), maxY = (int32)ceilf(fmaxf(y0, fmaxf(y1, y2)));
+    const float area = (x1 - x0) * (y2 - y0) - (y1 - y0) * (x2 - x0);
+    if (area == 0)
+        return;
+    Mark(minY, maxY - minY + 1);
+    for (int32 y = minY; y <= maxY; ++y)
+        for (int32 x = minX; x <= maxX; ++x) {
+            const float px = x + 0.5f, py = y + 0.5f;
+            float e0 = (x1 - x0) * (py - y0) - (y1 - y0) * (px - x0);
+            float e1 = (x2 - x1) * (py - y1) - (y2 - y1) * (px - x1);
+            float e2 = (x0 - x2) * (py - y2) - (y0 - y2) * (px - x2);
+            if (area < 0)
+                e0 = -e0, e1 = -e1, e2 = -e2;
+            if (e0 >= 0 && e1 >= 0 && e2 >= 0)
+                Plot(x, y, c);
+        }
+}
+
+// A disc or a ring (inner > 0), with a soft edge
+void Ring(float cx, float cy, float outer, float inner, uint32 c)
+{
+    const int32 x0 = (int32)(cx - outer - 1), x1 = (int32)(cx + outer + 1), y0 = (int32)(cy - outer - 1), y1 = (int32)(cy + outer + 1);
+    Mark(y0, y1 - y0 + 1);
+    for (int32 y = y0; y <= y1; ++y)
+        for (int32 x = x0; x <= x1; ++x) {
+            const float d = sqrtf((x + 0.5f - cx) * (x + 0.5f - cx) + (y + 0.5f - cy) * (y + 0.5f - cy));
+            float cov     = fminf(1.0f, fmaxf(0.0f, outer + 0.5f - d));
+            if (inner > 0)
+                cov = fminf(cov, fminf(1.0f, fmaxf(0.0f, d - inner + 0.5f)));
+            if (cov > 0)
+                Plot(x, y, WithAlpha(c, (int)(A(c) * cov)));
+        }
+}
+
+// A line `t` pixels thick with soft edges
+void Line(float ax, float ay, float bx, float by, float t, uint32 c)
+{
+    const int32 x0 = (int32)(fminf(ax, bx) - t - 1), x1 = (int32)(fmaxf(ax, bx) + t + 1);
+    const int32 y0 = (int32)(fminf(ay, by) - t - 1), y1 = (int32)(fmaxf(ay, by) + t + 1);
+    const float dx = bx - ax, dy = by - ay, len2 = dx * dx + dy * dy;
+    Mark(y0, y1 - y0 + 1);
+    for (int32 y = y0; y <= y1; ++y)
+        for (int32 x = x0; x <= x1; ++x) {
+            const float px  = x + 0.5f - ax, py = y + 0.5f - ay;
+            float k         = len2 > 0 ? (px * dx + py * dy) / len2 : 0;
+            k               = fminf(1, fmaxf(0, k));
+            const float ex  = px - k * dx, ey = py - k * dy;
+            const float cov = fminf(1.0f, fmaxf(0.0f, t / 2 + 0.5f - sqrtf(ex * ex + ey * ey)));
+            if (cov > 0)
+                Plot(x, y, WithAlpha(c, (int)(A(c) * cov)));
+        }
+}
+
+// ---- text: the console's font (ScePvf), each size's glyphs rendered once into a cache of coverage bitmaps. Without
+// the font (it could not be opened) the 8x8 debug glyphs stand in, scaled to the size.
+
+enum Font { F_SMALL, F_BODY, F_BOLD, F_HEAD, F_TITLE, F_COUNT };
+struct FontSpec {
+    float cap; // capital letters' height in pixels
+    bool bold;
+};
+const FontSpec kFontSpec[F_COUNT] = { { 9, false }, { 11, false }, { 11, true }, { 14, true }, { 20, true } };
+
+enum { GLYPH_FIRST = 32, GLYPH_COUNT = 95 };
+struct Glyph {
+    int16 w, h;     // the bitmap
+    int16 left, top; // from the pen: the bitmap's left edge, its top above the baseline
+    int16 adv;
+    uint8 *a; // w x h coverage
+};
+struct FontCache {
+    int16 cap;
+    Glyph g[GLYPH_COUNT];
+};
+FontCache sFont[F_COUNT];
+bool sPvf;
+
+ScePvfPointer PvfAlloc(ScePvfPointer, ScePvfU32 size) { return malloc(size); }
+ScePvfPointer PvfRealloc(ScePvfPointer, ScePvfPointer p, ScePvfU32 size) { return realloc(p, size); }
+void PvfFree(ScePvfPointer, ScePvfPointer p) { free(p); }
+
+void StencilFont(FontCache &f, float cap, bool bold)
+{
+    // The 8x8 glyphs' capitals are 7 rows high
+    const int k = cap / 7 < 1.5f ? 1 : (int)(cap / 7 + 0.5f);
+    f.cap       = (int16)(7 * k);
+    for (int i = 0; i < GLYPH_COUNT; ++i) {
+        const uint8 *src = devTextStencil + (GLYPH_FIRST + i) * 0x40;
+        int l = 8, r = -1;
+        for (int y = 0; y < 8; ++y)
+            for (int x = 0; x < 8; ++x)
+                if (src[y * 8 + x]) {
+                    l = x < l ? x : l;
+                    r = x > r ? x : r;
+                }
+        Glyph &g = f.g[i];
+        if (r < 0) {
+            g = { 0, 0, 0, 0, (int16)(4 * k), NULL };
+            continue;
+        }
+        const int gw = (r - l + 1) * k + (bold ? 1 : 0);
+        g.w = (int16)gw, g.h = (int16)(8 * k), g.left = 0, g.top = (int16)(7 * k), g.adv = (int16)(gw + k);
+        g.a = (uint8 *)calloc((size_t)g.w * g.h, 1);
+        if (!g.a)
+            continue;
+        for (int y = 0; y < 8; ++y)
+            for (int x = l; x <= r; ++x)
+                if (src[y * 8 + x])
+                    for (int sy = 0; sy < k; ++sy)
+                        for (int sx = 0; sx < k + (bold ? 1 : 0); ++sx) g.a[(y * k + sy) * g.w + (x - l) * k + sx] = 255;
+    }
+}
+
+void InitFonts()
+{
+    ScePvfLibId lib     = NULL;
+    ScePvfFontId hnd[2] = { NULL, NULL };
+    sceSysmoduleLoadModule(SCE_SYSMODULE_PGF); // the font library
+    ScePvfInitRec rec = { NULL, 4, NULL, NULL, PvfAlloc, PvfRealloc, PvfFree };
+    ScePvfError err   = 0;
+    lib               = scePvfNewLib(&rec, &err);
+    if (lib && err >= 0) {
+        scePvfSetEM(lib, 72.0f / (10.125f * 128.0f)); // as vita2d: sizes in pixels
+        scePvfSetResolution(lib, 72.0f, 72.0f);
+        for (int b = 0; b < 2; ++b) {
+            ScePvfFontStyleInfo st;
+            memset(&st, 0, sizeof(st));
+            st.languageCode    = SCE_PVF_LANGUAGE_LATIN;
+            st.familyCode      = SCE_PVF_FAMILY_SANSERIF;
+            st.style           = b ? SCE_PVF_STYLE_BOLD : SCE_PVF_STYLE_REGULAR;
+            const int32 index  = scePvfFindOptimumFont(lib, &st, &err);
+            hnd[b]             = err >= 0 ? scePvfOpen(lib, index, 1, &err) : NULL;
+            if (err < 0)
+                hnd[b] = NULL;
+            ScePvfFontInfo info;
+            if (hnd[b] && scePvfGetFontInfo(hnd[b], &info) >= 0)
+                DEV_LOG("vita ui font %d: %s %s", b, (const char *)info.fontStyleInfo.fontName, (const char *)info.fontStyleInfo.styleName);
+        }
+    }
+    sPvf = hnd[0] && hnd[1];
+    if (!sPvf)
+        DEV_LOG("vita ui: no system font (0x%08x), the debug glyphs instead", (unsigned)err);
+
+    for (int f = 0; f < F_COUNT; ++f) {
+        FontCache &fc = sFont[f];
+        if (!sPvf) {
+            StencilFont(fc, kFontSpec[f].cap, kFontSpec[f].bold);
+            continue;
+        }
+        ScePvfFontId h = hnd[kFontSpec[f].bold ? 1 : 0];
+        // the size that gives the capitals their height: measured on an H
+        ScePvfCharInfo ci;
+        float size = 2 * kFontSpec[f].cap;
+        scePvfSetCharSize(h, 20, 20);
+        if (scePvfGetCharInfo(h, 'H', &ci) >= 0 && ci.glyphMetrics.height64 > 64)
+            size = 20.0f * kFontSpec[f].cap * 64 / (float)ci.glyphMetrics.height64;
+        scePvfSetCharSize(h, size, size);
+        fc.cap = (int16)(kFontSpec[f].cap + 0.5f);
+        for (int i = 0; i < GLYPH_COUNT; ++i) {
+            Glyph &g = fc.g[i];
+            memset(&g, 0, sizeof(g));
+            const ScePvfCharCode code = (ScePvfCharCode)(GLYPH_FIRST + i);
+            if (scePvfGetCharInfo(h, code, &ci) < 0)
+                continue;
+            g.adv = (int16)((ci.glyphMetrics.horizontalAdvance64 + 32) >> 6);
+            ScePvfIrect rect;
+            if (scePvfGetCharImageRect(h, code, &rect) < 0 || !rect.width || !rect.height)
+                continue;
+            // the ink's box from the pen (26.6 fixed point), with a margin in case it goes a pixel past it
+            const int32 left = ci.glyphMetrics.horizontalBearingX64 >> 6, top = (ci.glyphMetrics.horizontalBearingY64 + 63) >> 6;
+            const int pad = 2, bw = (int)rect.width + 2 * pad + 1, bh = (int)rect.height + 2 * pad + 1;
+            g.a = (uint8 *)calloc((size_t)bw * bh, 1);
+            if (!g.a)
+                continue;
+            ScePvfUserImageBufferRec img;
+            memset(&img, 0, sizeof(img));
+            img.pixelFormat  = SCE_PVF_USERIMAGE_DIRECT8;
+            img.xPos64       = (pad - left) * 64; // the pen in the buffer
+            img.yPos64       = (pad + top) * 64;  // the baseline in the buffer
+            img.rect.width   = (ScePvfU16)bw;
+            img.rect.height  = (ScePvfU16)bh;
+            img.bytesPerLine = (ScePvfU16)bw;
+            img.buffer       = g.a;
+            const int rc = scePvfGetCharGlyphImage(h, code, &img);
+            if (f == F_BODY && code == 'H')
+                DEV_LOG("vita ui font: H rect %dx%d, bitmap %ux%u at %d,%d, bearing %d,%d, image 0x%08x", rect.width, rect.height, ci.bitmapWidth,
+                        ci.bitmapHeight, ci.bitmapLeft, ci.bitmapTop, ci.glyphMetrics.horizontalBearingX64, ci.glyphMetrics.horizontalBearingY64,
+                        (unsigned)rc);
+            if (rc < 0) {
+                free(g.a);
+                g.a = NULL;
+                continue;
+            }
+            g.w = (int16)bw, g.h = (int16)bh, g.left = (int16)(left - pad), g.top = (int16)(top + pad);
+        }
+        if (f == F_BODY) {
+            const Glyph &gh = fc.g['H' - GLYPH_FIRST];
+            DEV_LOG("vita ui font: size %.2f, H %dx%d top %d adv %d", size, gh.w, gh.h, gh.top, gh.adv);
+        }
+    }
+    // The glyphs are all cached: the font is not needed any more
+    for (int b = 0; b < 2; ++b)
+        if (hnd[b])
+            scePvfClose(hnd[b]);
+    if (lib)
+        scePvfDoneLib(lib);
+}
+
+inline const Glyph &GlyphOf(int font, char c)
+{
+    const unsigned char u = (unsigned char)c;
+    return sFont[font].g[(u >= GLYPH_FIRST && u < GLYPH_FIRST + GLYPH_COUNT ? u : '?') - GLYPH_FIRST];
+}
+
+int32 TextW(const char *s, int font = F_BODY, int32 n = -1)
+{
+    int32 w = 0;
+    for (int32 i = 0; s[i] && (n < 0 || i < n); ++i) w += GlyphOf(font, s[i]).adv;
+    return w;
+}
+
+void GlyphAt(int32 x, int32 baseline, const Glyph &g, uint32 c)
+{
+    if (!g.a)
+        return;
+    const int32 ox = x + g.left, oy = baseline - g.top;
+    const int ca   = A(c);
+    for (int32 j = 0; j < g.h; ++j) {
+        const uint8 *row = g.a + j * g.w;
+        for (int32 i = 0; i < g.w; ++i)
+            if (row[i])
+                Plot(ox + i, oy + j, WithAlpha(c, ca * row[i] / 255));
+    }
+}
+
+enum { LEFT, CENTER, RIGHT };
+
+// `s` with its capitals centred on cy, from x (or centred on it, or ending at it), at most maxW pixels wide (cut with
+// "..."); returns its width.
+int32 Text(int32 x, int32 cy, const char *s, uint32 c, int font = F_BODY, int align = LEFT, int32 maxW = 0, bool shadow = true)
+{
+    char buf[192];
+    snprintf(buf, sizeof(buf), "%s", s);
+    if (maxW > 0 && TextW(buf, font) > maxW) {
+        int32 n = (int32)strlen(buf);
+        while (n > 0 && TextW(buf, font, n) + TextW("...", font) > maxW) --n;
+        strcpy(buf + n, "...");
+    }
+    const int32 w = TextW(buf, font);
+    if (align == CENTER)
+        x -= w / 2;
+    else if (align == RIGHT)
+        x -= w;
+    const int32 cap = sFont[font].cap, baseline = cy + cap / 2;
+    Mark(baseline - cap * 2, cap * 3);
+    const int32 sh = font == F_TITLE ? 2 : 1;
+    if (shadow) {
+        int32 at = x;
+        for (const char *p = buf; *p; ++p) {
+            const Glyph &g = GlyphOf(font, *p);
+            GlyphAt(at + sh, baseline + sh, g, Rgba(0, 0, 0, 160));
+            at += g.adv;
+        }
+    }
+    int32 at = x;
+    for (const char *p = buf; *p; ++p) {
+        const Glyph &g = GlyphOf(font, *p);
+        GlyphAt(at, baseline, g, c);
+        at += g.adv;
+    }
+    return w;
+}
+
+// Words over lines `width` pixels wide, the first line's capitals centred on cy, at most `maxLines`; the lines used.
+// measureOnly: nothing drawn.
+int32 Wrapped(int32 x, int32 cy, const char *s, uint32 c, int32 width, int32 maxLines, int32 lineH, int font = F_BODY, int align = LEFT,
+              bool measureOnly = false)
+{
+    int32 lines = 0;
+    while (*s && lines < maxLines) {
+        while (*s == ' ') ++s;
+        if (!*s)
+            break;
+        int32 n = 0, lastSpace = -1;
+        while (s[n] && TextW(s, font, n + 1) <= width) {
+            if (s[n] == ' ')
+                lastSpace = n;
+            ++n;
+        }
+        if (s[n] && lastSpace > 0)
+            n = lastSpace;
+        if (!n)
+            n = 1;
+        char line[192];
+        snprintf(line, sizeof(line), "%.*s", (int)n, s);
+        if (!measureOnly)
+            Text(align == CENTER ? x + width / 2 : x, cy + lines * lineH, line, c, font, align);
+        s += n;
+        ++lines;
+    }
+    return lines;
+}
+
+// ---- the 3DS screen's shapes
+
+int32 CutOf(int32 h) { return h * 2 / 5 < 18 ? h * 2 / 5 : 18; }
+
+// A cut panel: a rectangle without its top-right corner (Panel on the 3DS)
+void CutShape(int32 x, int32 y, int32 w, int32 h, int32 c, uint32 col)
+{
+    Fill(x, y, w - c, h, col);
+    Fill(x + w - c, y + c, c, h - c, col);
+    Tri((float)(x + w - c), (float)y, (float)(x + w - c), (float)(y + c), (float)(x + w), (float)(y + c), col);
+}
+
+// A cut panel with a shadow under it and a light top edge
+void Panel(int32 x, int32 y, int32 w, int32 h, uint32 edge, uint32 fill, int inset = 1, bool shadow = true)
+{
+    const int32 c      = CutOf(h);
+    const uint32 solid = Mix(edge, fill, inset > 1 ? 0.75f : 0.45f);
+    if (shadow)
+        CutShape(x + 4, y + 4, w, h, c, Rgba(0, 0, 0, 110));
+    CutShape(x, y, w, h, c, solid);
+    Fill(x, y, w - c, 2, Mix(solid, Hex(0xFFFFFF), 0.45f));
+}
+
+// The outline of a cut panel, `t` pixels thick (the chosen cell, a question's box)
+void Outline(int32 x, int32 y, int32 w, int32 h, uint32 col, int32 t = 2)
+{
+    const int32 c = CutOf(h);
+    Fill(x, y, w - c, t, col);
+    Fill(x, y, t, h, col);
+    Fill(x, y + h - t, w, t, col);
+    Fill(x + w - t, y + c, t, h - c, col);
+    Line(x + w - c - 0.5f + t / 2.0f, y + t / 2.0f, x + w - t / 2.0f, y + c + 0.5f - t / 2.0f, (float)t + 0.4f, col);
+}
+
+// A cell: in its colour, the chosen one brighter with a white outline
+void Cell(int32 x, int32 y, int32 w, int32 h, int i, bool on, bool lit = true)
+{
+    if (on) {
+        Panel(x, y, w, h, CellEdge(i), Mix(CellEdge(i), kBg, 0.25f));
+        Outline(x, y, w, h, kText, 3);
+    }
+    else if (lit)
+        Panel(x, y, w, h, CellEdge(i), CellFill(i));
+    else
+        Panel(x, y, w, h, kTabOffE, kTabOffF);
+}
+
+// A box that asks or tells: the navy of the menus with a gold outline
+void PopBox(int32 x, int32 y, int32 w, int32 h)
+{
+    Panel(x, y, w, h, kPopFill, kPopFill, 2);
+    Outline(x, y, w, h, kPopEdge, 3);
+}
+
+// The navy of the game's menus over the whole canvas, with its diagonal stripes a shade lighter from top to bottom
+void Backdrop(int32 top, int32 bottom, int alpha)
+{
+    const uint32 bg = WithAlpha(kBg, alpha), stripe = WithAlpha(Mix(kBg, Hex(0x2A6CF0), 0.14f), alpha);
+    Mark(0, H);
+    for (int32 y = 0; y < H; ++y) {
+        uint32 *row = sCanvas + y * W;
+        if (y < top || y >= bottom) {
+            for (int32 x = 0; x < W; ++x) row[x] = bg;
+            continue;
+        }
+        const int32 k = (H * 132 - y) % 132; // the stripes rise to the right, 60 pixels wide, every 132
+        for (int32 x = 0; x < W; ++x) row[x] = (x + k) % 132 < 60 ? stripe : bg;
+    }
+}
+
+// Rows of '.' / 'X', centred on (cx, cy), each pixel s x s
+void Bitmap(const char *const *rows, int32 n, int32 cx, int32 cy, uint32 col, int32 s = 2)
+{
+    const int32 w = (int32)strlen(rows[0]);
+    for (int32 r = 0; r < n; ++r)
+        for (int32 c = 0; c < w; ++c)
+            if (rows[r][c] == 'X')
+                Fill(cx - w * s / 2 + c * s, cy - n * s / 2 + r * s, s, s, col);
+}
+
+// ---- the console's buttons
+
+enum Btn { BTN_CROSS, BTN_CIRCLE, BTN_TRIANGLE, BTN_SQUARE, BTN_UPDOWN, BTN_LEFTRIGHT, BTN_DPAD, BTN_L, BTN_R, BTN_SELECT, BTN_START };
+enum { BTN_R_PX = 11 }; // a face button's radius
+
+int32 BtnW(Btn b)
+{
+    switch (b) {
+        case BTN_L:
+        case BTN_R: return 32;
+        case BTN_SELECT:
+        case BTN_START: return TextW(b == BTN_SELECT ? "SELECT" : "START", F_SMALL) + 18;
+        default: return 2 * BTN_R_PX + 1;
+    }
+}
+
+// The button `b` with its left edge at x, centred on cy; returns its width.
+int32 DrawBtn(int32 x, int32 cy, Btn b)
+{
+    const float r = BTN_R_PX, cx = x + r + 0.5f, fy = (float)cy;
+    const uint32 disc = Rgba(28, 30, 40), rim = Rgba(150, 156, 172);
+    switch (b) {
+        case BTN_CROSS:
+        case BTN_CIRCLE:
+        case BTN_TRIANGLE:
+        case BTN_SQUARE: {
+            Ring(cx, fy, r, 0, rim);
+            Ring(cx, fy, r - 1.5f, 0, disc);
+            const float k = r * 0.42f, t = r * 0.2f;
+            if (b == BTN_CROSS) {
+                const uint32 c = Rgba(124, 178, 232);
+                Line(cx - k, fy - k, cx + k, fy + k, t, c);
+                Line(cx - k, fy + k, cx + k, fy - k, t, c);
+            }
+            else if (b == BTN_CIRCLE)
+                Ring(cx, fy, r * 0.52f, r * 0.33f, Rgba(255, 102, 102));
+            else if (b == BTN_TRIANGLE) {
+                const uint32 c = Rgba(64, 224, 160);
+                Line(cx, fy - k * 1.1f, cx - k, fy + k * 0.75f, t * 0.9f, c);
+                Line(cx - k, fy + k * 0.75f, cx + k, fy + k * 0.75f, t * 0.9f, c);
+                Line(cx + k, fy + k * 0.75f, cx, fy - k * 1.1f, t * 0.9f, c);
+            }
+            else {
+                const uint32 c = Rgba(240, 128, 200);
+                const float q  = k * 0.85f;
+                Line(cx - q, fy - q, cx + q, fy - q, t * 0.9f, c);
+                Line(cx + q, fy - q, cx + q, fy + q, t * 0.9f, c);
+                Line(cx + q, fy + q, cx - q, fy + q, t * 0.9f, c);
+                Line(cx - q, fy + q, cx - q, fy - q, t * 0.9f, c);
+            }
+            return BtnW(b);
+        }
+        case BTN_UPDOWN:
+        case BTN_LEFTRIGHT:
+        case BTN_DPAD: { // the d-pad, the arms in use lit
+            const uint32 off = Rgba(90, 96, 112), on = kText;
+            const int32 a = 7, len = 2 * BTN_R_PX + 1, ix = (int32)cx;
+            Fill(ix - a / 2, cy - len / 2, a, len, b != BTN_LEFTRIGHT ? on : off);
+            Fill(ix - len / 2, cy - a / 2, len, a, b != BTN_UPDOWN ? on : off);
+            Fill(ix - a / 2, cy - a / 2, a, a, Rgba(60, 64, 78));
+            return BtnW(b);
+        }
+        case BTN_L:
+        case BTN_R:
+        case BTN_SELECT:
+        case BTN_START: {
+            const char *s = b == BTN_L ? "L" : b == BTN_R ? "R" : b == BTN_SELECT ? "SELECT" : "START";
+            const int32 w = BtnW(b), h = 20;
+            Fill(x + 3, cy - h / 2, w - 6, h, rim);
+            Fill(x, cy - h / 2 + 3, w, h - 6, rim);
+            Fill(x + 4, cy - h / 2 + 2, w - 8, h - 4, disc);
+            Fill(x + 2, cy - h / 2 + 4, w - 4, h - 8, disc);
+            Text(x + w / 2, cy, s, kText, b == BTN_L || b == BTN_R ? F_BOLD : F_SMALL, CENTER, 0, false);
+            return w;
+        }
+    }
+    return 0;
+}
+
+struct Hint {
+    Btn b, b2; // b2 = b: one button
+    const char *label;
+};
+
+// Hints in a row, centred on cx: buttons then their label
+void Hints(int32 cx, int32 cy, const Hint *h, int32 n, uint32 col)
+{
+    int32 total = 0;
+    for (int32 i = 0; i < n; ++i)
+        total += BtnW(h[i].b) + (h[i].b2 != h[i].b ? BtnW(h[i].b2) + 4 : 0) + 8 + TextW(h[i].label, F_BOLD) + (i + 1 < n ? 32 : 0);
+    int32 x = cx - total / 2;
+    for (int32 i = 0; i < n; ++i) {
+        x += DrawBtn(x, cy, h[i].b);
+        if (h[i].b2 != h[i].b)
+            x += 4 + DrawBtn(x + 4, cy, h[i].b2);
+        x += 8;
+        x += Text(x, cy, h[i].label, col, F_BOLD) + 32;
+    }
+}
+
+// ---------------------------------------------------------------- the game's art
+
+// Copies of the game's sprite frames (RGBA), made at boot through their palettes: the HUD (Global/HUD.bin: the labels,
+// their red frames, the time's marks, the "x", the digits, the heads), the ring, the item boxes' icons, and the save
+// select's emeralds (UI/SaveSelect.bin animation 4: the seven, then the empty slot). As BottomUi.cpp's LoadArt.
+enum { ITEM_TYPES = 18 };
+enum ArtId {
+    ART_SCORE, ART_TIME, ART_TIME_RED, ART_RINGS, ART_RINGS_RED, ART_MARKS, ART_X, ART_DIGIT,
+    ART_LIFE    = ART_DIGIT + 10,
+    ART_STOCK   = ART_LIFE + 5,
+    ART_RING    = ART_STOCK + 5,
+    ART_ITEM,
+    ART_EMERALD = ART_ITEM + ITEM_TYPES, // 8: the seven, then the empty slot
+    ART_COUNT   = ART_EMERALD + 8,
+};
+struct Art {
+    int16 w, h, px, py;
+    uint32 *pix; // w x h, NULL: not there
+};
+Art sArt[ART_COUNT];
+bool sArtReady, sEmeraldReady;
+
+const SpriteFrame *FindFrame(uint16 id, int anim, int frame)
+{
+    if (id >= SPRFILE_COUNT)
+        return NULL;
+    const SpriteAnimation &sa = spriteAnimationList[id];
+    if (!sa.animations || !sa.frames || anim >= sa.animCount || frame >= sa.animations[anim].frameCount)
+        return NULL;
+    const SpriteFrame *f   = &sa.frames[sa.animations[anim].frameListOffset + frame];
+    const GFXSurface &surf = gfxSurface[f->sheetID];
+    if (!surf.pixels || f->sprX + f->width > surf.width || f->sprY + f->height > surf.height || f->width <= 0 || f->height <= 0)
+        return NULL;
+    return f;
+}
+
+bool CopyFrame(int artId, const SpriteFrame *f, const uint16 *pal)
+{
+    if (!f)
+        return false;
+    Art &a = sArt[artId];
+    a.pix  = (uint32 *)malloc((size_t)f->width * f->height * 4);
+    if (!a.pix)
+        return false;
+    a.w = f->width, a.h = f->height, a.px = f->pivotX, a.py = f->pivotY;
+    const GFXSurface &surf = gfxSurface[f->sheetID];
+    for (int y = 0; y < f->height; ++y)
+        for (int x = 0; x < f->width; ++x) {
+            const uint8 index       = surf.pixels[(f->sprY + y) * surf.width + f->sprX + x];
+            const uint16 c          = pal[index];
+            a.pix[y * f->width + x] = index ? Rgba(((c >> 11) << 3) | (c >> 13), (((c >> 5) & 63) << 2) | ((c >> 9) & 3), ((c & 31) << 3) | ((c >> 2) & 7)) : 0;
+        }
+    return true;
+}
+
+// The colours a sprite file's first sheet was drawn with: its GIF's global colour table (RGB565), which does not depend
+// on the scene (the menus' sprites use palette rows the game config does not hold).
+bool SheetPalette(const char *bin, uint16 *pal)
+{
+    char path[0x100], sheet[0x100];
+    snprintf(path, sizeof(path), "Data/Sprites/%s", bin);
+    FileInfo info;
+    InitFileInfo(&info);
+    if (!LoadFile(&info, path, FMODE_RB))
+        return false;
+    bool ok = ReadInt32(&info, false) == RSDK_SIGNATURE_SPR;
+    if (ok) {
+        ReadInt32(&info, false);
+        ok = ReadInt8(&info) > 0;
+        if (ok)
+            ReadString(&info, sheet);
+    }
+    CloseFile(&info);
+    if (!ok)
+        return false;
+    snprintf(path, sizeof(path), "Data/Sprites/%s", sheet);
+    InitFileInfo(&info);
+    if (!LoadFile(&info, path, FMODE_RB))
+        return false;
+    uint8 head[13], rgb[256 * 3];
+    ReadBytes(&info, head, sizeof(head));
+    const int n = 2 << (head[10] & 7);
+    ok          = !memcmp(head, "GIF", 3) && (head[10] & 0x80);
+    if (ok)
+        ReadBytes(&info, rgb, n * 3);
+    CloseFile(&info);
+    if (!ok)
+        return false;
+    for (int i = 0; i < 256; ++i)
+        pal[i] = i < n ? (uint16)(((rgb[i * 3] >> 3) << 11) | ((rgb[i * 3 + 1] >> 2) << 5) | (rgb[i * 3 + 2] >> 3)) : 0;
+    return true;
+}
+
+// Frame `id` drawn as the game does at (x, y): its pivot from there, `s` times its size. grey: its own shading in grey.
+void DrawArt(int id, int32 x, int32 y, int32 s, bool grey = false)
+{
+    const Art &a = sArt[id];
+    if (!a.pix)
+        return;
+    x += a.px * s, y += a.py * s;
+    Mark(y, a.h * s);
+    for (int32 j = 0; j < a.h; ++j)
+        for (int32 i = 0; i < a.w; ++i) {
+            uint32 c = a.pix[j * a.w + i];
+            if (!c)
+                continue;
+            if (grey) {
+                const int l = (R(c) * 77 + G(c) * 150 + B(c) * 29) >> 8;
+                c           = Rgba(l * 210 / 255, l * 215 / 255, l * 225 / 255);
+            }
+            Fill(x + i * s, y + j * s, s, s, c);
+        }
+}
+
+// Frame `id` centred on (cx, cy)
+void DrawArtCentred(int id, int32 cx, int32 cy, int32 s, bool grey = false)
+{
+    const Art &a = sArt[id];
+    DrawArt(id, cx - a.w * s / 2 - a.px * s, cy - a.h * s / 2 - a.py * s, s, grey);
+}
+
+// HUD_DrawNumbersBase10: the digits from the right, 8 px apart, the last one at (x, y); digits 0: as many as needed
+void DrawNumber(int value, int digits, int32 x, int32 y, int32 s)
+{
+    if (value < 0)
+        value = 0;
+    if (!digits)
+        for (int v = value; v > 0 || !digits; v /= 10) ++digits;
+    for (int d = 1; digits--; d *= 10, x -= 8 * s) DrawArt(ART_DIGIT + value / d % 10, x, y, s);
+}
+
+// Where a number's last digit goes for its right edge at `right` and its bottom at `bottom`
+void NumberAnchor(int32 right, int32 bottom, int32 s, int32 *x, int32 *y)
+{
+    const Art &d = sArt[ART_DIGIT];
+    *x           = right - (d.px + d.w) * s;
+    *y           = bottom - (d.py + d.h) * s;
+}
+
+SceInt64 NowUs() { return sceKernelGetProcessTimeWide(); }
+bool Flash() { return (NowUs() / (1000000 * 8 / 60)) & 1; } // the HUD's 8-frame blink
+
+// ---------------------------------------------------------------- input
+
+uint32 sHeld, sPressed;
+int32 sRepeatFrames;
+bool sTouchDown, sTouchWas;
+int32 sTouchX, sTouchY; // canvas pixels
+
+void ReadPad()
+{
+    SceCtrlData pad;
+    memset(&pad, 0, sizeof(pad));
+    sceCtrlPeekBufferPositive(0, &pad, 1);
+    const uint32 b      = pad.buttons;
+    sPressed            = b & ~sHeld;
+    sHeld               = b;
+    const uint32 arrows = SCE_CTRL_UP | SCE_CTRL_DOWN | SCE_CTRL_LEFT | SCE_CTRL_RIGHT;
+    if (b & arrows) {
+        if (++sRepeatFrames >= 20 && !(sRepeatFrames % 4))
+            sPressed |= b & arrows;
+    }
+    else
+        sRepeatFrames = 0;
+
+    SceTouchData touch;
+    memset(&touch, 0, sizeof(touch));
+    sTouchWas  = sTouchDown;
+    sTouchDown = sceTouchPeek(SCE_TOUCH_PORT_FRONT, &touch, 1) >= 0 && touch.reportNum > 0;
+    if (sTouchDown) {
+        sTouchX = touch.report[0].x * W / 1920;
+        sTouchY = touch.report[0].y * H / 1088;
+    }
+}
+bool Tapped() { return sTouchDown && !sTouchWas; }
+
+// What the last redraw put where (for the touch screen)
+struct Hit {
+    int16 x, y, w, h;
+    int32 id;
+};
+Hit sHits[96];
+int32 sHitCount;
+void AddHit(int32 x, int32 y, int32 w, int32 h, int32 id)
+{
+    if (sHitCount < 96)
+        sHits[sHitCount++] = { (int16)x, (int16)y, (int16)w, (int16)h, id };
+}
+int32 HitAt(int32 x, int32 y)
+{
+    for (int32 i = sHitCount - 1; i >= 0; --i)
+        if (x >= sHits[i].x && x < sHits[i].x + sHits[i].w && y >= sHits[i].y && y < sHits[i].y + sHits[i].h)
+            return sHits[i].id;
+    return -1;
+}
+enum { HIT_TAB = 100, HIT_ROW = 200, HIT_CLOSE = 500, HIT_YES = 501, HIT_NO = 502 };
+
+// A move on a grid of `n` cells in `cols` columns by the d-pad (each way wraps around)
+int32 GridMove(int32 sel, int32 n, int32 cols, uint32 p)
+{
+    if (n <= 0)
+        return 0;
+    const int32 rows = (n + cols - 1) / cols;
+    int32 r = sel / cols, c = sel % cols;
+    const int32 inRow = r == rows - 1 ? n - r * cols : cols; // cells on this row
+    if (p & SCE_CTRL_LEFT)
+        c = (c - 1 + inRow) % inRow;
+    if (p & SCE_CTRL_RIGHT)
+        c = (c + 1) % inRow;
+    if (p & (SCE_CTRL_UP | SCE_CTRL_DOWN)) {
+        const int32 dir = p & SCE_CTRL_UP ? -1 : 1;
+        do
+            r = (r + dir + rows) % rows;
+        while (r * cols + c >= n);
+    }
+    sel = r * cols + c;
+    return sel < n ? sel : n - 1;
+}
+
+// ---------------------------------------------------------------- loads
+
+struct Load {
+    bool active;
+    char title[64], step[48], detail[64];
+    float lo, hi, frac;
+    SceInt64 start, lastDraw;
+    ReaderStats io0; // the reader's counters when it began
+    SceInt64 boxUs;  // drawing and showing the box
+    SceInt64 drawUs, copyUs; // of which: drawing it, copying it for the GPU
+    int32 boxes;
+};
+Load sLoad;
+
+struct LoadTime {
+    char name[40];
+    float ms, readMs, decryptMs;
+    int32 files, streamed;
+    bool whole; // VitaDev::wholeFiles
+};
+LoadTime sLoadTimes[8]; // the last loads, newest first
+int32 sLoadTimeCount;
+
+// ---------------------------------------------------------------- achievements (as the 3DS: dates of ours, a notice)
+
+enum { ACH_MAX = 32 };
+bool sAchSeen[ACH_MAX], sAchSeeded;
+time_t sAchDate[ACH_MAX];
+int32 sToastAch = -1;
+SceInt64 sToastUntil;
+int32 sAchDetail = -1;
+const char *const kAchDates = BASE_PATH "achievement-dates.txt";
+
+int32 AchCount() { return (int32)achievementList.size() < ACH_MAX ? (int32)achievementList.size() : ACH_MAX; }
+
+time_t LocalNow()
+{
+    SceDateTime t;
+    if (sceRtcGetCurrentClockLocalTime(&t) < 0)
+        return time(NULL);
+    struct tm tm;
+    memset(&tm, 0, sizeof(tm));
+    tm.tm_year = t.year - 1900, tm.tm_mon = t.month - 1, tm.tm_mday = t.day;
+    tm.tm_hour = t.hour, tm.tm_min = t.minute, tm.tm_sec = t.second;
+    return mktime(&tm); // newlib has no time zone: the local time kept as is
+}
+
+void LoadAchDates()
+{
+    FILE *f = fopen(kAchDates, "r");
+    if (!f)
+        return;
+    char id[48];
+    long long when;
+    while (fscanf(f, " %47s %lld", id, &when) == 2)
+        for (int32 i = 0; i < AchCount(); ++i)
+            if (achievementList[i].identifier == id)
+                sAchDate[i] = (time_t)when;
+    fclose(f);
+}
+
+void SaveAchDates()
+{
+    FILE *f = fopen(kAchDates, "w");
+    if (!f)
+        return;
+    for (int32 i = 0; i < AchCount(); ++i)
+        if (sAchDate[i])
+            fprintf(f, "%s %lld\n", achievementList[i].identifier.c_str(), (long long)sAchDate[i]);
+    fclose(f);
+}
+
+void PollAchievements()
+{
+    const int32 n = AchCount();
+    if (!n)
+        return;
+    if (!sAchSeeded) {
+        LoadAchDates();
+        for (int32 i = 0; i < n; ++i) sAchSeen[i] = achievementList[i].achieved;
+        sAchSeeded = true;
+        return;
+    }
+    for (int32 i = 0; i < n; ++i) {
+        if (!achievementList[i].achieved || sAchSeen[i])
+            continue;
+        sAchSeen[i] = true;
+        sAchDate[i] = LocalNow();
+        SaveAchDates();
+        const uint16 sfx = GetSfx("Global/Twinkle.wav");
+        DEV_LOG("achievement: %s", achievementList[i].identifier.c_str());
+        if (sfx < SFX_COUNT)
+            PlaySfx(sfx, 0, 0xFF);
+        sToastAch   = i;
+        sToastUntil = NowUs() + 3000000;
+        sDirty      = true;
+    }
+}
+
+void AchDateText(int32 i, char *out, int32 cap)
+{
+    out[0] = 0;
+    if (!sAchDate[i])
+        return;
+    const struct tm *tm = gmtime(&sAchDate[i]);
+    if (tm)
+        snprintf(out, cap, "%02d/%02d/%04d", tm->tm_mday, tm->tm_mon + 1, tm->tm_year + 1900);
+}
+
+// The mark of an achievement: the game's ring (grey while locked)
+void AchMark(int32 cx, int32 cy, int32 s, bool unlocked)
+{
+    if (sArtReady && sArt[ART_RING].pix)
+        DrawArtCentred(ART_RING, cx, cy, s, !unlocked);
+    else
+        Ring((float)cx, (float)cy, 7.0f * s, 4.0f * s, unlocked ? kGold : Rgba(90, 96, 110));
+}
+
+// ---------------------------------------------------------------- item boxes (the row under the emeralds)
+
+enum { ITEM_ROW = 10, ITEM_SHOW_MS = 2000 };
+enum { IT_RING, IT_BLUE, IT_BUBBLE, IT_FIRE, IT_LIGHTNING, IT_INVINCIBLE, IT_SNEAKERS, IT_HYPERRING = 11, IT_SUPER = 14 };
+struct {
+    int type;
+    SceInt64 since;
+} sItems[ITEM_ROW];
+int32 sItemCount;
+bool sItemsReset = true;
+
+bool ItemIsShield(int t) { return t >= IT_BLUE && t <= IT_LIGHTNING; }
+bool ItemLasts(int t) { return ItemIsShield(t) || t == IT_INVINCIBLE || t == IT_SNEAKERS || t == IT_HYPERRING || t == IT_SUPER; }
+void ItemRemove(int32 i)
+{
+    for (; i + 1 < sItemCount; ++i) sItems[i] = sItems[i + 1];
+    --sItemCount;
+}
+void PollItems()
+{
+    int got[4];
+    const int n = PortGame_PollItems(got, 4, sItemsReset);
+    sItemsReset = false;
+    for (int k = 0; k < n; ++k) {
+        const int t = got[k];
+        if (t < 0 || t >= ITEM_TYPES)
+            continue;
+        if (ItemLasts(t))
+            for (int32 i = sItemCount - 1; i >= 0; --i)
+                if (sItems[i].type == t || (ItemIsShield(t) && ItemIsShield(sItems[i].type)))
+                    ItemRemove(i);
+        if (sItemCount == ITEM_ROW)
+            ItemRemove(0);
+        sItems[sItemCount].type    = t;
+        sItems[sItemCount++].since = NowUs();
+    }
+}
+void ExpireItems(const PortGameInfo &gi)
+{
+    const SceInt64 now = NowUs();
+    for (int32 i = sItemCount - 1; i >= 0; --i) {
+        const int t = sItems[i].type;
+        bool active = false;
+        if (ItemIsShield(t))
+            active = gi.shield == t;
+        else if (t == IT_INVINCIBLE)
+            active = gi.invincible > 0;
+        else if (t == IT_SNEAKERS)
+            active = gi.speedShoes > 0;
+        else if (t == IT_HYPERRING)
+            active = gi.hyperRing;
+        else if (t == IT_SUPER)
+            active = gi.super;
+        if (!gi.playerValid || (!active && now - sItems[i].since >= ITEM_SHOW_MS * 1000))
+            ItemRemove(i);
+    }
+}
+
+// ---------------------------------------------------------------- the menu
+
+enum Tab { TAB_GAME, TAB_ACH, TAB_OPTIONS, TAB_EXTRAS, TAB_DEBUG, TAB_COUNT };
+const char *const kTabName[TAB_COUNT] = { "GAME", "ACHIEVEMENTS", "OPTIONS", "EXTRAS", "DEBUG" };
+
+bool sOpen;
+int32 sTab;
+int32 sRow[TAB_COUNT];
+int32 sScroll[TAB_COUNT];
+uint32 sClosing; // the button that closes the menu once released (the game must not see it pressed)
+bool sClosingTouch;
+int32 sPick; // EXTRAS > STAGES: 0 closed, 1 categories, 2 the scenes of sPickCat
+int32 sPickCat, sPickRow, sPickScroll;
+bool sPausedChannel[CHANNEL_COUNT];
+SceInt64 sLastRedraw;
+
+enum Pending { PENDING_NONE, PENDING_SCENE, PENDING_INTRO };
+Pending sPending;
+int32 sPendingCat, sPendingScene;
+
+bool sAsking;
+const char *sAskTitle, *const *sAskLines, *sAskYes, *sAskNo;
+int32 sAskLineCount, sAskChoice;
+
+char sPerfLine[256] = "-";
+int32 sFps, sFpsFrames;
+SceInt64 sFpsSince;
+
+bool TabShown(int32 tab) { return tab != TAB_EXTRAS || Port::extras; }
+
+void NextTab(int32 dir)
+{
+    int32 t = sTab;
+    do
+        t = (t + dir + TAB_COUNT) % TAB_COUNT;
+    while (!TabShown(t));
+    sTab = t;
+}
+
+int32 RowCount(int32 tab)
+{
+    switch (tab) {
+        case TAB_OPTIONS: return 6;
+        case TAB_ACH: return AchCount();
+        case TAB_EXTRAS: return 3;
+        case TAB_DEBUG: return 4;
+        default: return 0;
+    }
+}
+
+// The grids' columns
+enum { GRID_COLS = 3, ACH_COLS = 2, PICK_COLS = 3 };
+int32 ColsOf(int32 tab) { return tab == TAB_DEBUG ? 4 : GRID_COLS; }
+
+const char *const kFpsName[5]   = { "OFF", "TOP LEFT", "TOP RIGHT", "BOTTOM LEFT", "BOTTOM RIGHT" };
+const char *const kScaleName[3] = { "SHARP", "SMOOTH", "PIXEL" };
+
+struct CellText {
+    const char *name, *help;
+    char value[48];
+    int32 index, count; // the value's place among `count` (cross goes to the next); count 0: an action
+};
+
+void RowText(int32 tab, int32 row, CellText *t)
+{
+    t->help     = "";
+    t->name     = "";
+    t->value[0] = 0;
+    t->index = 0, t->count = 2;
+    const int32 cap = sizeof(t->value);
+    auto onOff      = [&](bool v) {
+        snprintf(t->value, cap, "%s", v ? "ON" : "OFF");
+        t->index = v ? 1 : 0;
+    };
+    switch (tab) {
+        case TAB_OPTIONS:
+            switch (row) {
+                case 0:
+                    t->name = "SHOW FPS";
+                    snprintf(t->value, cap, "%s", kFpsName[Port::fps]);
+                    t->index = Port::fps, t->count = 5;
+                    t->help  = "Frames shown a second, in a corner of the screen.";
+                    break;
+                case 1:
+                    t->name = "SCALING";
+                    snprintf(t->value, cap, "%s", kScaleName[Port::scale]);
+                    t->index = Port::scale, t->count = 3;
+                    t->help  = Port::scale == 0   ? "Even pixels with soft edges: the 424x240 picture is 2.26 times larger."
+                               : Port::scale == 1 ? "Bilinear: the softest picture."
+                                                  : "Nearest pixel: hard edges, some pixels wider than others.";
+                    break;
+                case 2:
+                    t->name = "CAMERA";
+                    snprintf(t->value, cap, "%s", Port::cameraAhead ? "AHEAD" : "CLASSIC");
+                    t->index = Port::cameraAhead;
+                    t->help  = "AHEAD moves the view ahead of the player at high speed, and back when slowing down. CLASSIC is the game's own.";
+                    break;
+                case 3:
+                    t->name = "SONIC MANIA PLUS";
+                    snprintf(t->value, cap, "%s%s", Port::plus ? "ON" : "OFF", Port::plus != Port::PlusApplied() ? " (NEXT START)" : "");
+                    t->index = Port::plus;
+                    t->help  = "Mighty, Ray and Encore Mode. Turn it on only if you own Sonic Mania Plus. It changes from the next start.";
+                    break;
+                case 4:
+                    t->name = "EXTRAS";
+                    onOff(Port::extras);
+                    t->help = "Shows the EXTRAS tab: immortal, air jump and a stage select.";
+                    break;
+                case 5:
+                    t->name  = "INTRO VIDEO";
+                    t->count = 0;
+                    snprintf(t->value, cap, "PLAY");
+                    t->help = "The opening video, as the title screen plays it.";
+                    break;
+            }
+            break;
+        case TAB_EXTRAS:
+            switch (row) {
+                case 0:
+                    t->name = "IMMORTAL";
+                    onOff(Port::immortal);
+                    t->help = "Player 1 stays invincible: enemies and spikes do not hurt. Pits still kill.";
+                    break;
+                case 1:
+                    t->name = "AIR JUMP";
+                    onOff(Port::airJump);
+                    t->help = "Hold triangle in the air to keep rising.";
+                    break;
+                case 2:
+                    t->name  = "STAGES";
+                    t->count = 0;
+                    snprintf(t->value, cap, "OPEN");
+                    t->help = "Go straight to any stage of the game.";
+                    break;
+            }
+            break;
+        case TAB_DEBUG:
+            switch (row) {
+                case 0:
+                    t->name = "RENDERER";
+                    snprintf(t->value, cap, "%s", VitaDev::gpu ? "GPU" : "CPU");
+                    t->index = VitaDev::gpu ? 0 : 1;
+                    t->help  = "GPU: the recorded frames drawn with SceGxm. CPU: the original software renderer.";
+                    break;
+                case 1:
+                    t->name = "RECORD";
+                    onOff(VitaDev::record);
+                    t->help = "Frames recorded for the GPU (off: the software renderer draws at once).";
+                    break;
+                case 2:
+                    t->name = "3D SCENES";
+                    snprintf(t->value, cap, "%s", VitaDev::gpu3d ? "GPU" : "FACES");
+                    t->index = VitaDev::gpu3d ? 0 : 1;
+                    t->help  = "3D models as GPU instances, or the engine's own faces.";
+                    break;
+                case 3:
+                    t->name = "WHOLE FILES";
+                    onOff(VitaDev::wholeFiles);
+                    t->help = "A pack file read at once and decrypted at once (as the 3DS), or the engine's byte-by-byte reads.";
+                    break;
+            }
+            break;
+    }
+}
+
+// Cross (or a tap on the chosen cell): the next value, or the action
+void ActivateRow(int32 tab, int32 row)
+{
+    switch (tab) {
+        case TAB_OPTIONS:
+            switch (row) {
+                case 0: Port::fps = (Port::fps + 1) % 5; break;
+                case 1: Port::scale = (Port::scale + 1) % 3; break;
+                case 2: Port::cameraAhead = !Port::cameraAhead; break;
+                case 3: Port::plus = !Port::plus; break;
+                case 4: Port::SetExtras(!Port::extras); break;
+                case 5:
+                    if (sceneInfo.listData) {
+                        sPending = PENDING_INTRO;
+                        sClosing = SCE_CTRL_CROSS;
+                    }
+                    return;
+            }
+            Port::Save();
+            break;
+        case TAB_EXTRAS:
+            switch (row) {
+                case 0: Port::immortal = !Port::immortal; break;
+                case 1: Port::airJump = !Port::airJump; break;
+                case 2:
+                    if (sceneInfo.listData && sceneInfo.categoryCount) {
+                        sPick       = 1;
+                        sPickRow    = sceneInfo.activeCategory;
+                        sPickScroll = 0;
+                    }
+                    return;
+            }
+            Port::Save();
+            break;
+        case TAB_DEBUG:
+            switch (row) {
+                case 0: VitaDev::gpu = !VitaDev::gpu; break;
+                case 1: VitaDev::record = !VitaDev::record; break;
+                case 2: VitaDev::gpu3d = !VitaDev::gpu3d; break;
+                case 3: VitaDev::wholeFiles = !VitaDev::wholeFiles; break;
+            }
+            break;
+    }
+}
+
+void OpenMenu()
+{
+    sOpen         = true;
+    sClosing      = 0;
+    sClosingTouch = false;
+    sPick         = 0;
+    sAchDetail    = -1;
+    sPending      = PENDING_NONE;
+    if (!TabShown(sTab))
+        sTab = TAB_GAME;
+    for (int32 c = 0; c < CHANNEL_COUNT; ++c) {
+        sPausedChannel[c] = false;
+        if (channels[c].state != CHANNEL_IDLE && !(channels[c].state & CHANNEL_PAUSED)) {
+            PauseChannel(c);
+            sPausedChannel[c] = true;
+        }
+    }
+    sDirty = true;
+}
+
+void CloseMenu()
+{
+    sOpen  = false;
+    sDirty = true;
+    for (int32 c = 0; c < CHANNEL_COUNT; ++c)
+        if (sPausedChannel[c])
+            ResumeChannel(c);
+    switch (sPending) {
+        case PENDING_SCENE: Port::LoadScene(sPendingCat, sPendingScene); break;
+        case PENDING_INTRO: Port::PlayIntro(false); break;
+        default: break;
+    }
+    sPending = PENDING_NONE;
+}
+
+// ---- drawing: the tab bar
+
+// Icons as the 3DS tabs (pixels of 2): a ring, a cup, sliders, a star, a bug
+void TabIcon(int32 tab, int32 cx, int32 cy, uint32 col)
+{
+    auto F = [&](int32 x, int32 y, int32 w, int32 h) { Fill(cx + x * 2, cy + y * 2, w * 2, h * 2, col); };
+    switch (tab) {
+        case TAB_GAME: {
+            static const char *const kRing[12] = { "....XXXX....", "..XXXXXXXX..", ".XXX....XXX.", ".XX......XX.", "XX........XX", "XX........XX",
+                                                   "XX........XX", "XX........XX", ".XX......XX.", ".XXX....XXX.", "..XXXXXXXX..", "....XXXX...." };
+            Bitmap(kRing, 12, cx, cy, col);
+            break;
+        }
+        case TAB_OPTIONS:
+            for (int32 i = 0; i < 3; ++i) {
+                F(-7, -5 + i * 5, 14, 1);
+                F(-5 + ((i * 5) % 9), -6 + i * 5, 3, 3);
+            }
+            break;
+        case TAB_ACH:
+            F(-4, -7, 9, 7);
+            F(-3, 0, 7, 1);
+            F(-7, -6, 2, 4);
+            F(6, -6, 2, 4);
+            F(-1, 1, 3, 3);
+            F(-4, 4, 9, 2);
+            break;
+        case TAB_EXTRAS: {
+            static const char *const kStar[13] = { "......X......", "......X......", ".....XXX.....", ".....XXX.....", "XXXXXXXXXXXXX",
+                                                   ".XXXXXXXXXXX.", "..XXXXXXXXX..", "...XXXXXXX...", "...XXXXXXX...", "..XXXX.XXXX..",
+                                                   "..XXX...XXX..", ".XXX.....XXX.", ".X.........X." };
+            Bitmap(kStar, 13, cx, cy, col);
+            break;
+        }
+        default:
+            F(-3, -4, 6, 9);
+            F(-2, -7, 4, 3);
+            for (int32 i = 0; i < 3; ++i) {
+                F(-7, -3 + i * 3, 4, 1);
+                F(3, -3 + i * 3, 4, 1);
+            }
+            break;
+    }
+}
+
+void DrawTabBar()
+{
+    Fill(0, 0, W, HEADER_H, kBg);
+    for (int32 i = 0; i < 4; ++i) Fill(i * W / 4, HEADER_H - 3, W / 4, 3, Hex(kMania[i]));
+    const int32 cy = (HEADER_H - 3) / 2;
+    int32 x        = M;
+    x += DrawBtn(x, cy, BTN_L) + 10;
+    int32 n = 0;
+    for (int32 t = 0; t < TAB_COUNT; ++t) {
+        if (!TabShown(t))
+            continue;
+        const bool on  = t == sTab;
+        const int32 w  = on ? 56 + TextW(kTabName[t], F_HEAD) + 18 : 60;
+        const uint32 e = on ? Hex(kMania[n & 3]) : Mix(Hex(kMania[n & 3]), kBg, 0.55f);
+        const uint32 f = Mix(Hex(kMania[n & 3]), kBg, on ? 0.45f : 0.85f);
+        Panel(x, 8, w, HEADER_H - 19, e, f, 1, false);
+        TabIcon(t, x + 30, cy, on ? kText : kTabIcon);
+        if (on)
+            Text(x + 56, cy, kTabName[t], kText, F_HEAD);
+        AddHit(x, 0, w, HEADER_H, HIT_TAB + t);
+        x += w + 6;
+        ++n;
+    }
+    DrawBtn(x + 4, cy, BTN_R);
+
+    // The battery (its charge in it) and the clock at the right end
+    const int pct       = scePowerGetBatteryLifePercent();
+    const bool charging = scePowerIsBatteryCharging();
+    const int32 bw = 50, bh = 24, bx = W - M - bw - 4, by = cy - bh / 2;
+    Fill(bx, by, bw, bh, kDim);
+    Fill(bx + bw, by + 7, 4, bh - 14, kDim);
+    Fill(bx + 2, by + 2, bw - 4, bh - 4, kBg);
+    if (pct >= 0) {
+        const uint32 c = charging ? kCyan : pct <= 15 ? kRed : pct <= 35 ? Rgba(240, 200, 80) : kGreen;
+        Fill(bx + 4, by + 4, (bw - 8) * (pct > 100 ? 100 : pct) / 100, bh - 8, Mix(c, Rgba(0, 0, 0), 0.35f));
+        char s[8];
+        snprintf(s, sizeof(s), "%d", pct);
+        Text(bx + bw / 2, cy, s, kText, F_BOLD, CENTER);
+    }
+    SceDateTime t;
+    char clock[8] = "--:--";
+    if (sceRtcGetCurrentClockLocalTime(&t) >= 0)
+        snprintf(clock, sizeof(clock), "%02d:%02d", t.hour, t.minute);
+    Text(bx - 14, cy, clock, kDim, F_HEAD, RIGHT);
+}
+
+// ---- GAME tab
+
+const char *CharName(int id)
+{
+    switch (id) {
+        case 1: return "SONIC";
+        case 2: return "TAILS";
+        case 4: return "KNUCKLES";
+        case 8: return "MIGHTY";
+        case 16: return "RAY";
+        default: return NULL;
+    }
+}
+
+enum { ART_S = 3, LABEL_S = 2 }; // the HUD's numbers, heads and icons at three times their size, its labels at two
+
+void BoxFrame(int i, int32 x, int32 y, int32 w, int32 h) { Panel(x, y, w, h, CellEdge(i), CellFill(i)); }
+// A HUD label's top left at (x, y)
+void LabelAt(int id, int32 x, int32 y) { DrawArt(id, x - sArt[id].px * LABEL_S, y - sArt[id].py * LABEL_S, LABEL_S); }
+
+void DrawGameTab()
+{
+    PortGameInfo gi;
+    PortGame_GetInfo(&gi);
+    char line[64];
+
+    // Where (only where one plays: the scene lists' categories 1-6), and the mode
+    int32 cy           = HEADER_H + 30;
+    const bool playing = sceneInfo.activeCategory >= 1 && sceneInfo.activeCategory <= 6;
+    snprintf(line, sizeof(line), "%s", sceneInfo.listData && playing ? sceneInfo.listData[sceneInfo.listPos].name : "");
+    for (char *c = line; *c; ++c) *c = (char)toupper((unsigned char)*c);
+    Text(M, cy, line, kAccent, F_TITLE, LEFT, 600);
+    static const char *const kModes[] = { "MANIA MODE", "ENCORE MODE", "TIME ATTACK", "COMPETITION" };
+    Text(W - M, cy, gi.gameMode >= 0 && gi.gameMode < 4 ? kModes[gi.gameMode] : "", kDim, F_BOLD, RIGHT);
+
+    // Who
+    cy += 32;
+    const char *lead = CharName(gi.character), *side = CharName(gi.sidekick);
+    if (lead && side)
+        snprintf(line, sizeof(line), "%s & %s", lead, side);
+    else
+        snprintf(line, sizeof(line), "%s", lead ? lead : "-");
+    Text(M, cy, line, kCyan, F_BOLD);
+    if (gi.saveSlot >= 0)
+        snprintf(line, sizeof(line), "SAVE %d", gi.saveSlot + 1);
+    else
+        snprintf(line, sizeof(line), "NO SAVE");
+    Text(W - M, cy, line, kDim, F_BODY, RIGHT);
+
+    // TIME, RINGS, SCORE, LIVES with the game's HUD art
+    const bool inStage = gi.playerValid;
+    const int32 bw = (W - 2 * M - 16) / 2, bh = 96, s = ART_S, lx = M, rx = M + bw + 16;
+    int32 y = cy + 22, nx, ny;
+    if (sArtReady) {
+        // TIME as HUD_Draw lays it out: the marks +52,-2 from the label, the hundredths' last digit +97,+14
+        BoxFrame(0, lx, y, bw, bh);
+        LabelAt(sceneInfo.minutes == 9 && Flash() ? ART_TIME_RED : ART_TIME, lx + 18, y + 14);
+        if (inStage) {
+            int32 ox, oy;
+            NumberAnchor(lx + bw - 22, y + bh - 14, s, &ox, &oy);
+            ox -= 97 * s, oy -= 14 * s;
+            DrawArt(ART_MARKS, ox + 52 * s, oy - 2 * s, s);
+            DrawNumber(sceneInfo.milliseconds, 2, ox + 97 * s, oy + 14 * s, s);
+            DrawNumber(sceneInfo.seconds, 2, ox + (97 - 25) * s, oy + 14 * s, s);
+            DrawNumber(sceneInfo.minutes, sceneInfo.minutes > 9 ? 2 : 1, ox + (97 - 50) * s, oy + 14 * s, s);
+        }
+        // RINGS: a ring, the label (red, blinking, at none), the count
+        BoxFrame(2, rx, y, bw, bh);
+        DrawArtCentred(ART_RING, rx + 18 + sArt[ART_RING].w * s / 2, y + bh / 2, s);
+        LabelAt(inStage && !gi.rings && Flash() ? ART_RINGS_RED : ART_RINGS, rx + 36 + sArt[ART_RING].w * s, y + 14);
+        NumberAnchor(rx + bw - 22, y + bh - 14, s, &nx, &ny);
+        if (inStage)
+            DrawNumber(gi.rings, 0, nx, ny, s);
+        y += bh + 14;
+        // SCORE
+        BoxFrame(1, lx, y, bw, bh);
+        LabelAt(ART_SCORE, lx + 18, y + 14);
+        NumberAnchor(lx + bw - 22, y + bh - 14, s, &nx, &ny);
+        if (inStage)
+            DrawNumber(gi.score, 0, nx, ny, s);
+        // LIVES: the head and the "x" as the HUD places them; Encore: the team's heads, the stock as small letters
+        BoxFrame(3, rx, y, bw, bh);
+        auto headOf = [](int id) {
+            int h = -1;
+            for (int c = id; c > 0; c >>= 1) ++h;
+            return h < 0 || h >= 5 ? 0 : h;
+        };
+        if (gi.teamCount > 0) {
+            int32 hx = rx + 18;
+            for (int i = 0; i < gi.teamCount; ++i) {
+                const int hd  = headOf(gi.team[i]);
+                const int id  = i >= 2 && sArt[ART_STOCK + hd].pix ? ART_STOCK + hd : ART_LIFE + hd;
+                const Art &hf = sArt[id];
+                DrawArt(id, hx - hf.px * s, y + (bh - hf.h * s) / 2 - hf.py * s, s);
+                hx += hf.w * s + 8;
+            }
+        }
+        else {
+            const int hd   = headOf(gi.character);
+            const Art &hf  = sArt[ART_LIFE + hd];
+            const int32 hx = rx + 18 - hf.px * s, hy = y + (bh - hf.h * s) / 2 - hf.py * s;
+            DrawArt(ART_LIFE + hd, hx, hy, s);
+            DrawArt(ART_X, hx, hy, s);
+            NumberAnchor(rx + bw - 22, y + bh - 14, s, &nx, &ny);
+            if (inStage)
+                DrawNumber(gi.lives, 0, nx, ny, s);
+        }
+        y += bh + 14;
+    }
+    else { // without the art (it could not be copied): in text
+        static const char *const kLabel[4] = { "TIME", "RINGS", "SCORE", "LIVES" };
+        static const int kTint[4]          = { 0, 2, 1, 3 };
+        for (int32 i = 0; i < 4; ++i) {
+            const int32 bx = (i & 1) ? rx : lx, by = y + (i >> 1) * (bh + 14);
+            BoxFrame(kTint[i], bx, by, bw, bh);
+            Text(bx + 18, by + 24, kLabel[i], kDim, F_HEAD);
+            switch (i) {
+                case 0: snprintf(line, sizeof(line), "%d'%02d\"%02d", sceneInfo.minutes, sceneInfo.seconds, sceneInfo.milliseconds); break;
+                case 1: snprintf(line, sizeof(line), "%d", gi.rings); break;
+                case 2: snprintf(line, sizeof(line), "%d", gi.score); break;
+                default: snprintf(line, sizeof(line), "%d", gi.lives); break;
+            }
+            Text(bx + bw - 22, by + bh - 30, inStage ? line : "-", kText, F_TITLE, RIGHT);
+        }
+        y += 2 * (bh + 14);
+    }
+
+    // The save's chaos emeralds, the save select's icons, and the item boxes picked lately, on one row
+    const int32 rowCy = y + 34;
+    static const uint32 kEmerald[7] = { Rgba(60, 200, 90),   Rgba(240, 210, 60), Rgba(70, 120, 240), Rgba(170, 90, 220),
+                                        Rgba(190, 195, 205), Rgba(80, 220, 230), Rgba(235, 70, 70) };
+    Panel(lx, y, bw, 68, kNoteEdge, kNoteFill, 2);
+    const int32 ex0 = lx + 18 + Text(lx + 18, rowCy, "EMERALDS", kDim, F_BOLD) + 40, ex1 = lx + bw - 34;
+    for (int32 i = 0; i < 7; ++i) {
+        const int32 ex = ex0 + i * (ex1 - ex0) / 6, ey = rowCy;
+        const bool got = gi.emeralds > 0 && (gi.emeralds & (1 << i));
+        if (sEmeraldReady) {
+            DrawArtCentred(ART_EMERALD + (got ? i : 7), ex, ey, 2);
+            continue;
+        }
+        const uint32 col = got ? kEmerald[i] : kTabOffE;
+        Tri((float)ex, (float)(ey - 12), (float)(ex - 12), (float)ey, (float)(ex + 12), (float)ey, col);
+        Tri((float)(ex - 12), (float)ey, (float)(ex + 12), (float)ey, (float)ex, (float)(ey + 12), col);
+    }
+    Panel(rx, y, bw, 68, kNoteEdge, kNoteFill, 2);
+    const int32 ix0 = rx + 18 + Text(rx + 18, rowCy, "ITEMS", kDim, F_BOLD) + 24;
+    ExpireItems(gi);
+    if (sArtReady) {
+        int32 x = ix0;
+        for (int32 i = 0; i < sItemCount; ++i) {
+            const Art &a = sArt[ART_ITEM + sItems[i].type];
+            if (!a.pix || x + a.w * 2 > rx + bw - 12)
+                continue;
+            DrawArt(ART_ITEM + sItems[i].type, x - a.px * 2, rowCy - a.h - a.py * 2, 2);
+            x += a.w * 2 + 8;
+        }
+    }
+}
+
+// ---- ACHIEVEMENTS tab: a grid of two columns
+
+enum { ACH_TOP = HEADER_H + 54, ACH_ROW = 64, ACH_CELL_H = 56, ACH_VISIBLE_ROWS = (FOOTER_Y - 6 - ACH_TOP) / ACH_ROW };
+
+void DrawAchievementsTab()
+{
+    const int32 n = AchCount();
+    char line[96];
+    int32 got = 0;
+    for (int32 i = 0; i < n; ++i) got += achievementList[i].achieved ? 1 : 0;
+    const int32 cy = HEADER_H + 26;
+    snprintf(line, sizeof(line), "%d/%d", got, n);
+    const int32 w = Text(M, cy, line, kAccent, F_TITLE);
+    Text(M + w + 12, cy, "UNLOCKED", kDim, F_BOLD);
+    // the share unlocked as a bar
+    Fill(W - M - 320, cy - 7, 320, 14, kTabOffE);
+    if (n)
+        Fill(W - M - 320, cy - 7, 320 * got / n, 14, kGold);
+
+    int32 &sel = sRow[TAB_ACH], &scroll = sScroll[TAB_ACH]; // scroll: in rows
+    if (sel >= n)
+        sel = n ? n - 1 : 0;
+    const int32 rows = (n + ACH_COLS - 1) / ACH_COLS;
+    if (sel / ACH_COLS < scroll)
+        scroll = sel / ACH_COLS;
+    if (sel / ACH_COLS >= scroll + ACH_VISIBLE_ROWS)
+        scroll = sel / ACH_COLS - ACH_VISIBLE_ROWS + 1;
+    const int32 cw = (W - 2 * M - 14 - 16) / ACH_COLS;
+    for (int32 k = 0; k < ACH_VISIBLE_ROWS * ACH_COLS; ++k) {
+        const int32 i = scroll * ACH_COLS + k;
+        if (i >= n)
+            break;
+        const int32 x = M + (k % ACH_COLS) * (cw + 14), y = ACH_TOP + (k / ACH_COLS) * ACH_ROW;
+        const AchievementInfo &a = achievementList[i];
+        const bool on = i == sel, gotIt = a.achieved;
+        Cell(x, y, cw, ACH_CELL_H, i, on, gotIt);
+        AchMark(x + 32, y + ACH_CELL_H / 2, 2, gotIt);
+        AchDateText(i, line, sizeof(line));
+        const int32 tx = x + 62, right = x + cw - 18;
+        const int32 dw = line[0] ? Text(right, y + 19, line, kDim, F_SMALL, RIGHT) + 12 : 0;
+        Text(tx, y + 19, a.name.c_str(), gotIt ? kAccent : kDim, F_BOLD, LEFT, right - dw - tx);
+        Text(tx, y + 39, a.description.c_str(), gotIt ? kText : kDim, F_SMALL, LEFT, right - tx);
+        AddHit(x, y, cw, ACH_CELL_H, HIT_ROW + i);
+    }
+    if (rows > ACH_VISIBLE_ROWS) {
+        const int32 view = ACH_VISIBLE_ROWS * ACH_ROW - (ACH_ROW - ACH_CELL_H), thumb = view * ACH_VISIBLE_ROWS / rows;
+        Fill(W - M - 6, ACH_TOP, 6, view, kTabOffF);
+        Fill(W - M - 6, ACH_TOP + (view - thumb) * scroll / (rows - ACH_VISIBLE_ROWS), 6, thumb, CellLine(0));
+    }
+
+    // One opened: its ring at four times, name, description, when
+    if (sAchDetail >= 0 && sAchDetail < n) {
+        const AchievementInfo &a = achievementList[sAchDetail];
+        Fill(0, HEADER_H, W, H - HEADER_H, Rgba(0, 0, 0, 150));
+        const int32 bw = 620, bh = 330, bx = (W - bw) / 2, by = HEADER_H + (H - HEADER_H - bh) / 2;
+        PopBox(bx, by, bw, bh);
+        AchMark(W / 2, by + 64, 4, a.achieved);
+        Text(W / 2, by + 132, a.name.c_str(), a.achieved ? kAccent : kDim, F_HEAD, CENTER, bw - 40);
+        Wrapped(bx + 40, by + 172, a.description.c_str(), kText, bw - 80, 3, 24, F_BODY, CENTER);
+        AchDateText(sAchDetail, line, sizeof(line));
+        char status[64];
+        snprintf(status, sizeof(status), "%s%s%s", a.achieved ? "UNLOCKED" : "LOCKED", line[0] ? "  " : "", line);
+        Text(W / 2, by + bh - 74, status, a.achieved ? kGreen : kDim, F_BOLD, CENTER);
+        const Hint h[] = { { BTN_CIRCLE, BTN_CIRCLE, "CLOSE" } };
+        Hints(W / 2, by + bh - 34, h, 1, kText);
+        AddHit(0, 0, W, H, HIT_CLOSE);
+    }
+}
+
+// ---- OPTIONS / EXTRAS / DEBUG: a grid of cells as the 3DS screen's OPTIONS, cross changes the chosen one
+
+enum { CELL_H = 92, CELL_GAP = 14 };
+
+int32 GridBottom(int32 tab, int32 y0) { return y0 + (RowCount(tab) + ColsOf(tab) - 1) / ColsOf(tab) * (CELL_H + CELL_GAP) - CELL_GAP; }
+
+void DrawGrid(int32 tab, int32 y0, bool infoBox)
+{
+    const int32 count = RowCount(tab), cols = ColsOf(tab), cw = (W - 2 * M - (cols - 1) * CELL_GAP) / cols;
+    CellText chosen;
+    chosen.help = "";
+    chosen.name = "";
+    for (int32 r = 0; r < count; ++r) {
+        CellText t;
+        RowText(tab, r, &t);
+        const int32 x = M + (r % cols) * (cw + CELL_GAP), y = y0 + (r / cols) * (CELL_H + CELL_GAP);
+        const bool on = r == sRow[tab];
+        Cell(x, y, cw, CELL_H, r, on);
+        Text(x + 20, y + 26, t.name, on ? kText : kLabel, F_BOLD, LEFT, cw - 40);
+        Text(x + 20, y + 60, t.value, kAccent, F_HEAD, LEFT, cw - 80);
+        // where the value is among its choices, as dots; an action: the button that does it
+        if (t.count >= 2) {
+            for (int32 k = 0; k < t.count; ++k) {
+                const float dx = (float)(x + cw - 24 - (t.count - 1 - k) * 16), dy = (float)(y + CELL_H - 22);
+                if (k == t.index)
+                    Ring(dx, dy, 5.0f, 0, kAccent);
+                else
+                    Ring(dx, dy, 4.5f, 2.5f, Mix(kDim, kBg, 0.3f));
+            }
+        }
+        if (on && t.count == 0)
+            DrawBtn(x + cw - 24 - 2 * BTN_R_PX, y + 60, BTN_CROSS);
+        if (on)
+            chosen = t;
+        AddHit(x, y, cw, CELL_H, HIT_ROW + r);
+    }
+    if (infoBox && chosen.help[0]) {
+        const int32 by = GridBottom(tab, y0) + 18, room = FOOTER_Y - 12 - by;
+        const int32 lines = Wrapped(0, 0, chosen.help, 0, W - 2 * M - 44, 4, 26, F_BODY, LEFT, true);
+        const int32 bh    = 84 + (lines - 1) * 26 < room ? 84 + (lines - 1) * 26 : room;
+        if (bh > 50) {
+            Panel(M, by, W - 2 * M, bh, kNoteEdge, kNoteFill, 2);
+            Text(M + 22, by + 26, chosen.name, kAccent, F_BOLD);
+            Wrapped(M + 22, by + 58, chosen.help, kDim, W - 2 * M - 44, (bh - 40) / 26, 26, F_BODY);
+        }
+    }
+}
+
+void DrawDebugTab()
+{
+    const int32 y0 = HEADER_H + 18;
+    DrawGrid(TAB_DEBUG, y0, false);
+    int32 y = GridBottom(TAB_DEBUG, y0) + 16;
+    Panel(M, y, W - 2 * M, 94, kNoteEdge, kNoteFill, 2);
+    Text(M + 20, y + 22, "PERFORMANCE (5 S)", kAccent, F_BOLD);
+    Wrapped(M + 20, y + 48, sPerfLine, kText, W - 2 * M - 40, 2, 22, F_SMALL);
+    y += 108;
+    const int32 bh = FOOTER_Y - 12 - y;
+    Panel(M, y, W - 2 * M, bh, kNoteEdge, kNoteFill, 2);
+    // name, how its files were read, how many read whole (+ left to a FILE), ms reading and decrypting them, total ms
+    static const int32 kCol[5] = { W - M - 470, W - M - 360, W - M - 240, W - M - 120, W - M - 20 };
+    static const char *const kHead[5] = { "READ", "FILES", "READ MS", "DECRYPT MS", "MS" };
+    Text(M + 20, y + 22, "LOADS", kAccent, F_BOLD);
+    for (int32 c = 0; c < 5; ++c) Text(kCol[c], y + 22, kHead[c], kDim, F_SMALL, RIGHT);
+    for (int32 i = 0; i < sLoadTimeCount && 46 + i * 21 + 8 < bh; ++i) {
+        const LoadTime &l = sLoadTimes[i];
+        const uint32 col  = i ? kDim : kText;
+        const int32 ly    = y + 48 + i * 21;
+        char v[5][24];
+        snprintf(v[0], sizeof(v[0]), "%s", l.whole ? "WHOLE" : "BYTES");
+        snprintf(v[1], sizeof(v[1]), l.streamed ? "%d+%d" : "%d", (int)l.files, (int)l.streamed);
+        snprintf(v[2], sizeof(v[2]), "%.0f", l.readMs);
+        snprintf(v[3], sizeof(v[3]), l.whole ? "%.0f" : "-", l.decryptMs);
+        snprintf(v[4], sizeof(v[4]), "%.0f", l.ms);
+        Text(M + 20, ly, l.name, col, F_BODY, LEFT, kCol[0] - 90 - M - 20);
+        for (int32 c = 0; c < 5; ++c) Text(kCol[c], ly, v[c], col, F_BODY, RIGHT);
+    }
+}
+
+// ---- EXTRAS > STAGES: a grid of three columns
+
+enum { PICK_TOP = HEADER_H + 54, PICK_ROW = 52, PICK_CELL_H = 44, PICK_VISIBLE_ROWS = (FOOTER_Y - 6 - PICK_TOP) / PICK_ROW };
+
+int32 PickCount() { return sPick == 1 ? sceneInfo.categoryCount : sceneInfo.listCategory[sPickCat].sceneCount; }
+
+void DrawPicker()
+{
+    const int32 count = PickCount();
+    Text(M, HEADER_H + 26, sPick == 1 ? "STAGES" : sceneInfo.listCategory[sPickCat].name, kAccent, F_TITLE);
+    const int32 rows = (count + PICK_COLS - 1) / PICK_COLS;
+    if (sPickRow / PICK_COLS < sPickScroll)
+        sPickScroll = sPickRow / PICK_COLS;
+    if (sPickRow / PICK_COLS >= sPickScroll + PICK_VISIBLE_ROWS)
+        sPickScroll = sPickRow / PICK_COLS - PICK_VISIBLE_ROWS + 1;
+    const int32 cw = (W - 2 * M - 14 - 2 * 12) / PICK_COLS;
+    for (int32 k = 0; k < PICK_VISIBLE_ROWS * PICK_COLS; ++k) {
+        const int32 r = sPickScroll * PICK_COLS + k;
+        if (r >= count)
+            break;
+        const int32 x = M + (k % PICK_COLS) * (cw + 12), y = PICK_TOP + (k / PICK_COLS) * PICK_ROW;
+        const bool on = r == sPickRow;
+        Cell(x, y, cw, PICK_CELL_H, r, on);
+        const char *name = sPick == 1 ? sceneInfo.listCategory[r].name : sceneInfo.listData[sceneInfo.listCategory[sPickCat].sceneOffsetStart + r].name;
+        Text(x + 18, y + PICK_CELL_H / 2, name, on ? kText : kLabel, F_BOLD, LEFT, cw - 36);
+        AddHit(x, y, cw, PICK_CELL_H, HIT_ROW + r);
+    }
+    if (rows > PICK_VISIBLE_ROWS) {
+        const int32 view = PICK_VISIBLE_ROWS * PICK_ROW - (PICK_ROW - PICK_CELL_H), thumb = view * PICK_VISIBLE_ROWS / rows;
+        Fill(W - M - 6, PICK_TOP, 6, view, kTabOffF);
+        Fill(W - M - 6, PICK_TOP + (view - thumb) * sPickScroll / (rows - PICK_VISIBLE_ROWS), 6, thumb, CellLine(0));
+    }
+}
+
+void DrawFooter()
+{
+    Fill(0, FOOTER_Y, W, H - FOOTER_Y, Mix(kBg, Rgba(0, 0, 0), 0.3f));
+    for (int32 i = 0; i < 4; ++i) Fill(i * W / 4, FOOTER_Y, W / 4, 2, Hex(kMania[i]));
+    const int32 cy = FOOTER_Y + (H - FOOTER_Y) / 2 + 1;
+    if (sPick) {
+        const Hint h[] = { { BTN_DPAD, BTN_DPAD, "CHOOSE" }, { BTN_CROSS, BTN_CROSS, "GO" }, { BTN_CIRCLE, BTN_CIRCLE, "BACK" } };
+        Hints(W / 2, cy, h, 3, kFooter);
+    }
+    else if (sTab == TAB_GAME) {
+        const Hint h[] = { { BTN_L, BTN_R, "TAB" }, { BTN_CIRCLE, BTN_CIRCLE, "RESUME" } };
+        Hints(W / 2, cy, h, 2, kFooter);
+    }
+    else if (sTab == TAB_ACH) {
+        const Hint h[] = { { BTN_L, BTN_R, "TAB" }, { BTN_DPAD, BTN_DPAD, "CHOOSE" }, { BTN_CROSS, BTN_CROSS, "OPEN" }, { BTN_CIRCLE, BTN_CIRCLE, "RESUME" } };
+        Hints(W / 2, cy, h, 4, kFooter);
+    }
+    else {
+        const Hint h[] = { { BTN_L, BTN_R, "TAB" }, { BTN_DPAD, BTN_DPAD, "CHOOSE" }, { BTN_CROSS, BTN_CROSS, "CHANGE" }, { BTN_CIRCLE, BTN_CIRCLE, "RESUME" } };
+        Hints(W / 2, cy, h, 4, kFooter);
+    }
+}
+
+void DrawMenu()
+{
+    sHitCount = 0;
+    Backdrop(HEADER_H, FOOTER_Y, 238);
+    DrawTabBar();
+    if (sPick)
+        DrawPicker();
+    else
+        switch (sTab) {
+            case TAB_GAME: DrawGameTab(); break;
+            case TAB_ACH: DrawAchievementsTab(); break;
+            case TAB_OPTIONS: DrawGrid(TAB_OPTIONS, HEADER_H + 18, true); break;
+            case TAB_EXTRAS: DrawGrid(TAB_EXTRAS, HEADER_H + 18, true); break;
+            case TAB_DEBUG: DrawDebugTab(); break;
+        }
+    if (!(sTab == TAB_ACH && sAchDetail >= 0 && !sPick))
+        DrawFooter();
+}
+
+// ---- the question, the loading box, the counter, the notice
+
+void DrawAsk()
+{
+    sHitCount = 0;
+    Backdrop(0, H, 245);
+    const int32 bw = 680, lineH = 26;
+    int32 textH    = 0;
+    for (int32 i = 0; i < sAskLineCount; ++i) textH += Wrapped(0, 0, sAskLines[i], 0, bw - 80, 4, lineH, F_BODY, LEFT, true) * lineH + 10;
+    const int32 bh = 84 + textH + 86, bx = (W - bw) / 2, by = (H - bh) / 2;
+    PopBox(bx, by, bw, bh);
+    Text(W / 2, by + 40, sAskTitle, kAccent, F_TITLE, CENTER);
+    int32 y = by + 92;
+    for (int32 i = 0; i < sAskLineCount; ++i) y += Wrapped(bx + 40, y, sAskLines[i], kText, bw - 80, 4, lineH, F_BODY) * lineH + 10;
+    const int32 btnW = 280, btnH = 50, btnY = by + bh - btnH - 24;
+    for (int32 b = 0; b < 2; ++b) {
+        const int32 x = W / 2 + (b ? 12 : -12 - btnW);
+        const bool on = sAskChoice >= 0 && (b == 0) == (sAskChoice == 1);
+        Cell(x, btnY, btnW, btnH, b ? 1 : 0, on);
+        const Hint h[] = { { b ? BTN_CIRCLE : BTN_CROSS, b ? BTN_CIRCLE : BTN_CROSS, b ? sAskNo : sAskYes } };
+        Hints(x + btnW / 2, btnY + btnH / 2, h, 1, kText);
+        AddHit(x, btnY, btnW, btnH, b ? HIT_NO : HIT_YES);
+    }
+}
+
+// In the middle of the screen, as the 3DS bottom screen shows it. Drawn whole once a load (DrawLoadBoxStatic) and kept:
+// each update puts back the band where the step, the bar and the time are, and draws them (the whole box took 13 ms of
+// CPU an update, 12% of a load).
+enum { BOX_W = 620, BOX_H = 230, BOX_X = (W - BOX_W) / 2, BOX_Y = (H - BOX_H) / 2, BOX_BAND0 = BOX_Y + 62, BOX_BAND1 = BOX_Y + BOX_H - 10 };
+uint32 *sBoxBand; // the band's rows without what changes
+bool sBoxReady, sLastBoxOnly;
+
+void DrawLoadBoxStatic()
+{
+    Panel(BOX_X, BOX_Y, BOX_W, BOX_H, kNoteEdge, kNoteFill, 2);
+    char line[64];
+    snprintf(line, sizeof(line), "%s", sLoad.title);
+    for (char *c = line; *c; ++c) *c = (char)toupper((unsigned char)*c);
+    Text(W / 2, BOX_Y + 40, line, kAccent, F_TITLE, CENTER, BOX_W - 40);
+    Text(BOX_X + 26, BOX_Y + BOX_H - 30, "SONIC MANIA VITA", kFooter, F_BOLD);
+}
+
+void DrawLoadBoxDynamic()
+{
+    const int32 bx = BOX_X, by = BOX_Y, bw = BOX_W, bh = BOX_H;
+    char line[64];
+    Text(W / 2, by + 80, sLoad.step, kText, F_BOLD, CENTER, bw - 40);
+    Text(W / 2, by + 104, sLoad.detail, kDim, F_SMALL, CENTER, bw - 40);
+    const int32 px = bx + 32, py = by + 126, pw = bw - 64, ph = 34;
+    const float f = sLoad.frac < 0 ? 0 : sLoad.frac > 1 ? 1 : sLoad.frac;
+    Fill(px, py, pw, ph, Rgba(44, 54, 70));
+    // the bar in the game's four colours, one after another along it
+    const int32 fw = (int32)(pw * f);
+    for (int32 i = 0; i < 4; ++i) {
+        const int32 x0 = pw * i / 4, x1 = pw * (i + 1) / 4;
+        if (fw > x0)
+            Fill(px + x0, py, (fw < x1 ? fw : x1) - x0, ph, Hex(kMania[i]));
+    }
+    snprintf(line, sizeof(line), "%u%%", (unsigned)(f * 100));
+    Text(W / 2, py + ph / 2, line, kText, F_HEAD, CENTER);
+    snprintf(line, sizeof(line), "%.1f S", (NowUs() - sLoad.start) / 1e6);
+    Text(bx + bw - 26, by + bh - 30, line, kFooter, F_BOLD, RIGHT);
+}
+
+void DrawFps()
+{
+    if (!Port::fps)
+        return;
+    char line[16];
+    snprintf(line, sizeof(line), "%d FPS", sFps);
+    const int32 w = TextW(line, F_BOLD) + 20, h = 28;
+    const int32 x = (Port::fps == 1 || Port::fps == 3) ? 8 : W - w - 8, y = Port::fps <= 2 ? 8 : H - h - 8;
+    Fill(x, y, w, h, Rgba(0, 0, 0, 150));
+    Text(x + 10, y + h / 2, line, sFps >= 58 ? kGreen : sFps >= 40 ? kGold : kRed, F_BOLD);
+}
+
+void DrawToast()
+{
+    if (sToastAch < 0)
+        return;
+    const int32 w = 560, h = 80, x = (W - w) / 2, y = 12;
+    Panel(x, y, w, h, kAccent, kPopFill, 1);
+    AchMark(x + 44, y + h / 2, 3, true);
+    Text(x + 88, y + 26, "ACHIEVEMENT!", kAccent, F_HEAD);
+    Text(x + 88, y + 56, achievementList[sToastAch].name.c_str(), kText, F_BOLD, LEFT, w - 104);
+}
+
+void Redraw()
+{
+    const bool boxOnly = sLoad.active && !sAsking && !sOpen && sToastAch < 0;
+    if (boxOnly && sBoxReady && sLastBoxOnly) {
+        // only the load box on the canvas, as last time: its band put back and the changing parts drawn
+        memcpy(sCanvas + BOX_BAND0 * W, sBoxBand, (size_t)(BOX_BAND1 - BOX_BAND0) * W * 4);
+        const int32 keepLo = sDrawnLo, keepHi = sDrawnHi;
+        DrawLoadBoxDynamic();
+        sDrawnLo = keepLo, sDrawnHi = keepHi;
+        for (Copy &c : sCopy) {
+            if (BOX_BAND0 < c.lo)
+                c.lo = BOX_BAND0;
+            if (BOX_BAND1 > c.hi)
+                c.hi = BOX_BAND1;
+        }
+        sDirty      = false;
+        sLastRedraw = NowUs();
+        return;
+    }
+    sLastBoxOnly = boxOnly;
+    const int32 oldLo = sDrawnLo, oldHi = sDrawnHi;
+    if (oldLo < oldHi)
+        memset(sCanvas + oldLo * W, 0, (size_t)(oldHi - oldLo) * W * 4);
+    sDrawnLo = H, sDrawnHi = 0;
+    if (sAsking)
+        DrawAsk();
+    else if (sOpen)
+        DrawMenu();
+    else {
+        if (!sLoad.active)
+            DrawFps();
+        DrawToast();
+    }
+    if (sLoad.active) {
+        DrawLoadBoxStatic();
+        if (boxOnly) {
+            if (!sBoxBand)
+                sBoxBand = (uint32 *)malloc((size_t)(BOX_BAND1 - BOX_BAND0) * W * 4);
+            if (sBoxBand)
+                memcpy(sBoxBand, sCanvas + BOX_BAND0 * W, (size_t)(BOX_BAND1 - BOX_BAND0) * W * 4);
+            sBoxReady = sBoxBand != NULL;
+        }
+        DrawLoadBoxDynamic();
+    }
+    sVisible       = sDrawnLo < sDrawnHi;
+    const int32 lo = oldLo < sDrawnLo ? oldLo : sDrawnLo, hi = oldHi > sDrawnHi ? oldHi : sDrawnHi;
+    for (Copy &c : sCopy) {
+        if (lo < c.lo)
+            c.lo = lo;
+        if (hi > c.hi)
+            c.hi = hi;
+    }
+    sDirty      = false;
+    sLastRedraw = NowUs();
+}
+
+void MaybeShowLoad(bool force)
+{
+    if (!sReady)
+        return;
+    const SceInt64 now = NowUs();
+    if (!force && now - sLoad.lastDraw < 100000)
+        return;
+    sLoad.lastDraw = now;
+    sDirty         = true;
+    VitaPresentHold(0.5f);
+    sLoad.boxUs += NowUs() - now;
+    ++sLoad.boxes;
+}
+
+// ---- input on the open menu
+
+void MenuInput()
+{
+    const uint32 p  = sPressed;
+    const int32 tap = Tapped() ? HitAt(sTouchX, sTouchY) : -1;
+    if (p || Tapped())
+        sDirty = true;
+
+    if (sTab == TAB_ACH && sAchDetail >= 0 && !sPick) {
+        if ((p & (SCE_CTRL_CIRCLE | SCE_CTRL_CROSS)) || tap == HIT_CLOSE)
+            sAchDetail = -1;
+        return;
+    }
+
+    if (sPick) {
+        const int32 count = PickCount();
+        bool go           = (p & SCE_CTRL_CROSS) != 0;
+        sPickRow          = GridMove(sPickRow, count, PICK_COLS, p);
+        if (tap >= HIT_ROW && tap < HIT_ROW + 100) {
+            go       = tap - HIT_ROW == sPickRow;
+            sPickRow = tap - HIT_ROW;
+        }
+        if (p & SCE_CTRL_CIRCLE) {
+            if (sPick == 2) {
+                sPick    = 1;
+                sPickRow = sPickCat;
+            }
+            else
+                sPick = 0;
+            sPickScroll = 0;
+        }
+        else if (go) {
+            if (sPick == 1) {
+                sPickCat    = sPickRow;
+                sPick       = 2;
+                sPickRow    = 0;
+                sPickScroll = 0;
+            }
+            else {
+                sPending      = PENDING_SCENE;
+                sPendingCat   = sPickCat;
+                sPendingScene = sPickRow;
+                if (p & SCE_CTRL_CROSS)
+                    sClosing = SCE_CTRL_CROSS;
+                else
+                    sClosingTouch = true;
+            }
+        }
+        return;
+    }
+
+    if (p & (SCE_CTRL_CIRCLE | SCE_CTRL_SELECT | SCE_CTRL_START)) {
+        sClosing = p & (SCE_CTRL_CIRCLE | SCE_CTRL_SELECT | SCE_CTRL_START);
+        return;
+    }
+    if (p & SCE_CTRL_LTRIGGER)
+        NextTab(-1);
+    if (p & SCE_CTRL_RTRIGGER)
+        NextTab(1);
+    if (tap >= HIT_TAB && tap < HIT_TAB + TAB_COUNT) {
+        sTab = tap - HIT_TAB;
+        return;
+    }
+    const int32 count = RowCount(sTab);
+    if (count) {
+        int32 &row = sRow[sTab];
+        if (row >= count)
+            row = count - 1;
+        row = GridMove(row, count, sTab == TAB_ACH ? ACH_COLS : ColsOf(sTab), p);
+        if (sTab == TAB_ACH) {
+            if (p & SCE_CTRL_CROSS)
+                sAchDetail = row;
+            if (tap >= HIT_ROW && tap < HIT_ROW + 100)
+                row = sAchDetail = tap - HIT_ROW;
+        }
+        else {
+            if (p & SCE_CTRL_CROSS)
+                ActivateRow(sTab, row);
+            else if (tap >= HIT_ROW && tap < HIT_ROW + 100) {
+                if (tap - HIT_ROW == row) {
+                    ActivateRow(sTab, row);
+                    if (sClosing) // INTRO VIDEO by touch: once the finger is lifted
+                        sClosing = 0, sClosingTouch = true;
+                }
+                row = tap - HIT_ROW;
+            }
+        }
+    }
+    if (!TabShown(sTab))
+        sTab = TAB_OPTIONS;
+}
+
+} // namespace
+
+// ---------------------------------------------------------------- public
+
+void VitaUi::Init()
+{
+    InitFonts();
+    for (Copy &c : sCopy) {
+        c.block = Gxm::Alloc(Gxm::POOL_LPDDR, W * H * 4, SCE_GXM_MEMORY_ATTRIB_READ, "mania_ui");
+        if (!c.block.cpu)
+            return;
+        memset(c.block.cpu, 0, W * H * 4);
+        sceGxmTextureInitLinear(&c.tex, c.block.cpu, SCE_GXM_TEXTURE_FORMAT_U8U8U8U8_ABGR, W, H, 0);
+        sceGxmTextureSetMinFilter(&c.tex, SCE_GXM_TEXTURE_FILTER_POINT);
+        sceGxmTextureSetMagFilter(&c.tex, SCE_GXM_TEXTURE_FILTER_POINT);
+        c.lo = H, c.hi = 0;
+    }
+    memset(sCanvas, 0, sizeof(sCanvas));
+    sceTouchSetSamplingState(SCE_TOUCH_PORT_FRONT, SCE_TOUCH_SAMPLING_STATE_START);
+    sReady = Gxm::Ready();
+    DEV_LOG("vita ui: %s", sReady ? "ready" : "no GPU");
+}
+
+void VitaUi::LoadArtAtBoot()
+{
+    // The HUD's, the ring's and the item boxes' sprite files for the whole game (global scope, as the 3DS), copied
+    // through the game config's global palette rows, where the HUD's colours are
+    const uint16 hud  = LoadSpriteAnimation("Global/HUD.bin", SCOPE_GLOBAL);
+    const uint16 ring = LoadSpriteAnimation("Global/Ring.bin", SCOPE_GLOBAL);
+    const uint16 item = LoadSpriteAnimation("Global/ItemBox.bin", SCOPE_GLOBAL);
+    const uint16 *pal = globalPalette[0];
+    static const int kElements[ART_DIGIT] = { 0, 1, 2, 3, 4, 12, 14 }; // HUD.bin animation 0 (HUD_Draw)
+    bool ok = true;
+    for (int i = 0; i < ART_DIGIT; ++i) ok &= CopyFrame(i, FindFrame(hud, 0, kElements[i]), pal);
+    for (int i = 0; i < 10; ++i) ok &= CopyFrame(ART_DIGIT + i, FindFrame(hud, 1, i), pal);
+    for (int i = 0; i < 5; ++i) ok &= CopyFrame(ART_LIFE + i, FindFrame(hud, 2, i), pal);
+    for (int i = 0; i < 5; ++i) CopyFrame(ART_STOCK + i, FindFrame(hud, 12, i), pal); // Plus data only
+    ok &= CopyFrame(ART_RING, FindFrame(ring, 0, 0), pal);
+    for (int i = 0; i < ITEM_TYPES; ++i) CopyFrame(ART_ITEM + i, FindFrame(item, 2, i), pal);
+    sArtReady = ok;
+
+    // The save select's emeralds through their own sheet's colours; the big menu sheet goes with the first scene
+    static uint16 emPal[256];
+    const uint16 ss = LoadSpriteAnimation("UI/SaveSelect.bin", SCOPE_STAGE);
+    if (SheetPalette("UI/SaveSelect.bin", emPal)) {
+        bool em = true;
+        for (int i = 0; i < 8; ++i) em &= CopyFrame(ART_EMERALD + i, FindFrame(ss, 4, i), emPal);
+        sEmeraldReady = em;
+    }
+    DEV_LOG("vita ui art: hud %s, emeralds %s", sArtReady ? "ready" : "NOT READY", sEmeraldReady ? "ready" : "NOT READY");
+}
+
+bool VitaUi::Paused() { return sOpen; }
+
+bool VitaUi::Frame()
+{
+    ReadPad();
+    Port::ApplyExtras();
+    if (!sReady)
+        return false;
+
+    if (!sOpen) {
+        if (sceneInfo.state != ENGINESTATE_LOAD) {
+            PollItems();
+            PollAchievements();
+        }
+        if (sToastAch >= 0 && NowUs() >= sToastUntil) {
+            sToastAch = -1;
+            sDirty    = true;
+        }
+        if ((sPressed & SCE_CTRL_SELECT) && sceneInfo.state != ENGINESTATE_LOAD && videoSettings.screenCount != 0)
+            OpenMenu();
+        return sOpen;
+    }
+
+    if (sClosing || sClosingTouch) { // waiting for the button (or the finger) to be let go
+        if (!(sHeld & sClosing) && !sTouchDown)
+            CloseMenu();
+        return true;
+    }
+    MenuInput();
+    // the HUD's blinking labels on the GAME tab; the clock and the battery elsewhere
+    if (NowUs() - sLastRedraw > (sTab == TAB_GAME && !sPick ? 125000 : 1000000))
+        sDirty = true;
+    return true;
+}
+
+void VitaUi::FrameShown()
+{
+    const SceInt64 now = NowUs();
+    if (!sFpsSince)
+        sFpsSince = now;
+    ++sFpsFrames;
+    if (now - sFpsSince >= 1000000) {
+        const int32 fps = (int32)(sFpsFrames * 1000000.0 / (double)(now - sFpsSince) + 0.5);
+        if (fps != sFps && Port::fps)
+            sDirty = true;
+        sFps       = fps;
+        sFpsFrames = 0;
+        sFpsSince  = now;
+    }
+}
+
+void VitaUi::SetPerfLine(const char *line)
+{
+    snprintf(sPerfLine, sizeof(sPerfLine), "%s", line);
+    if (sOpen && sTab == TAB_DEBUG)
+        sDirty = true;
+}
+
+SceGxmTexture *VitaUi::Overlay(unsigned frame)
+{
+    if (!sReady)
+        return NULL;
+    static int32 lastFpsSetting = -1;
+    if (lastFpsSetting != Port::fps) {
+        lastFpsSetting = Port::fps;
+        sDirty         = true;
+    }
+    const SceInt64 t0 = NowUs();
+    if (sDirty)
+        Redraw();
+    const SceInt64 t1 = NowUs();
+    if (sLoad.active)
+        sLoad.drawUs += t1 - t0;
+    Copy *c = &sCopy[sCur];
+    if (c->lo < c->hi) {
+        // the other copy, once the GPU is done with it, gets the rows it lacks
+        sCur = 1 - sCur;
+        c    = &sCopy[sCur];
+        Gxm::WaitCompleted(c->lastUse);
+        if (c->lo < c->hi)
+            memcpy((uint32 *)c->block.cpu + c->lo * W, sCanvas + c->lo * W, (size_t)(c->hi - c->lo) * W * 4);
+        c->lo = H, c->hi = 0;
+    }
+    if (sLoad.active)
+        sLoad.copyUs += NowUs() - t1;
+    if (!sVisible)
+        return NULL;
+    c->lastUse = frame;
+    return &c->tex;
+}
+
+void VitaUi::LoadBegin(const char *title)
+{
+    memset(&sLoad, 0, sizeof(sLoad));
+    sLoad.active = true;
+    snprintf(sLoad.title, sizeof(sLoad.title), "%s", title ? title : "");
+    snprintf(sLoad.step, sizeof(sLoad.step), "LOADING");
+    sLoad.start = NowUs();
+    sLoad.io0   = readerStats;
+    sBoxReady   = false; // a new title
+    sItemsReset = true;
+    MaybeShowLoad(true);
+}
+
+void VitaUi::LoadPhase(const char *step, float lo, float hi)
+{
+    if (!sLoad.active)
+        return;
+    snprintf(sLoad.step, sizeof(sLoad.step), "%s", step);
+    for (char *c = sLoad.step; *c; ++c) *c = (char)toupper((unsigned char)*c);
+    sLoad.detail[0] = 0;
+    sLoad.lo = sLoad.frac = lo;
+    sLoad.hi              = hi;
+    MaybeShowLoad(false);
+}
+
+void VitaUi::LoadItem(int i, int n)
+{
+    if (!sLoad.active || n <= 0)
+        return;
+    sLoad.frac = sLoad.lo + (sLoad.hi - sLoad.lo) * (float)i / (float)n;
+    MaybeShowLoad(false);
+}
+
+void VitaUi::LoadDetail(const char *file)
+{
+    if (!sLoad.active)
+        return;
+    const char *slash = strrchr(file, '/');
+    snprintf(sLoad.detail, sizeof(sLoad.detail), "%s", slash ? slash + 1 : file);
+    for (char *c = sLoad.detail; *c; ++c) *c = (char)toupper((unsigned char)*c);
+    MaybeShowLoad(false);
+}
+
+void VitaUi::LoadEnd()
+{
+    if (!sLoad.active)
+        return;
+    const float ms         = (NowUs() - sLoad.start) / 1000.0f;
+    const ReaderStats &a   = sLoad.io0, &b = readerStats;
+    memmove(sLoadTimes + 1, sLoadTimes, sizeof(sLoadTimes) - sizeof(sLoadTimes[0]));
+    LoadTime &l = sLoadTimes[0];
+    snprintf(l.name, sizeof(l.name), "%s", sLoad.title);
+    l.ms        = ms;
+    l.readMs    = (b.readUs - a.readUs) / 1000.0f;
+    l.decryptMs = (b.decryptUs - a.decryptUs) / 1000.0f;
+    l.files     = (int32)(b.wholeFiles - a.wholeFiles);
+    l.streamed  = (int32)(b.streamed - a.streamed);
+    l.whole     = VitaDev::wholeFiles;
+    DEV_LOG("load: %s %.0f ms (%s: %d files whole, %lu KB, read %.0f ms, decrypt %.0f ms; %d by FILE)", sLoad.title, ms, l.whole ? "whole" : "bytes",
+            (int)l.files, b.wholeKB - a.wholeKB, l.readMs, l.decryptMs, (int)l.streamed);
+    DEV_LOG("load inside: gif %lu (%lu KB) %.0f ms, decoding %.0f ms (fast %lu, engine %lu, differing %lu); anims %lu %.0f ms; sfx %lu %.0f ms; "
+            "inflate %.0f ms; box %d %.0f ms (draw %.0f, copy %.0f); sfx open %.0f ms, rest %.0f ms; defrags %lu %.0f ms",
+            b.gifs - a.gifs, b.gifKB - a.gifKB, (b.gifTicks - a.gifTicks) / 1000.0, (b.gifDecodeTicks - a.gifDecodeTicks) / 1000.0, b.gifFast - a.gifFast,
+            b.gifSlow - a.gifSlow, b.gifMismatch - a.gifMismatch, b.anims - a.anims, (b.animTicks - a.animTicks) / 1000.0, b.sfxs - a.sfxs,
+            (b.sfxTicks - a.sfxTicks) / 1000.0, (b.inflateTicks - a.inflateTicks) / 1000.0, (int)sLoad.boxes, sLoad.boxUs / 1000.0, sLoad.drawUs / 1000.0,
+            sLoad.copyUs / 1000.0, (b.sfxOpenTicks - a.sfxOpenTicks) / 1000.0, (b.sfxConvTicks - a.sfxConvTicks) / 1000.0, b.defrags - a.defrags,
+            (b.defragTicks - a.defragTicks) / 1000.0);
+    if (sLoadTimeCount < 8)
+        ++sLoadTimeCount;
+    sLoad.active = false;
+    sDirty       = true;
+}
+
+int VitaUi::Ask(const char *title, const char *const *lines, int lineCount, const char *yes, const char *no)
+{
+    if (!sReady)
+        return -1;
+    sAsking       = true;
+    sAskTitle     = title;
+    sAskLines     = lines;
+    sAskLineCount = lineCount;
+    sAskYes       = yes;
+    sAskNo        = no;
+    sAskChoice    = -1;
+    sDirty        = true;
+    ReadPad(); // what is held now does not count
+    int answer     = -1;
+    uint32 waitFor = 0;
+    bool waitTouch = false;
+    while (true) {
+        ReadPad();
+        const int32 tap = Tapped() ? HitAt(sTouchX, sTouchY) : -1;
+        if (waitFor || waitTouch) {
+            if (!(sHeld & waitFor) && !sTouchDown)
+                break;
+        }
+        else if ((sPressed & SCE_CTRL_CROSS) || tap == HIT_YES) {
+            answer = 1, waitFor = sPressed & SCE_CTRL_CROSS, waitTouch = tap == HIT_YES;
+            sAskChoice = 1, sDirty = true;
+        }
+        else if ((sPressed & SCE_CTRL_CIRCLE) || tap == HIT_NO) {
+            answer = 0, waitFor = sPressed & SCE_CTRL_CIRCLE, waitTouch = tap == HIT_NO;
+            sAskChoice = 0, sDirty = true;
+        }
+        VitaPresentHold(1.0f);
+        sceDisplayWaitVblankStart();
+    }
+    sAsking = false;
+    sDirty  = true;
+    DEV_LOG("ask \"%s\": %d", title, answer);
+    return answer;
+}
+
+#endif

@@ -24,11 +24,15 @@ list(APPEND RETRO_FILES
     RSDKv5/RSDK/Graphics/Vita/VitaDev.cpp
     RSDKv5/RSDK/Graphics/Vita/VitaGxm.cpp
     RSDKv5/RSDK/Graphics/Vita/GpuRender.cpp
+    RSDKv5/RSDK/Dev/Vita/VitaPort.cpp
+    RSDKv5/RSDK/Dev/Vita/VitaUi.cpp
 )
 
 set(MANIA_DIR ${CMAKE_CURRENT_SOURCE_DIR}/dependencies/Sonic-Mania-Decompilation/SonicMania)
-add_library(SonicMania STATIC ${MANIA_DIR}/Game.c ${MANIA_DIR}/Objects/All.c)
-target_include_directories(SonicMania PRIVATE ${MANIA_DIR} ${MANIA_DIR}/Objects)
+# GameInfo.c (Dev/CTR) reads the run for the pause menu's GAME tab and runs the extras; it is built with the game.
+add_library(SonicMania STATIC ${MANIA_DIR}/Game.c ${MANIA_DIR}/Objects/All.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/RSDKv5/RSDK/Dev/CTR/GameInfo.c)
+target_include_directories(SonicMania PRIVATE ${MANIA_DIR} ${MANIA_DIR}/Objects ${CMAKE_CURRENT_SOURCE_DIR}/RSDKv5/RSDK/Dev/CTR)
 target_compile_definitions(SonicMania PRIVATE
     RETRO_REVISION=${RETRO_REVISION}
     RETRO_USE_MOD_LOADER=0
@@ -62,6 +66,8 @@ target_link_libraries(RetroEngine
     SceCommonDialog_stub
     SceAppUtil_stub
     SceTouch_stub
+    SceRtc_stub
+    ScePvf_stub
     SceHid_stub
     SceMotion_stub
     ScePower_stub

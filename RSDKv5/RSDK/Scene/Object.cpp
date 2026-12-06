@@ -423,7 +423,7 @@ void RSDK::InitObjects()
 void RSDK::ProcessObjects()
 {
     DEV_STAGE(STAGE_UPDATE);
-#if RETRO_PLATFORM == RETRO_3DS
+#if RETRO_PLATFORM == RETRO_3DS || RETRO_PLATFORM == RETRO_VITA
     PortGame_Tick();
 #endif
     for (int32 i = 0; i < DRAWGROUP_COUNT; ++i) drawGroups[i].entityCount = 0;
