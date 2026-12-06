@@ -17,6 +17,7 @@ bool VitaDev::gpu    = true;
 bool VitaDev::record = true;
 bool VitaDev::gpu3d  = false;
 bool VitaDev::wholeFiles = true;
+bool VitaDev::videoThread = true;
 
 namespace
 {
@@ -39,6 +40,7 @@ void ReadSwitches()
         bool *sw = !strcmp(name, "gpu") ? &VitaDev::gpu : !strcmp(name, "record") ? &VitaDev::record : !strcmp(name, "gpu3d") ? &VitaDev::gpu3d
                    : !strcmp(name, "whole") ? &VitaDev::wholeFiles
                    : !strcmp(name, "gifcheck") ? &gifCheck
+                   : !strcmp(name, "vthread") ? &VitaDev::videoThread
                                             : NULL;
         if (sw) {
             *sw = value != 0;

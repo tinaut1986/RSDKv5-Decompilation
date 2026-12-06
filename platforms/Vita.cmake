@@ -49,10 +49,17 @@ target_include_directories(RetroEngine PRIVATE ${MANIA_DIR} "$ENV{VITASDK}/arm-v
 target_compile_options(RetroEngine PRIVATE -O3 -fsigned-char)
 target_compile_definitions(RetroEngine PRIVATE BASE_PATH="ux0:data/SonicMania/")
 
+# libtheora's decoder with its NEON assembly (tools/vita/build-libtheora.sh) when built; VitaSDK's has C code only
+set(VITA_THEORADEC theoradec)
+if(EXISTS ${CMAKE_SOURCE_DIR}/.deps/vita/lib/libtheoradec.a)
+    set(VITA_THEORADEC ${CMAKE_SOURCE_DIR}/.deps/vita/lib/libtheoradec.a)
+    message(STATUS "Vita: libtheoradec with NEON from .deps/vita")
+endif()
+
 target_link_libraries(RetroEngine
     SonicMania
     SDL2
-    theoradec
+    ${VITA_THEORADEC}
     vorbisfile
     vorbis
     ogg
