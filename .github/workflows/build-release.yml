@@ -1,22 +1,75 @@
-name: Build 3DS Release
+name: Build Release
 
-# A tag vX.Y.Z builds the CIA and publishes it as a GitHub release, which the
-# in-game updater reads (RSDKv5/RSDK/Dev/CTR/Updater.cpp, UpdateManifest.cpp).
-# A tag on main is a stable release; anywhere else (a release/* branch) a beta
-# (pre-release), built with the dev tools as the betas of the owner's other ports.
-# Same scheme as ../zelda-tmc-3ds, ../mzm and ../sm-3ds.
+# A tag builds the port's packages and publishes them as a GitHub release, which the in-game updaters read
+# (RSDKv5/RSDK/Dev/CTR/Updater.cpp on the 3DS, Dev/Vita/VitaUpdater.cpp on the Vita, both through UpdateManifest.cpp).
+# Three kinds of tag share one version counter (docs/release-notes/README.md), as in ../mzm:
+#   vX.Y.Z       both platforms: the 3DS's CIA and the Vita's VPK
+#   3ds-vX.Y.Z   the 3DS only (the Vita's updater does not see it)
+#   vita-vX.Y.Z  the Vita only (the 3DS's updater does not see it)
+# A tag on main is a stable release; anywhere else (a release/* branch) a beta (pre-release), built with the dev tools
+# as the betas of the owner's other ports. Same scheme as ../zelda-tmc-3ds, ../mzm and ../sm-3ds.
 
 on:
   push:
     tags:
       - 'v[0-9]+.[0-9]+.[0-9]+'
+      - '3ds-v[0-9]+.[0-9]+.[0-9]+'
+      - 'vita-v[0-9]+.[0-9]+.[0-9]+'
   workflow_dispatch:
 
 permissions:
   contents: write
 
 jobs:
+  vars:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.vars.outputs.tag }}
+      version: ${{ steps.vars.outputs.version }}
+      prerelease: ${{ steps.vars.outputs.prerelease }}
+      channel: ${{ steps.vars.outputs.channel }}
+      build3ds: ${{ steps.vars.outputs.build3ds }}
+      buildvita: ${{ steps.vars.outputs.buildvita }}
+      platforms: ${{ steps.vars.outputs.platforms }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Determine release tag, platforms and channel
+        id: vars
+        run: |
+          case "$GITHUB_REF" in
+            refs/tags/*) TAG="${GITHUB_REF#refs/tags/}" ;;
+            *) TAG="v$(sh tools/version.sh | tr '+' '.')" ;;
+          esac
+          case "$TAG" in
+            3ds-v*)  B3DS=true;  BVITA=false; PLATFORMS="3DS" ;;
+            vita-v*) B3DS=false; BVITA=true;  PLATFORMS="PS Vita" ;;
+            *)       B3DS=true;  BVITA=true;  PLATFORMS="3DS + PS Vita" ;;
+          esac
+          VERSION="${TAG#3ds-}"; VERSION="${VERSION#vita-}"; VERSION="${VERSION#v}"
+          git fetch --no-tags --quiet origin +refs/heads/main:refs/remotes/origin/main || true
+          if git merge-base --is-ancestor HEAD refs/remotes/origin/main 2>/dev/null; then
+            PRERELEASE=false; CHANNEL=Release
+          else
+            PRERELEASE=true; CHANNEL=Beta
+          fi
+          {
+            echo "tag=$TAG"
+            echo "version=$VERSION"
+            echo "prerelease=$PRERELEASE"
+            echo "channel=$CHANNEL"
+            echo "build3ds=$B3DS"
+            echo "buildvita=$BVITA"
+            echo "platforms=$PLATFORMS"
+          } >> "$GITHUB_OUTPUT"
+          echo "$TAG: $PLATFORMS, version $VERSION, $CHANNEL"
+
   build-3ds:
+    needs: vars
+    if: needs.vars.outputs.build3ds == 'true'
     runs-on: ubuntu-latest
     container:
       image: devkitpro/devkitarm:20260610
@@ -33,45 +86,24 @@ jobs:
           dkp-pacman -Sy --needed --noconfirm 3ds-libtheora 3ds-libogg 3ds-curl 3ds-mbedtls 3ds-jansson 3ds-zlib
           command -v python3 > /dev/null || (apt-get update -qq && apt-get install -y -qq python3 > /dev/null)
 
-      - name: Determine release tag and channel
-        id: vars
-        run: |
-          git config --global --add safe.directory '*'
-          case "$GITHUB_REF" in
-            refs/tags/*) TAG="${GITHUB_REF#refs/tags/}" ;;
-            *) TAG="v$(sh tools/version.sh | tr '+' '.')" ;;
-          esac
-          VERSION="${TAG#v}"
-          git fetch --no-tags --quiet origin +refs/heads/main:refs/remotes/origin/main || true
-          if git merge-base --is-ancestor HEAD refs/remotes/origin/main 2>/dev/null; then
-            PRERELEASE=false; CHANNEL=Release
-          else
-            PRERELEASE=true; CHANNEL=Beta
-          fi
-          {
-            echo "tag=$TAG"
-            echo "version=$VERSION"
-            echo "prerelease=$PRERELEASE"
-            echo "channel=$CHANNEL"
-          } >> "$GITHUB_OUTPUT"
-
       - name: Build CIA
         run: |
+          git config --global --add safe.directory '*'
           export DEVKITPRO=/opt/devkitpro
           export DEVKITARM=/opt/devkitpro/devkitARM
           chmod +x 3ds/bannertool 3ds/makerom
           # Game data is never in the repository.
           if git ls-files | grep -Ei '\.rsdk$'; then echo "game data tracked by git"; exit 1; fi
-          if [ "${{ steps.vars.outputs.channel }}" = "Release" ]; then TOOLS=0; CH=release; else TOOLS=1; CH=beta; fi
-          echo "channel ${{ steps.vars.outputs.channel }}: DEV_TOOLS=$TOOLS MANIA3DS_CHANNEL=$CH"
-          MANIA3DS_VERSION="${{ steps.vars.outputs.version }}" MANIA3DS_CHANNEL=$CH DEV_TOOLS=$TOOLS ./build_3ds.sh --cia
-          cp 3ds/out/SonicMania.cia "sonic-mania-3ds-v${{ steps.vars.outputs.version }}.cia"
+          if [ "${{ needs.vars.outputs.channel }}" = "Release" ]; then TOOLS=0; CH=release; else TOOLS=1; CH=beta; fi
+          echo "channel ${{ needs.vars.outputs.channel }}: DEV_TOOLS=$TOOLS MANIA3DS_CHANNEL=$CH"
+          MANIA3DS_VERSION="${{ needs.vars.outputs.version }}" MANIA3DS_CHANNEL=$CH DEV_TOOLS=$TOOLS ./build_3ds.sh --cia
+          cp 3ds/out/SonicMania.cia "sonic-mania-3ds-v${{ needs.vars.outputs.version }}.cia"
 
       # The PC tool that converts the game's videos for the Old 3DS (README, docs/videos.md): its three files in a
       # folder, the .sh still executable, the .bat with its CRLF (both kept by .gitattributes).
       - name: Package the video converter
         run: |
-          python3 - "sonic-mania-3ds-video-converter-v${{ steps.vars.outputs.version }}.zip" <<'PY'
+          python3 - "sonic-mania-3ds-video-converter-v${{ needs.vars.outputs.version }}.zip" <<'PY'
           import sys, zipfile
           with zipfile.ZipFile(sys.argv[1], 'w', zipfile.ZIP_DEFLATED) as z:
               for name in ('convert-videos.py', 'convert-videos.bat', 'convert-videos.sh'):
@@ -80,29 +112,106 @@ jobs:
                   info.external_attr = (0o100755 if name.endswith('.sh') else 0o100644) << 16
                   z.writestr(info, open('tools/' + name, 'rb').read())
           PY
-          unzip -l "sonic-mania-3ds-video-converter-v${{ steps.vars.outputs.version }}.zip" || true
+          unzip -l "sonic-mania-3ds-video-converter-v${{ needs.vars.outputs.version }}.zip" || true
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: sonic-mania-3ds-build
+          path: |
+            sonic-mania-3ds-v*.cia
+            sonic-mania-3ds-video-converter-v*.zip
+
+  build-vita:
+    needs: vars
+    if: needs.vars.outputs.buildvita == 'true'
+    runs-on: ubuntu-latest
+    container:
+      image: vitasdk/vitasdk:latest
+
+    steps:
+      - name: Install build tools
+        # the image is Alpine (apk); apt-get in case it moves to Debian
+        run: |
+          if command -v apk > /dev/null; then apk add --no-cache bash git cmake make python3 curl tar xz pkgconf
+          else apt-get update -qq && apt-get install -y -qq git cmake make python3 curl xz-utils pkg-config > /dev/null; fi
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          submodules: recursive
+
+      # VitaSDK's packages; libtheora's decoder with its NEON code and jansson without -fPIC are built from source
+      # (tools/vita/*.sh, into .deps/vita, as on the owner's PC).
+      - name: Install libraries
+        run: |
+          for p in sdl2 libogg libvorbis libtheora curl openssl zstd zlib; do yes | vdpm "$p" > /dev/null || exit 1; done
+          bash tools/vita/build-libtheora.sh
+          bash tools/vita/build-jansson.sh
+
+      - name: Build VPK
+        shell: bash
+        run: |
+          git config --global --add safe.directory '*'
+          if git ls-files | grep -Ei '\.rsdk$'; then echo "game data tracked by git"; exit 1; fi
+          if [ "${{ needs.vars.outputs.channel }}" = "Release" ]; then CH=release; else CH=beta; fi
+          MANIA3DS_VERSION="${{ needs.vars.outputs.version }}" MANIA3DS_CHANNEL=$CH JOBS=4 ./build_vita.sh
+          cp build/vita/SonicMania.vpk "sonic-mania-vita-v${{ needs.vars.outputs.version }}.vpk"
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: sonic-mania-vita-build
+          path: sonic-mania-vita-v*.vpk
+
+  release:
+    needs: [vars, build-3ds, build-vita]
+    # one platform's job is skipped for a platform tag; a failed or cancelled build stops the release
+    if: >-
+      always() && needs.vars.result == 'success' &&
+      !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
 
       - name: Release notes and QR code
         run: |
-          TAG="${{ steps.vars.outputs.tag }}"
-          V="${{ steps.vars.outputs.version }}"
+          TAG="${{ needs.vars.outputs.tag }}"
+          V="${{ needs.vars.outputs.version }}"
           REPO="${{ github.repository }}"
           BASE="https://github.com/${REPO}/releases/download/${TAG}"
-          # The previous release of ours: the decompilation's own tags (v1.0.0, v1.1.0) are not.
-          PREV=$(git describe --tags --abbrev=0 --match 'v[0-9]*.[0-9]*.[0-9]*' --exclude v1.0.0 --exclude v1.1.0 "HEAD^" 2>/dev/null || true)
+          # The previous release of ours, of any kind: the decompilation's own tags (v1.0.0, v1.1.0) are not.
+          PREV=$(git describe --tags --abbrev=0 --match 'v[0-9]*.[0-9]*.[0-9]*' --match '3ds-v[0-9]*.[0-9]*.[0-9]*' \
+                 --match 'vita-v[0-9]*.[0-9]*.[0-9]*' --exclude v1.0.0 --exclude v1.1.0 "HEAD^" 2>/dev/null || true)
           RANGE="${PREV:+${PREV}..}HEAD"
           if [ ! -f "docs/release-notes/${TAG}.md" ]; then
             echo "::warning::docs/release-notes/${TAG}.md is missing: the updater will show the commit list for ${TAG}"
           fi
+          CIA="sonic-mania-3ds-v${V}.cia"
+          VPK="sonic-mania-vita-v${V}.vpk"
           {
-            if [ "${{ steps.vars.outputs.prerelease }}" = "true" ]; then
+            if [ "${{ needs.vars.outputs.prerelease }}" = "true" ]; then
               echo "> **Beta build.** This comes off a \`release/*\` branch that has not"
               echo "> been merged into \`main\` yet, so it is not a stable version."
               echo
             fi
-            echo "![QR code for the ${TAG} CIA](${BASE}/QR-${TAG}.png)"
+            echo "**Platforms:** ${{ needs.vars.outputs.platforms }}"
             echo
-            # The updater on the console shows this block (UpdateManifest.cpp, Update_FormatNotes). Keep the markers.
+            if [ -f "$CIA" ]; then
+              echo "![QR code for the ${TAG} CIA](${BASE}/QR-${TAG}.png)"
+              echo
+            fi
+            # The updaters show this block (UpdateManifest.cpp, Update_FormatNotes). Keep the markers.
             NOTES="docs/release-notes/${TAG}.md"
             if [ -f "$NOTES" ]; then
               echo "<!-- mania-notes -->"
@@ -115,50 +224,52 @@ jobs:
             fi
             echo "## Downloads"
             echo
-            echo "- [sonic-mania-3ds-v${V}.cia](${BASE}/sonic-mania-3ds-v${V}.cia) (install with FBI)"
-            echo "- [sonic-mania-3ds-video-converter-v${V}.zip](${BASE}/sonic-mania-3ds-video-converter-v${V}.zip):"
-            echo "  the PC tool that converts the game's videos so they play smoothly on an Old 3DS. Unzip it and"
-            echo "  double-click \`convert-videos.bat\` (Windows) or run \`convert-videos.sh\` (Linux, macOS); see the README."
+            if [ -f "$CIA" ]; then
+              echo "- [${CIA}](${BASE}/${CIA}): Nintendo 3DS, install with FBI"
+              echo "- [sonic-mania-3ds-video-converter-v${V}.zip](${BASE}/sonic-mania-3ds-video-converter-v${V}.zip):"
+              echo "  the PC tool that converts the game's videos so they play smoothly on an Old 3DS. Unzip it and"
+              echo "  double-click \`convert-videos.bat\` (Windows) or run \`convert-videos.sh\` (Linux, macOS); see the README."
+            fi
+            if [ -f "$VPK" ]; then
+              echo "- [${VPK}](${BASE}/${VPK}): PS Vita, install with VitaShell"
+            fi
             echo
             echo "Based on [SaturnSH2x2's 3DS port](https://github.com/SaturnSH2x2/RSDKv5-Decompilation) of the"
             echo "[RSDKv5 decompilation](https://github.com/RSDKModding/RSDKv5-Decompilation)."
             echo "The game data is not included: put \`Data.rsdk\` from your own copy of Sonic Mania in"
-            echo "\`sdmc:/3ds/Sonic Mania 3DS/\`, see the README."
+            echo "\`sdmc:/3ds/Sonic Mania 3DS/\` (3DS) or \`ux0:data/SonicMania/\` (Vita), see the README."
             echo
             echo "## Changelog"
             echo
             git log ${RANGE} --no-merges --pretty='- %s (%h)'
           } > release_notes.md
-          apt-get update -qq && apt-get install -y -qq qrencode > /dev/null
-          qrencode -s 10 -o "QR-${TAG}.png" "${BASE}/sonic-mania-3ds-v${V}.cia"
-
-      - name: Upload build artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: sonic-mania-3ds-build
-          path: |
-            sonic-mania-3ds-v*.cia
-            sonic-mania-3ds-video-converter-v*.zip
+          if [ -f "$CIA" ]; then
+            sudo apt-get update -qq && sudo apt-get install -y -qq qrencode > /dev/null
+            qrencode -s 10 -o "QR-${TAG}.png" "${BASE}/${CIA}"
+          fi
+          ls -l
 
       - name: Create / update GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ steps.vars.outputs.tag }}
-          # The title is for search engines and links; the in-game updater reads only tag_name and the assets.
-          name: Sonic Mania 3DS ${{ steps.vars.outputs.tag }}${{ steps.vars.outputs.prerelease == 'true' && ' (beta)' || '' }}
+          tag_name: ${{ needs.vars.outputs.tag }}
+          # The title is for search engines and links; the in-game updaters read only tag_name and the assets.
+          name: Sonic Mania ${{ needs.vars.outputs.platforms }} ${{ needs.vars.outputs.tag }}${{ needs.vars.outputs.prerelease == 'true' && ' (beta)' || '' }}
           draft: false
-          prerelease: ${{ steps.vars.outputs.prerelease == 'true' }}
+          prerelease: ${{ needs.vars.outputs.prerelease == 'true' }}
           # /releases/latest must be the stable one, not a beta.
-          make_latest: ${{ steps.vars.outputs.prerelease == 'true' && 'false' || 'true' }}
+          make_latest: ${{ needs.vars.outputs.prerelease == 'true' && 'false' || 'true' }}
           body_path: release_notes.md
+          fail_on_unmatched_files: false
           files: |
-            sonic-mania-3ds-v${{ steps.vars.outputs.version }}.cia
-            QR-${{ steps.vars.outputs.tag }}.png
-            sonic-mania-3ds-video-converter-v${{ steps.vars.outputs.version }}.zip
+            sonic-mania-3ds-v${{ needs.vars.outputs.version }}.cia
+            QR-${{ needs.vars.outputs.tag }}.png
+            sonic-mania-3ds-video-converter-v${{ needs.vars.outputs.version }}.zip
+            sonic-mania-vita-v${{ needs.vars.outputs.version }}.vpk
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-      # Announce the release on Discord (Tinaut's 3DS Ports server). A stable goes to
+      # Announce the release on Discord (Tinaut's Projects server). A stable goes to
       # #announcements and pings the project's role; a beta goes to #beta-testing
       # without a ping. The webhook URLs live in the repo secrets DISCORD_WEBHOOK_RELEASE
       # and DISCORD_WEBHOOK_BETA: without them this step does nothing, and a Discord
@@ -170,14 +281,13 @@ jobs:
           WEBHOOK_BETA: ${{ secrets.DISCORD_WEBHOOK_BETA }}
           PROJECT: "Sonic Mania"
           ROLE_ID: "1570480120949645393"
-          TAG: ${{ steps.vars.outputs.tag }}
-          CHANNEL: ${{ steps.vars.outputs.channel }}
+          TAG: ${{ needs.vars.outputs.tag }}
+          CHANNEL: ${{ needs.vars.outputs.channel }}
+          PLATFORMS: ${{ needs.vars.outputs.platforms }}
           REPO: ${{ github.repository }}
         run: |
           if [ "$CHANNEL" = "Release" ]; then HOOK="$WEBHOOK_RELEASE"; else HOOK="$WEBHOOK_BETA"; fi
           if [ -z "$HOOK" ]; then echo "No Discord webhook secret for the $CHANNEL channel: not announcing"; exit 0; fi
-          # The devkitARM image has no jq (the first announcement died on it, hidden by continue-on-error).
-          command -v jq > /dev/null || (apt-get update -qq && apt-get install -y -qq jq > /dev/null)
           URL="https://github.com/$REPO/releases/tag/$TAG"
           NOTES="docs/release-notes/${TAG}.md"
           DESC="Download it from the release page."
@@ -186,11 +296,11 @@ jobs:
             [ "$(wc -c < "$NOTES")" -gt 3500 ] && DESC="$DESC"$'\n\n'"... (full notes on the release page)"
           fi
           if [ "$CHANNEL" = "Release" ]; then
-            CONTENT="<@&$ROLE_ID> **$PROJECT $TAG** is out!"; ROLES="[\"$ROLE_ID\"]"
-            TITLE="$PROJECT $TAG"; COLOR=5763719
+            CONTENT="<@&$ROLE_ID> **$PROJECT $TAG** ($PLATFORMS) is out!"; ROLES="[\"$ROLE_ID\"]"
+            TITLE="$PROJECT $TAG ($PLATFORMS)"; COLOR=5763719
           else
-            CONTENT="**$PROJECT $TAG** beta is ready for testing."; ROLES="[]"
-            TITLE="$PROJECT $TAG (beta)"; COLOR=16705372
+            CONTENT="**$PROJECT $TAG** ($PLATFORMS) beta is ready for testing."; ROLES="[]"
+            TITLE="$PROJECT $TAG ($PLATFORMS, beta)"; COLOR=16705372
           fi
           jq -n --arg content "$CONTENT" --arg title "$TITLE" --arg url "$URL" --arg desc "$DESC" \
                 --argjson color "$COLOR" --argjson roles "$ROLES" \

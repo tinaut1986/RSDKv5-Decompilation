@@ -27,6 +27,8 @@ extern bool extras;      // OPTIONS > EXTRAS: shows the EXTRAS tab (IMMORTAL, AI
 extern bool immortal;    // EXTRAS > IMMORTAL: player 1 kept invincible (PortGame_Immortal); saved, with EXTRAS on
 extern bool airJump;     // EXTRAS > AIR JUMP: hold triangle in the air to keep rising (PortGame_AirJump)
 extern bool cameraAhead; // OPTIONS > CAMERA: AHEAD moves the view ahead of the player at speed; CLASSIC is the game's
+extern bool autoUpdate;  // UPDATES > AUTO CHECK: look for a newer release at boot (on by default)
+extern bool betas;       // UPDATES > BETAS: the updater offers betas too (off by default; on in beta builds)
 
 void Load(); // before the engine starts
 void Save();

@@ -67,6 +67,36 @@ ux0:app/SMNA00001/eboot.bin` while the game is closed is the quick update (a who
 renderer and GPU wait). The Wi-Fi can hang after a while with the game in front: airplane mode on and off brings it
 back.
 
+## The updater
+
+`Dev/Vita/VitaUpdater.cpp` has the 3DS updater's interface (`Dev/CTR/Updater.hpp`) and shares its release-list parsing
+(`Dev/CTR/UpdateManifest.cpp`): it takes the `vX.Y.Z` and `vita-vX.Y.Z` releases (docs/release-notes/README.md) and
+their `sonic-mania-vita-vX.Y.Z.vpk` asset, checked against the release's SHA-256 digest. curl over OpenSSL, jansson.
+
+- The pause menu's **UPDATES** tab (SELECT, between OPTIONS and EXTRAS): VERSION (cross checks), UPDATE (state;
+  cross downloads an available one, or cancels a download), BETAS, AUTO CHECK, the cell's help and the notes of the
+  releases between this build and the newest. AUTO CHECK (on by default) looks at boot and shows a notice for 6 s;
+  nothing installs by itself. `autoupdate` and `betas` in `port-settings.ini`.
+- Install: the VPK goes to `ux0:data/SonicMania/update/` (`update.part`, then unpacked to `pkg/` by its own zip
+  reader on miniz), must hold `eboot.bin` and a `sce_sys/param.sfo` naming `SMNA00001`, and every file but `sce_sys/`
+  is moved over `ux0:app/SMNA00001/` (each old file renamed to `.old` first, put back if a move fails). Two seconds
+  after UPDATE_DONE the game saves its options and starts again into the new eboot (`sceAppMgrLoadExec`). The
+  LiveArea (sce_sys) and the title's version in the system are not updated: VitaShell's install of a VPK does that.
+- **Test from the PC** (not in release builds): `ux0:data/SonicMania/debug/update-list.txt` holds a URL of a release
+  list in GitHub's format (http allowed); the asset is fetched from that URL's folder, by its name. Build a VPK with a
+  higher version (`MANIA3DS_VERSION=0.4.99 MANIA3DS_CHANNEL=release ./build_vita.sh` in WSL), write a `releases.json`
+  with its size and `sha256:` digest (and the usual GitHub download URL, which the parser requires), serve the folder
+  (`python -m http.server 8765`, with the python the firewall lets through) and put the URL in that file. The 3DS
+  dev-tools builds read the same file in `sdmc:/3ds/Sonic Mania 3DS/debug/`. A general tag's list can hold both assets.
+  The pause menu reads the buttons itself (`debug/input.txt` reaches only the game): `debug/ui-keys.txt` holds
+  SCE_CTRL masks in hex, pressed one every 15 frames (`1 200 200 200 20 4000`: SELECT, R three times, RIGHT, CROSS:
+  UPDATES > UPDATE). Every state change is in `debug/gpu-log.txt` (`updater: state N ...`).
+- Checked 2026-12-07: in Vita3K the whole update ran (list, download, SHA-256, install, `sceAppMgrLoadExec` into the
+  new eboot, nothing left behind); the 3DS in Azahar up to the install, which Azahar cannot do
+  (`AM_StartCiaInstallOverwrite` is not implemented: it stops). Vita3K cannot check GitHub itself: its
+  `sceNetInetPton` returns an error instead of 0 for a host name, so curl takes `api.github.com` for an address and
+  refuses the certificate (curl=60); check that one on the console.
+
 ## Build
 
 ```sh
@@ -74,7 +104,10 @@ back.
 JOBS=8 ./build_vita.sh          # default 4 jobs, to keep the PC usable
 ```
 
-VitaSDK packages: `vdpm sdl2 libogg libvorbis libtheora`. The build directory is in WSL's own file system
+VitaSDK packages: `vdpm sdl2 libogg libvorbis libtheora curl openssl zstd zlib`. Built from source into `.deps/vita`
+(gitignored), in WSL: `tools/vita/build-libtheora.sh` (the decoder with its NEON code; optional) and
+`tools/vita/build-jansson.sh` (required: VitaSDK's jansson is built with `-fPIC`, and vita-elf-create refuses its GOT
+relocations, "Invalid relocation type 25"). The release workflow does the same in the `vitasdk/vitasdk` image. The build directory is in WSL's own file system
 (`~/.cache/mania-vita/<checkout>`): `/mnt` is slow. `platforms/Vita.cmake` drops every `/CTR/` source but the recorded frame (`GpuFrame.cpp`, `GpuScene3D.cpp`).
 
 Title ID `SMNA00001`, data folder `ux0:data/SonicMania/` (`Data.rsdk`, `Settings.ini`, `log.txt`, `debug/`).

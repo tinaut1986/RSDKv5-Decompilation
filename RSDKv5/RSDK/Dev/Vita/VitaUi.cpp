@@ -5,6 +5,8 @@
 #include "RSDK/Dev/CTR/GameInfo.h"
 #include "RSDK/Graphics/Vita/VitaGxm.hpp"
 #include "RSDK/Graphics/Vita/VitaDev.hpp"
+#include "RSDK/Dev/CTR/Updater.hpp"
+#include "VitaVersion.h" // PORT_VERSION_LABEL (platforms/Vita.cmake)
 
 #if RETRO_PLATFORM == RETRO_VITA
 
@@ -16,6 +18,8 @@
 #include <psp2/pvf.h>
 #include <psp2/sysmodule.h>
 #include <psp2/kernel/processmgr.h>
+#include <psp2/io/fcntl.h>
+#include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
 #include <ctype.h>
@@ -781,11 +785,49 @@ int32 sRepeatFrames;
 bool sTouchDown, sTouchWas;
 int32 sTouchX, sTouchY; // canvas pixels
 
+#if !PORT_IS_RELEASE
+// Debug: ux0:data/SonicMania/debug/ui-keys.txt holds SCE_CTRL_* masks in hex ("1 200 200 200 4000": SELECT, R three
+// times, CROSS), pressed one at a time, one every 15 frames, for this menu (debug/input.txt reaches only the game).
+// The file is emptied as they are used, and removed at the end.
+uint32 sDebugKey;
+uint32 DebugKeys()
+{
+    static int32 frames;
+    if (++frames % 15)
+        return 0;
+    const char *path = "ux0:data/SonicMania/debug/ui-keys.txt";
+    FILE *f          = fopen(path, "r");
+    if (!f)
+        return 0;
+    char text[512] = "";
+    const size_t n = fread(text, 1, sizeof(text) - 1, f);
+    fclose(f);
+    text[n]    = 0;
+    char *rest = NULL;
+    const uint32 mask = (uint32)strtoul(text, &rest, 16);
+    while (*rest == ' ' || *rest == '\r' || *rest == '\n')
+        ++rest;
+    if (*rest) {
+        if (FILE *w = fopen(path, "w")) {
+            fputs(rest, w);
+            fclose(w);
+        }
+    }
+    else
+        sceIoRemove(path);
+    sDebugKey = mask; // logged by VitaUi::Frame, with the menu's state
+    return mask;
+}
+#endif
+
 void ReadPad()
 {
     SceCtrlData pad;
     memset(&pad, 0, sizeof(pad));
     sceCtrlPeekBufferPositive(0, &pad, 1);
+#if !PORT_IS_RELEASE
+    pad.buttons |= DebugKeys();
+#endif
     const uint32 b      = pad.buttons;
     sPressed            = b & ~sHeld;
     sHeld               = b;
@@ -1029,8 +1071,8 @@ void ExpireItems(const PortGameInfo &gi)
 
 // ---------------------------------------------------------------- the menu
 
-enum Tab { TAB_GAME, TAB_ACH, TAB_OPTIONS, TAB_EXTRAS, TAB_DEBUG, TAB_COUNT };
-const char *const kTabName[TAB_COUNT] = { "GAME", "ACHIEVEMENTS", "OPTIONS", "EXTRAS", "DEBUG" };
+enum Tab { TAB_GAME, TAB_ACH, TAB_OPTIONS, TAB_UPDATES, TAB_EXTRAS, TAB_DEBUG, TAB_COUNT };
+const char *const kTabName[TAB_COUNT] = { "GAME", "ACHIEVEMENTS", "OPTIONS", "UPDATES", "EXTRAS", "DEBUG" };
 
 bool sOpen;
 int32 sTab;
@@ -1070,6 +1112,7 @@ int32 RowCount(int32 tab)
 {
     switch (tab) {
         case TAB_OPTIONS: return 7;
+        case TAB_UPDATES: return 4;
         case TAB_ACH: return AchCount();
         case TAB_EXTRAS: return 3;
         case TAB_DEBUG: return 4;
@@ -1170,6 +1213,55 @@ void RowText(int32 tab, int32 row, CellText *t)
                     break;
             }
             break;
+        case TAB_UPDATES: {
+            UpdateStatus s;
+            Updater_GetStatus(&s);
+            switch (row) {
+                case 0:
+                    t->name  = "VERSION";
+                    t->count = 0;
+                    snprintf(t->value, cap, "%s", PORT_VERSION_LABEL);
+                    t->help = "This build. Cross looks for a newer one on GitHub (needs Wi-Fi).";
+                    break;
+                case 1:
+                    t->name = "UPDATE";
+                    t->help = "The newest release of the channel (BETAS) against this build.";
+                    switch (s.state) {
+                        case UPDATE_IDLE: snprintf(t->value, cap, "NOT CHECKED"); break;
+                        case UPDATE_CHECKING: snprintf(t->value, cap, "CHECKING..."); break;
+                        case UPDATE_CURRENT: snprintf(t->value, cap, "UP TO DATE"); break;
+                        case UPDATE_EMPTY: snprintf(t->value, cap, "NONE PUBLISHED"); break;
+                        case UPDATE_AVAILABLE:
+                            snprintf(t->value, cap, "%s", s.version);
+                            t->help = "A newer build: cross downloads and installs it, then the game starts again.";
+                            break;
+                        case UPDATE_DOWNLOADING:
+                            snprintf(t->value, cap, "DOWNLOADING %u%%", s.progress);
+                            t->help = "Cross cancels the download.";
+                            break;
+                        case UPDATE_VERIFYING: snprintf(t->value, cap, "VERIFYING"); break;
+                        case UPDATE_INSTALLING: snprintf(t->value, cap, "INSTALLING %u%%", s.progress); break;
+                        case UPDATE_DONE: snprintf(t->value, cap, "RESTARTING"); break;
+                        case UPDATE_ERROR:
+                            snprintf(t->value, cap, "FAILED");
+                            t->help = s.message;
+                            break;
+                    }
+                    t->count = s.state == UPDATE_AVAILABLE || s.state == UPDATE_DOWNLOADING ? 0 : 1;
+                    break;
+                case 2:
+                    t->name = "BETAS";
+                    onOff(Port::betas);
+                    t->help = "Offer betas too: newer, tested less. Off: stable releases only.";
+                    break;
+                case 3:
+                    t->name = "AUTO CHECK";
+                    onOff(Port::autoUpdate);
+                    t->help = "Look for a newer release when the game starts, and say so for a few seconds.";
+                    break;
+            }
+            break;
+        }
         case TAB_DEBUG:
             switch (row) {
                 case 0:
@@ -1234,6 +1326,31 @@ void ActivateRow(int32 tab, int32 row)
             }
             Port::Save();
             break;
+        case TAB_UPDATES: {
+            UpdateStatus s;
+            Updater_GetStatus(&s);
+            switch (row) {
+                case 0: Updater_Check(); break;
+                case 1:
+                    if (s.state == UPDATE_AVAILABLE)
+                        Updater_Download();
+                    else if (s.state == UPDATE_DOWNLOADING)
+                        Updater_Cancel();
+                    else if (!Updater_Busy() && s.state != UPDATE_DONE)
+                        Updater_Check();
+                    break;
+                case 2:
+                    Port::betas = !Port::betas;
+                    Port::Save();
+                    Updater_SetChannel(Port::betas);
+                    break;
+                case 3:
+                    Port::autoUpdate = !Port::autoUpdate;
+                    Port::Save();
+                    break;
+            }
+            break;
+        }
         case TAB_DEBUG:
             switch (row) {
                 case 0: VitaDev::gpu = !VitaDev::gpu; break;
@@ -1306,6 +1423,11 @@ void TabIcon(int32 tab, int32 cx, int32 cy, uint32 col)
             F(6, -6, 2, 4);
             F(-1, 1, 3, 3);
             F(-4, 4, 9, 2);
+            break;
+        case TAB_UPDATES:
+            F(-1, -7, 3, 8);
+            for (int32 i = 0; i < 4; ++i) F(-4 + i, 0 + i, 9 - 2 * i, 1);
+            F(-7, 5, 14, 2);
             break;
         case TAB_EXTRAS: {
             static const char *const kStar[13] = { "......X......", "......X......", ".....XXX.....", ".....XXX.....", "XXXXXXXXXXXXX",
@@ -1678,6 +1800,35 @@ void DrawDebugTab()
     }
 }
 
+// ---- UPDATES: the grid, then the chosen cell's help and the release notes (as the 3DS's UPDATES tab)
+
+void DrawUpdatesTab()
+{
+    const int32 y0 = HEADER_H + 18;
+    DrawGrid(TAB_UPDATES, y0, false);
+    const int32 y = GridBottom(TAB_UPDATES, y0) + 16, bh = FOOTER_Y - 12 - y;
+    Panel(M, y, W - 2 * M, bh, kNoteEdge, kNoteFill, 2);
+    CellText chosen;
+    RowText(TAB_UPDATES, sRow[TAB_UPDATES], &chosen);
+    Text(M + 20, y + 22, chosen.name, kAccent, F_BOLD);
+    Wrapped(M + 20, y + 48, chosen.help, kDim, W - 2 * M - 40, 1, 22, F_SMALL);
+    // the notes of the releases between this build and the newest (Update_ParseReleases), two columns of 42
+    static char notes[12289];
+    static char lines[48][43];
+    Updater_GetNotes(notes, sizeof(notes));
+    if (!notes[0])
+        return;
+    const unsigned count = Update_FormatNotes(notes, lines, 48);
+    const int32 top = y + 78, lineH = 22, perCol = (bh - 78 - 10) / lineH, colW = (W - 2 * M - 60) / 2;
+    Fill(M + 20, top - 12, W - 2 * M - 40, 1, kNoteEdge);
+    for (unsigned i = 0; i < count && (int32)i < 2 * perCol; ++i) {
+        const int32 col = (int32)i / perCol, row = (int32)i % perCol;
+        const bool head = lines[i][0] == UPDATE_NOTES_HEADING;
+        Text(M + 20 + col * (colW + 20), top + row * lineH, lines[i] + (head ? 1 : 0), head ? kAccent : kText, head ? F_BOLD : F_SMALL,
+             LEFT, colW);
+    }
+}
+
 // ---- EXTRAS > STAGES: a grid of three columns
 
 enum { PICK_TOP = HEADER_H + 54, PICK_ROW = 52, PICK_CELL_H = 44, PICK_VISIBLE_ROWS = (FOOTER_Y - 6 - PICK_TOP) / PICK_ROW };
@@ -1747,6 +1898,7 @@ void DrawMenu()
             case TAB_GAME: DrawGameTab(); break;
             case TAB_ACH: DrawAchievementsTab(); break;
             case TAB_OPTIONS: DrawGrid(TAB_OPTIONS, HEADER_H + 18, true); break;
+            case TAB_UPDATES: DrawUpdatesTab(); break;
             case TAB_EXTRAS: DrawGrid(TAB_EXTRAS, HEADER_H + 18, true); break;
             case TAB_DEBUG: DrawDebugTab(); break;
         }
@@ -1830,8 +1982,21 @@ void DrawFps()
     Text(x + 10, y + h / 2, line, sFps >= 58 ? kGreen : sFps >= 40 ? kGold : kRed, F_BOLD);
 }
 
+// UPDATES > AUTO CHECK found a newer build: said for a few seconds at the top (nothing installs by itself)
+SceInt64 sUpdateToastUntil;
+char sUpdateToast[48];
+
 void DrawToast()
 {
+    if (sUpdateToastUntil && sToastAch < 0) {
+        const int32 w = 560, h = 80, x = (W - w) / 2, y = 12;
+        Panel(x, y, w, h, kAccent, kPopFill, 1);
+        Text(x + 24, y + 26, "UPDATE AVAILABLE", kAccent, F_HEAD);
+        char line[96];
+        snprintf(line, sizeof(line), "%s: SELECT > UPDATES", sUpdateToast);
+        Text(x + 24, y + 56, line, kText, F_BOLD, LEFT, w - 48);
+        return;
+    }
     if (sToastAch < 0)
         return;
     const int32 w = 560, h = 80, x = (W - w) / 2, y = 12;
@@ -2061,10 +2226,38 @@ bool VitaUi::Paused() { return sOpen; }
 bool VitaUi::Frame()
 {
     ReadPad();
+#if !PORT_IS_RELEASE
+    if (sDebugKey) {
+        DEV_LOG("ui-keys: %X (menu %d, tab %d, row %d)", sDebugKey, (int)sOpen, sTab, sRow[sTab]);
+        sDebugKey = 0;
+    }
+#endif
     Port::ApplyExtras();
     if (!sReady)
         return false;
 
+    // UPDATES: a finished install starts the game again into the new build, two seconds after it is in
+    {
+        static SceInt64 doneAt;
+        UpdateStatus s;
+        Updater_GetStatus(&s);
+        if (s.state == UPDATE_DONE) {
+            if (!doneAt)
+                doneAt = NowUs();
+            else if (NowUs() - doneAt > 2000000)
+                Updater_Restart();
+        }
+        if (Updater_AutoPrompt() == UPDATE_PROMPT_ASK) {
+            snprintf(sUpdateToast, sizeof(sUpdateToast), "%s", s.version);
+            sUpdateToastUntil = NowUs() + 6000000;
+            Updater_AutoAnswer(false); // said once; the UPDATES tab keeps it
+            sDirty = true;
+        }
+        if (sUpdateToastUntil && NowUs() >= sUpdateToastUntil) {
+            sUpdateToastUntil = 0;
+            sDirty            = true;
+        }
+    }
     if (!sOpen) {
         if (sceneInfo.state != ENGINESTATE_LOAD) {
             PollItems();
@@ -2086,7 +2279,7 @@ bool VitaUi::Frame()
     }
     MenuInput();
     // the HUD's blinking labels on the GAME tab; the clock and the battery elsewhere
-    if (NowUs() - sLastRedraw > (sTab == TAB_GAME && !sPick ? 125000 : 1000000))
+    if (NowUs() - sLastRedraw > (sTab == TAB_GAME && !sPick ? 125000 : sTab == TAB_UPDATES ? 250000 : 1000000))
         sDirty = true;
     return true;
 }

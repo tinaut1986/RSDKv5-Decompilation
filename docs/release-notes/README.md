@@ -1,8 +1,28 @@
 # Release notes
 
-One file per tag: `vX.Y.Z.md`. The release workflow (`.github/workflows/build-release.yml`) copies it into the GitHub
-release body between `<!-- mania-notes -->` markers, and the console's updater shows it (UPDATES tab, WHAT'S NEW)
-before the player installs.
+One file per tag, named after the full tag (`v0.4.14.md`, `3ds-v0.4.15.md`, `vita-v0.4.16.md`). The release workflow
+(`.github/workflows/build-release.yml`) copies it into the GitHub release body between `<!-- mania-notes -->` markers,
+and the consoles' updaters show it (UPDATES tab) before the player installs.
+
+## Tags: one version counter, three kinds
+
+| Tag | Ships | Release page holds |
+|---|---|---|
+| `vX.Y.Z` | both platforms | the 3DS CIA (and the video converter) and the Vita VPK |
+| `3ds-vX.Y.Z` | the 3DS only | the CIA and the video converter |
+| `vita-vX.Y.Z` | the PS Vita only | the VPK |
+
+All three share **one** version counter, as in `../mzm`: a number is used once, by whichever kind of tag needs it
+(`v0.4.14`, then `vita-v0.4.15`, then `v0.4.16`). Each platform's updater takes the general tags and its own and
+never sees the other's (`Update_TagVersion` in `RSDKv5/RSDK/Dev/CTR/UpdateManifest.cpp`; host test
+`tools/update-manifest-test/run.sh`), so a Vita-only release is never offered to a 3DS and its notes never show there.
+A platform's version numbers therefore have gaps; that is expected. `tools/version.sh` reads all three kinds.
+
+A general release's notes are read on both consoles: say which platform a line is about when it is not both
+("- Vita: ...").
+
+3DS builds up to v0.4.13 only know `vX.Y.Z` tags (they skip the others) and look for `sonic-mania-3ds-vX.Y.Z.cia`:
+v0.4.14, the first release with the Vita, is a general one, so they hear of it.
 
 - 3 to 6 short lines, each starting with `- `. Plain text for the player, in English, under ~2.5 KB. The updater
   draws it in a 42-column text view: no tables, links or images.

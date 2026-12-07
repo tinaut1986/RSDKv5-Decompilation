@@ -1,7 +1,7 @@
-// Reading GitHub's release list for the updater (Updater.cpp): which release of the channel is newest, its CIA or
-// 3DSX asset and digest, the notes between this build and it. From ../zelda-tmc-3ds (platform/3ds/source/
-// update_manifest.c), same rules: keep fixes in step with it.
-#ifdef __3DS__
+// Reading GitHub's release list for the updater (Updater.cpp on the 3DS, Dev/Vita/VitaUpdater.cpp on the Vita): which
+// release of the channel is newest, its CIA, 3DSX or VPK asset and digest, the notes between this build and it. From
+// ../zelda-tmc-3ds (platform/3ds/source/update_manifest.c), same rules: keep fixes in step with it.
+#if defined(__3DS__) || defined(__vita__)
 
 #include "RSDK/Dev/CTR/UpdateManifest.hpp"
 #include <jansson.h>
@@ -13,10 +13,20 @@
 /* rank orders the pre-releases of one number: a dev build (1) comes before its beta or an
  * upstream -En (2); the plain X.Y.Z comes after all of them. */
 typedef struct Version { unsigned part[3], experiment, rank; bool pre; } Version;
+const char *Update_TagVersion(const char *tag) {
+  static const char own[] = UPDATE_PLATFORM "-";
+  if (!tag) return NULL;
+  if (!strncmp(tag, own, sizeof(own) - 1)) tag += sizeof(own) - 1;
+  if (*tag++ != 'v') return NULL; // "vita-v1.2.3" on a 3DS: not ours
+  return isdigit((unsigned char)*tag) ? tag : NULL;
+}
+// A tag ("v1.2.3", "3ds-v1.2.3") or a build's own version ("1.2.3-dev.4+hash", no "v").
 static bool parse_version(const char *s, Version *v) {
   memset(v, 0, sizeof(*v));
   if (!s) return false;
-  if (*s == 'v') s++;
+  const char *tag = Update_TagVersion(s);
+  if (tag) s = tag;
+  else if (!isdigit((unsigned char)*s)) return false; // another platform's tag fails below ("3ds-..." on the Vita)
   for (int i = 0; i < 3; i++) {
     if (!isdigit((unsigned char)*s)) return false;
     unsigned n = 0; int digits = 0;
@@ -85,9 +95,14 @@ static bool candidate(json_t *o, int pre, bool homebrew, UpdateRelease *out) {
       (pre >= 0 && json_is_true(json_object_get(o, "prerelease")) != (pre != 0))) return false;
   char tag[48];
   if (!text(o, "tag_name", tag, sizeof(tag)) || !Update_ValidVersion(tag)) return false;
-  const char *v = tag[0] == 'v' ? tag + 1 : tag;
+  const char *v = Update_TagVersion(tag);
   char name[96], expected[512];
-  snprintf(name, sizeof(name), "sonic-mania-3ds-v%s.%s", v, homebrew ? "3dsx" : "cia");
+#if defined(__vita__)
+  (void)homebrew;
+  snprintf(name, sizeof(name), "sonic-mania-" UPDATE_PLATFORM "-v%s.vpk", v);
+#else
+  snprintf(name, sizeof(name), "sonic-mania-" UPDATE_PLATFORM "-v%s.%s", v, homebrew ? "3dsx" : "cia");
+#endif
   snprintf(expected, sizeof(expected), "%s/%s", tag, name); // after the repository part (download_path)
   json_t *assets = json_object_get(o, "assets"), *a; size_t i; bool found = false;
   if (!json_is_array(assets)) return false;
@@ -100,7 +115,7 @@ static bool candidate(json_t *o, int pre, bool homebrew, UpdateRelease *out) {
     json_t *s = json_object_get(a, "size");
     if (!json_is_integer(s) || json_integer_value(s) < 4096 || json_integer_value(s) > UPDATE_MAX_FILE) return false;
     for (int j = 7; j < 71; j++) if (!isxdigit((unsigned char)digest[j])) return false;
-    memset(out, 0, sizeof(*out)); strcpy(out->version, tag); strcpy(out->url, url);
+    memset(out, 0, sizeof(*out)); snprintf(out->version, sizeof(out->version), "v%s", v); strcpy(out->url, url);
     for (int j = 0; j < 64; j++) out->sha256[j] = tolower((unsigned char)digest[j + 7]);
     json_t *body = json_object_get(o, "body");
     if (json_is_string(body)) snprintf(out->notes, sizeof(out->notes), "%s", json_string_value(body));
