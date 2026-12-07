@@ -33,25 +33,28 @@ struct Vertex {
 
 const char *const kVertex = "void main(float2 aPos, float2 aUv, float4 aBounds, float4 aColor, uniform float4 uScreen,\n"
                             "          out float4 oPos : POSITION, out float2 oUv : TEXCOORD0, out float4 oBounds : TEXCOORD1,\n"
-                            "          out float4 oColor : TEXCOORD2, out float oY : TEXCOORD3)\n"
+                            "          out half4 oColor : TEXCOORD2, out float oY : TEXCOORD3)\n"
                             "{\n"
                             "    oPos    = float4(aPos.x * uScreen.x + uScreen.z, aPos.y * uScreen.y + uScreen.w, 0.5f, 1.0f);\n"
                             "    oUv     = aUv;\n"
                             "    oBounds = aBounds;\n"
-                            "    oColor  = aColor;\n"
+                            "    oColor  = (half4)aColor;\n"
                             "    oY      = aPos.y;\n"
                             "}\n";
 
 // The palette of the fragment's screen line: `lines` holds each line's bank (0-7), `pal` the 8 banks of 256 colours.
+// Colours are `half` (FP16) in every program, positions and texel addresses `float`: tile numbers and 1024-texel sheet
+// coordinates need FP32 (FP16 is exact only up to 2048). Measured on the PCH-1000 with `gputime` (docs/vita.md):
+// FP16 colours take 2-3% off the picture's GPU time and 7% off the display pass; `fixed` (FX10) was 15% slower.
 // The vertex colour's rgb is white (the colour as it is) or black (its complement: INK_SUB, see SubColours).
 #define PALETTE_LOOKUP                                                                                                                               \
     "    float bank = tex2D(lines, float2(vY * (1.0f / 1024.0f), 0.5f)).x;\n"                                                                  \
-    "    float4 c = tex2D(pal, float2(idx * (255.0f / 256.0f) + 0.5f / 256.0f, bank * (255.0f / 8.0f) + 0.5f / 8.0f));\n"                           \
-    "    return float4(abs((1.0f - vColor.rgb) - c.rgb), vColor.a);\n"
+    "    half4 c = tex2D(pal, float2(idx * (255.0f / 256.0f) + 0.5f / 256.0f, bank * (255.0f / 8.0f) + 0.5f / 8.0f));\n"                           \
+    "    return half4(abs((1 - vColor.rgb) - c.rgb), vColor.a);\n"
 
 // Sprite sheets: the index at the source pixel (wrapped by uSheet.xy, the deformed sprites' masks), none outside the
 // source rectangle; index 0 is transparent.
-const char *const kSheetF = "float4 main(float2 vUv : TEXCOORD0, float4 vBounds : TEXCOORD1, float4 vColor : TEXCOORD2, float vY : TEXCOORD3,\n"
+const char *const kSheetF = "half4 main(float2 vUv : TEXCOORD0, float4 vBounds : TEXCOORD1, half4 vColor : TEXCOORD2, float vY : TEXCOORD3,\n"
                             "            uniform sampler2D sheet : TEXUNIT0, uniform sampler2D pal : TEXUNIT1, uniform sampler2D lines : TEXUNIT2,\n"
                             "            uniform float4 uSheet) : COLOR\n"
                             "{\n"
@@ -66,7 +69,7 @@ const char *const kSheetF = "float4 main(float2 vUv : TEXCOORD0, float4 vBounds 
 // Tile layers: the layer pixel (wrapped by uWrap.xy) -> its tile in the layout (16-bit entries as two bytes; 0xFFFF
 // is no tile unless uWrap.z is 0, as the rotozoom draw reads it) -> the tile's pixel in the tileset (4096 tiles of
 // 16x16, the flipped copies included, 64 a row of a 1024x1024 texture).
-const char *const kLayerF = "float4 main(float2 vUv : TEXCOORD0, float4 vColor : TEXCOORD2, float vY : TEXCOORD3,\n"
+const char *const kLayerF = "half4 main(float2 vUv : TEXCOORD0, half4 vColor : TEXCOORD2, float vY : TEXCOORD3,\n"
                             "            uniform sampler2D layout : TEXUNIT0, uniform sampler2D pal : TEXUNIT1, uniform sampler2D lines : TEXUNIT2,\n"
                             "            uniform sampler2D tiles : TEXUNIT3, uniform float4 uWrap, uniform float4 uLayout) : COLOR\n"
                             "{\n"
@@ -86,7 +89,7 @@ const char *const kLayerF = "float4 main(float2 vUv : TEXCOORD0, float4 vColor :
                             "    if (idx < 0.5f / 255.0f)\n"
                             "        discard;\n" PALETTE_LOOKUP "}\n";
 
-const char *const kColorF = "float4 main(float4 vColor : TEXCOORD2) : COLOR\n"
+const char *const kColorF = "half4 main(half4 vColor : TEXCOORD2) : COLOR\n"
                             "{\n"
                             "    return vColor;\n"
                             "}\n";
@@ -1320,7 +1323,7 @@ const char *const kScene3DV =
     "          uniform float4 uScreen, uniform float4 uWrow[3], uniform float4 uNrow, uniform float4 uLerp, uniform float4 uScr,\n"
     "          uniform float4 uOrtho, uniform float4 uBand, uniform float4 uLit, uniform float4 uDif, uniform float4 uDifs,\n"
     "          uniform float4 uSpcs, uniform float4 uColor,\n"
-    "          out float4 oPos : POSITION, out float4 oColor : TEXCOORD2)\n"
+    "          out float4 oPos : POSITION, out half4 oColor : TEXCOORD2)\n"
     "{\n"
     "    float4 p = float4(aPosA * uLerp.y + aPosB * uLerp.x, 1.0f);\n"
     "    float3 nr = aNrmA * uLerp.y + aNrmB * uLerp.x;\n"
@@ -1334,7 +1337,7 @@ const char *const kScene3DV =
     "    float3 spec = clamp(uSpcs.rgb * (n * abs(n)), 0.0f, 255.0f);\n"
     "    float3 c = lerp(uColor.rgb, aColor.rgb * 255.0f, uColor.w);\n"
     "    float3 col = clamp(spec + c * (uLit.x * n + uDif.rgb) * uDifs.rgb, 0.0f, 255.0f);\n"
-    "    oColor = float4(col * (1.0f / 255.0f), uLit.w);\n"
+    "    oColor = (half4)float4(col * (1.0f / 255.0f), uLit.w);\n"
     "}\n";
 
 struct Model3D {

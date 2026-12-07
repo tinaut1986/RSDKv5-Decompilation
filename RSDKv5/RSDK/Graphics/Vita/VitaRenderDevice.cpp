@@ -37,16 +37,16 @@ const char *const kPresentV = "void main(float2 aPos, float2 aUv, out float4 oPo
                               "    oPos = float4(aPos, 0.5f, 1.0f);\n"
                               "    oUv  = aUv;\n"
                               "}\n";
-const char *const kPresentF = "float4 main(float2 vUv : TEXCOORD0, uniform sampler2D tex : TEXUNIT0, uniform float4 uSize, uniform float4 uSharp,\n"
+const char *const kPresentF = "half4 main(float2 vUv : TEXCOORD0, uniform sampler2D tex : TEXUNIT0, uniform float4 uSize, uniform float4 uSharp,\n"
                               "            uniform float4 uMul) : COLOR\n"
                               "{\n"
                               "    if (any(vUv < 0.0f) || any(vUv > 1.0f))\n"
-                              "        return float4(0.0f, 0.0f, 0.0f, 1.0f);\n"
+                              "        return half4(0, 0, 0, 1);\n"
                               "    float2 t = vUv * uSize.xy - 0.5f;\n"
                               "    float2 i = floor(t);\n"
                               "    float2 f = clamp((t - i - 0.5f) * uSharp.xy + 0.5f, 0.0f, 1.0f);\n"
-                              "    float4 c = tex2D(tex, (i + f + 0.5f) * uSize.zw);\n"
-                              "    return float4(c.rgb * uMul.rgb, 1.0f);\n"
+                              "    half4 c = tex2D(tex, (i + f + 0.5f) * uSize.zw);\n"
+                              "    return half4(c.rgb * (half3)uMul.rgb, 1);\n"
                               "}\n";
 
 // Video frames: the decoder's Y, U and V planes as three 8-bit textures (chroma at its own size, filtered), converted
@@ -62,9 +62,9 @@ const char *const kYuvF = "float4 main(float2 vUv : TEXCOORD0, uniform sampler2D
                           "}\n";
 
 // The pause menu, the loading box and the FPS counter (VitaUi's 480x272 canvas) over the picture, 2x, blended.
-const char *const kOverlayF = "float4 main(float2 vUv : TEXCOORD0, uniform sampler2D tex : TEXUNIT0) : COLOR\n"
+const char *const kOverlayF = "half4 main(float2 vUv : TEXCOORD0, uniform sampler2D tex : TEXUNIT0) : COLOR\n"
                               "{\n"
-                              "    return tex2D(tex, vUv);\n"
+                              "    return (half4)tex2D(tex, vUv);\n"
                               "}\n";
 
 struct PresentVertex {
@@ -531,10 +531,12 @@ void RenderDevice::FlipScreen()
             const unsigned long long *st = VitaDev::stageUs;
             snprintf(line, sizeof(line),
                      "%.1f fps (+%.1f not drawn), %u of %u frames on the GPU (refused: %s), scene %s; ms a frame: game %.2f (update %.2f, draw %.2f: 3D models %.2f, "
-                     "3D scenes %.2f, sort %.2f; %llu faces in %llu scenes, modes %llx), present %.2f, gpu wait+flip %.2f",
+                     "3D scenes %.2f, sort %.2f; %llu faces in %llu scenes, modes %llx), present %.2f, gpu wait+flip %.2f; gpu %.2f + show %.2f (gputime %d, %d MHz, scale %d)",
                      frames * 1e6 / (double)(now - since), sSkipped * 1e6 / (double)(now - since), gpuFrames, frames, refused, entry ? entry->name : "-", sumGame / 1000.0 / frames,
                      st[VitaDev::STAGE_UPDATE] / 1000.0 / frames, st[VitaDev::STAGE_DRAW] / 1000.0 / frames, st[VitaDev::STAGE_ADDMODEL] / 1000.0 / frames,
-                     st[VitaDev::STAGE_SCENE3D] / 1000.0 / frames, st[VitaDev::STAGE_SORT3D] / 1000.0 / frames, VitaDev::faces3D / frames, VitaDev::scenes3D / frames, VitaDev::modes3D, sumPresent / 1000.0 / frames, sumEnd / 1000.0 / frames);
+                     st[VitaDev::STAGE_SCENE3D] / 1000.0 / frames, st[VitaDev::STAGE_SORT3D] / 1000.0 / frames, VitaDev::faces3D / frames, VitaDev::scenes3D / frames, VitaDev::modes3D, sumPresent / 1000.0 / frames, sumEnd / 1000.0 / frames,
+                     st[VitaDev::STAGE_GPU] / 1000.0 / frames, st[VitaDev::STAGE_GPUSHOW] / 1000.0 / frames, (int)VitaDev::gpuTime, scePowerGetGpuClockFrequency(),
+                     Port::scale);
             memset(VitaDev::stageUs, 0, sizeof(VitaDev::stageUs));
             VitaDev::faces3D = VitaDev::scenes3D = VitaDev::modes3D = 0;
             VitaDev::Log("perf: %s", line);
