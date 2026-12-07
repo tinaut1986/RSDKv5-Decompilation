@@ -7,6 +7,12 @@ It installs as its own application, **Sonic Mania 3DS**, and keeps its data and 
 `sdmc:/3ds/Sonic Mania 3DS/`. Downloads are on this repository's
 [releases](https://github.com/tinaut1986/RSDKv5-Decompilation/releases). The project is in beta.
 
+> **PS Vita: first beta, still in testing.** The same engine now runs on the PS Vita, drawn by the Vita's GPU at
+> 60 fps: [vita-v0.5.0](https://github.com/tinaut1986/RSDKv5-Decompilation/releases/tag/vita-v0.5.0). Install
+> `sonic-mania-vita-v0.5.0.vpk` with VitaShell and put `Data.rsdk` from your copy of the game in `ux0:data/SonicMania/`.
+> SELECT opens the pause menu (options, achievements, updates). Expect rough edges; reports are welcome in the
+> [issues](https://github.com/tinaut1986/RSDKv5-Decompilation/issues).
+
 No game data is distributed with this project. You need your own copy of Sonic Mania: its `Data.rsdk` file.
 
 **Do not use this project to pirate Sonic Mania or any other Retro Engine game.** The Retro Engine and Sonic Mania
