@@ -90,7 +90,7 @@ you own Sonic Mania Plus. It can be changed later in OPTIONS > PLUS (from the ne
 
 ## PS Vita (beta)
 
-The same engine also runs on the **PS Vita** (since `vita-v0.4.14`), drawn by the Vita's own GPU. Install
+The same engine also runs on the **PS Vita** (since `vita-v0.5.0`), drawn by the Vita's own GPU. Install
 `sonic-mania-vita-vX.Y.Z.vpk` from the releases with VitaShell and put `Data.rsdk` in `ux0:data/SonicMania/`. SELECT
 opens the pause menu (options, achievements, extras, updates); its UPDATES tab installs later versions the same way as
 on the 3DS. Notes for developers: [docs/vita.md](docs/vita.md).
