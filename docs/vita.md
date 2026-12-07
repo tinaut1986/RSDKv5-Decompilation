@@ -117,6 +117,10 @@ relocations, "Invalid relocation type 25"). The release workflow does the same i
 (`~/.cache/mania-vita/<checkout>`): `/mnt` is slow. `platforms/Vita.cmake` drops every `/CTR/` source but the recorded frame (`GpuFrame.cpp`, `GpuScene3D.cpp`).
 
 Title ID `SMNA00001`, data folder `ux0:data/SonicMania/` (`Data.rsdk`, `Settings.ini`, `log.txt`, `debug/`).
+SonicMastr's earlier port is `MANIA0001` with `ux0:data/Mania/`: as on the 3DS with SaturnSH2x2's
+(`Dev/CTR/Upstream.cpp`, built for both), its `Data.rsdk` is read in place when ours is missing, and its saves
+(`*.bin`) are offered once at boot when ours has no `SaveData.bin` (answer in `save-import.txt`). Checked 2026-12-07
+on the PCH-1000 with its 1.1: the same `SaveData.bin` loads in both, and the import copied it.
 
 ## Without the console: Vita3K
 

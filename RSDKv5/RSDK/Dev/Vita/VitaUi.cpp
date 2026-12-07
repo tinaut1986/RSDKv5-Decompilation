@@ -1921,8 +1921,9 @@ void DrawAsk()
     int32 y = by + 92;
     for (int32 i = 0; i < sAskLineCount; ++i) y += Wrapped(bx + 40, y, sAskLines[i], kText, bw - 80, 4, lineH, F_BODY) * lineH + 10;
     const int32 btnW = 280, btnH = 50, btnY = by + bh - btnH - 24;
-    for (int32 b = 0; b < 2; ++b) {
-        const int32 x = W / 2 + (b ? 12 : -12 - btnW);
+    const int32 buttons = sAskNo ? 2 : 1; // no second answer: one button in the middle
+    for (int32 b = 0; b < buttons; ++b) {
+        const int32 x = buttons == 1 ? W / 2 - btnW / 2 : W / 2 + (b ? 12 : -12 - btnW);
         const bool on = sAskChoice >= 0 && (b == 0) == (sAskChoice == 1);
         Cell(x, btnY, btnW, btnH, b ? 1 : 0, on);
         const Hint h[] = { { b ? BTN_CIRCLE : BTN_CROSS, b ? BTN_CIRCLE : BTN_CROSS, b ? sAskNo : sAskYes } };
@@ -2440,7 +2441,7 @@ int VitaUi::Ask(const char *title, const char *const *lines, int lineCount, cons
             answer = 1, waitFor = sPressed & SCE_CTRL_CROSS, waitTouch = tap == HIT_YES;
             sAskChoice = 1, sDirty = true;
         }
-        else if ((sPressed & SCE_CTRL_CIRCLE) || tap == HIT_NO) {
+        else if (no && ((sPressed & SCE_CTRL_CIRCLE) || tap == HIT_NO)) {
             answer = 0, waitFor = sPressed & SCE_CTRL_CIRCLE, waitTouch = tap == HIT_NO;
             sAskChoice = 0, sDirty = true;
         }
