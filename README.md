@@ -1,11 +1,18 @@
-# Sonic Mania 3DS
+# Sonic Mania for 3DS and PS Vita
 
-Nintendo 3DS port of *Sonic Mania*, built on the RSDKv5 decompilation, aimed at running well on the **Old 3DS and
-2DS** as well as the New 3DS: the game is drawn by the console's GPU instead of the CPU.
+Ports of *Sonic Mania* to the **Nintendo 3DS** and the **PS Vita**, built on the RSDKv5 decompilation. On both
+consoles the game is drawn by the GPU instead of the CPU: on the 3DS it runs on the **Old 3DS and 2DS** as well as the
+New 3DS, on the Vita at 60 fps, Special Stages included.
 
-It installs as its own application, **Sonic Mania 3DS**, and keeps its data and saves in
-`sdmc:/3ds/Sonic Mania 3DS/`. Downloads are on this repository's
-[releases](https://github.com/tinaut1986/RSDKv5-Decompilation/releases). The project is in beta.
+| | Nintendo 3DS | PS Vita |
+|---|---|---|
+| Package | CIA, installs as **Sonic Mania 3DS** | VPK, installs as **Sonic Mania** (`SMNA00001`) |
+| Data and saves | `sdmc:/3ds/Sonic Mania 3DS/` | `ux0:data/SonicMania/` |
+| Install with | FBI (or the release's QR code) | VitaShell |
+| State | beta, stable releases since v0.2 | beta (first one: `vita-v0.5.0`) |
+
+Downloads are on this repository's [releases](https://github.com/tinaut1986/RSDKv5-Decompilation/releases). A release
+holds the 3DS's files, the Vita's or both: its title says which.
 
 No game data is distributed with this project. You need your own copy of Sonic Mania: its `Data.rsdk` file.
 
@@ -20,12 +27,25 @@ their work.
 * [RSDKModding/Sonic-Mania-Decompilation](https://github.com/RSDKModding/Sonic-Mania-Decompilation): the game's code.
 * [SaturnSH2x2/RSDKv5-Decompilation](https://github.com/SaturnSH2x2/RSDKv5-Decompilation/tree/3ds-main): the New 3DS
   port this one started from. It has since diverged: its own application, a GPU renderer, bottom screen and tools.
+* SonicMastr's earlier PS Vita port, whose platform code was the reference for the Vita's; this one has its own GPU
+  renderer.
 
 ## Features
 
-* **GPU renderer** (citro3d): tile layers, sprites, the Special Stages' 3D scenes, rotozoom layers and the masked and
-  tinted inks are drawn by the GPU; the original software renderer stays as reference and fallback (DEBUG >
-  RENDERER in debug builds).
+On both consoles:
+
+* **GPU renderer**: tile layers, sprites, the Special Stages' 3D scenes, rotozoom layers and the masked and tinted inks
+  are drawn by the GPU; the original software renderer stays as reference and fallback (DEBUG > RENDERER in debug
+  builds).
+* **In-game updates** from this repository's releases, checked against a SHA-256 digest (see [Updates](#updates)).
+* **Achievements**: the PC game's 18 achievements, kept with the saves: a list with each one's description and unlock
+  date, and the unlock notice with a sound.
+* **Sonic Mania Plus** (Mighty, Ray, Encore mode), off by default (see below).
+* Debug builds (the beta releases) add a DEBUG tab with frame timings, renderer statistics and switches.
+
+### Nintendo 3DS
+
+* GPU renderer on citro3d.
 * **Stereoscopic 3D**: the layers are set in depth by their parallax, with the HUD in front; the Special Stages' models
   too. Lower the 3D slider for the flat picture.
 * **Frame pacing** for the Old 3DS: AUTO skips a late picture, 30 FPS draws every other one, OFF draws them all (the
@@ -37,16 +57,35 @@ their work.
   * OPTIONS: frames (AUTO, 30 FPS, OFF), an FPS counter on the top screen, the game's HUD hidden while the GAME tab
     shows it, Sonic Mania Plus, and colour themes (MANIA, which mixes the game's four colours on filled,
     cut-corner panels, MANIA OUTLINE, and five more).
-  * ACHIEVEMENTS: the PC game's 18 achievements, kept on the SD card: a list with each one's description and unlock
-    date; the unlock notice on the top screen (the game's own) or the bottom one, with a sound.
+  * ACHIEVEMENTS, with the unlock notice on the top screen (the game's own) or the bottom one.
   * UPDATES: in-app updates with a STABLE and a + BETAS channel.
   * A loading box with the step, the file and a bar while the game loads.
 * The bottom screen's text follows the language chosen in the game (English, French, Italian, German, Spanish,
   Japanese).
-* Debug builds (the beta releases) add a DEBUG tab: frame timings, renderer statistics, switches and an FTP server
-  with a remote control (scene jumps, screenshots, recorded runs).
+* The debug builds' FTP server with a remote control (scene jumps, screenshots, recorded runs).
+
+### PS Vita
+
+* GPU renderer on SceGxm, with the CPU, bus and GPU clocks raised: 60 fps in the stages and the Special Stages.
+* **Pause menu** on SELECT, over the game (the 3DS's bottom screen, on the Vita's screen), driven with the buttons or
+  the touch screen:
+  * GAME: the stage, the characters, time, score, rings and lives with the game's HUD art, the chaos emeralds and the
+    item boxes picked up.
+  * ACHIEVEMENTS.
+  * OPTIONS: an FPS counter, the scaling, the camera, Sonic Mania Plus, the EXTRAS tab, the intro video and FRAME SKIP.
+  * UPDATES: version, update, betas, check at start, and the notes of what is new.
+  * EXTRAS (when turned on): immortal, air jump (hold triangle) and a stage select.
+* **Scaling**: SHARP (even pixels with soft edges), SMOOTH, PIXEL, and two pixel-perfect ones, one game pixel to one
+  screen pixel at 960x544 or two at 480x272 (x2), which fill the screen in the stages and show more around the player.
+  Menus stay 424x240.
+* **FRAME SKIP**: when a frame cannot be drawn in time the game keeps its full speed and skips drawing it (pixel
+  perfect at 960x544 needs it).
+* **Camera**: AHEAD moves the view ahead of the player at high speed; CLASSIC is the game's own.
+* The game's own videos play as they are (decoded with the Vita's NEON): no conversion needed.
 
 ## Installation
+
+### Nintendo 3DS
 
 1. Install the CIA from the latest release with FBI (or scan the QR code in the release). There is no 3DSX release:
    from the Homebrew Launcher the game does not get enough memory.
@@ -66,12 +105,11 @@ runs, silent. It is Nintendo's, so it is never part of a download.
 
 **Videos** (the intro and the endings): the game's own are 1024x512, too heavy for an Old 3DS, which shows only a few
 frames a second of them (the game says so under the picture: the game is not broken). Convert them once on a PC (about
-a minute) with the converter: `sonic-mania-3ds-video-converter-vX.Y.Z.zip` on each release's page (or the `tools`
+a minute) with the converter: `sonic-mania-3ds-video-converter-vX.Y.Z.zip` on each 3DS release's page (or the `tools`
 folder of this repository). Unzip it and double-click `convert-videos.bat` on Windows, or run `convert-videos.sh` on
-Linux and macOS. A
-window opens (in the PC's language, or the one picked in it): choose your `Data.rsdk` (it finds Steam's) and what to
-make, and follow the bar. The launchers check for Python 3 and ffmpeg and offer to install what is missing (with winget
-on Windows, with the system's package manager on Linux and Homebrew on macOS).
+Linux and macOS. A window opens (in the PC's language, or the one picked in it): choose your `Data.rsdk` (it finds
+Steam's) and what to make, and follow the bar. The launchers check for Python 3 and ffmpeg and offer to install what is
+missing (with winget on Windows, with the system's package manager on Linux and Homebrew on macOS).
 
 It makes either a `Video` folder, to copy into `sdmc:/3ds/Sonic Mania 3DS/` (about 12 MB), or a copy of `Data.rsdk`
 with the converted videos inside it (about 44 MB smaller), to put on the SD card in place of the original. In a
@@ -82,26 +120,43 @@ python3 tools/convert-videos.py "path/to/Data.rsdk" Video
 python3 tools/convert-videos.py "path/to/Data.rsdk" --pack Data-3ds.rsdk
 ```
 
-OPTIONS > VIDEOS shows how many are converted.
+OPTIONS > VIDEOS shows how many are converted. The Vita does not need them.
+
+### PS Vita
+
+Needs a Vita with HENkaku or Ensō and VitaShell.
+
+1. Copy `sonic-mania-vita-vX.Y.Z.vpk` from the latest Vita release to the Vita and install it with VitaShell.
+2. Copy `Data.rsdk` from your copy of Sonic Mania to:
+
+```text
+ux0:data/SonicMania/
+```
+
+The options are kept in `port-settings.ini` there, the game's own settings and saves next to it.
+
+### Sonic Mania Plus
 
 **Sonic Mania Plus** (Mighty, Ray, Encore mode) is off by default, as the decompilation's license asks of every build
 given to anyone. When the game data has the Plus content, the first start asks whether to turn it on; do so only if
-you own Sonic Mania Plus. It can be changed later in OPTIONS > PLUS (from the next start).
-
-## PS Vita (beta)
-
-The same engine also runs on the **PS Vita** (since `vita-v0.5.0`), drawn by the Vita's own GPU. Install
-`sonic-mania-vita-vX.Y.Z.vpk` from the releases with VitaShell and put `Data.rsdk` in `ux0:data/SonicMania/`. SELECT
-opens the pause menu (options, achievements, extras, updates); its UPDATES tab installs later versions the same way as
-on the 3DS. Notes for developers: [docs/vita.md](docs/vita.md).
+you own Sonic Mania Plus. It can be changed later in OPTIONS (SONIC MANIA PLUS), from the next start.
 
 ## Updates
 
-Open **UPDATES**, pick the **STABLE** or **+ BETAS** channel and install. The notes show every release between the
-installed version and the one offered. Save your game first: the application restarts after an update. The CIA is
-checked against a SHA-256 digest before it replaces the installed one; Wi-Fi is required.
+Both consoles update themselves from the releases (Wi-Fi required). Save your game first: the game starts again after
+an update. The notes show every release between the installed version and the one offered.
+
+* **3DS**: open the **UPDATES** tab on the bottom screen, pick the **STABLE** or **+ BETAS** channel and install. The
+  CIA is checked against its SHA-256 digest before it replaces the installed one.
+* **PS Vita**: SELECT > **UPDATES**. Cross on VERSION looks for a newer one, cross on UPDATE downloads and installs it
+  (BETAS offers betas too; AUTO CHECK looks at every start and says so for a few seconds, nothing installs by itself).
+  The VPK is checked against its SHA-256 digest, its files replace the installed ones and the game starts again.
+
+Each console is offered only the releases made for it: a release for both, or one for that console alone.
 
 ## Building
+
+### Nintendo 3DS
 
 Requirements: devkitPro with devkitARM, libctru, citro2d, citro3d and the 3DS portlibs the updater needs (curl,
 mbedTLS, jansson, zlib), plus `3ds-libtheora` (the build script can use an unpacked copy in `.deps/`).
@@ -113,11 +168,24 @@ DEV_TOOLS=0 ./build_3ds.sh --cia    # without the dev tools
 ./build_3ds.sh --install <3ds-ip>   # build, upload and install over the running game (dev builds)
 ```
 
+### PS Vita
+
+Requirements: [VitaSDK](https://vitasdk.org) with its `sdl2`, `libogg`, `libvorbis`, `libtheora`, `curl`, `openssl`,
+`zstd` and `zlib` packages. Two libraries are built from source into `.deps/vita` first:
+
+```sh
+bash tools/vita/build-jansson.sh    # required: VitaSDK's jansson is built with -fPIC, which the Vita's linker refuses
+bash tools/vita/build-libtheora.sh  # optional: the video decoder with its NEON code
+./build_vita.sh                     # build/vita/SonicMania.vpk (on Windows it runs itself in WSL)
+```
+
+### Releases
+
 A tag builds and publishes a release (`.github/workflows/build-release.yml`): `vX.Y.Z` for both consoles,
-`3ds-vX.Y.Z` or `vita-vX.Y.Z` for one ([docs/release-notes](docs/release-notes/README.md)). The Vita build:
-`./build_vita.sh` (VitaSDK; see [docs/vita.md](docs/vita.md)). Contributor and workflow notes
-are in [CLAUDE.md](CLAUDE.md) and [docs/PLAN.md](docs/PLAN.md), the renderer's in
-[docs/gpu-renderer.md](docs/gpu-renderer.md), release notes in [docs/release-notes](docs/release-notes).
+`3ds-vX.Y.Z` for the 3DS only, `vita-vX.Y.Z` for the Vita only, all with one version counter
+([docs/release-notes](docs/release-notes/README.md)). Contributor and workflow notes are in [CLAUDE.md](CLAUDE.md) and
+[docs/PLAN.md](docs/PLAN.md), the renderers' in [docs/gpu-renderer.md](docs/gpu-renderer.md) and
+[docs/vita.md](docs/vita.md).
 
 ## Credits
 
@@ -126,7 +194,8 @@ are in [CLAUDE.md](CLAUDE.md) and [docs/PLAN.md](docs/PLAN.md), the renderer's i
   Sonic Mania.
 * [SaturnSH2x2](https://github.com/SaturnSH2x2): the original Nintendo 3DS port.
 * SonicMastr: the earlier PS Vita port, whose platform code was the reference for this one's.
-* [tinaut1986](https://github.com/tinaut1986): this port (GPU renderer, Old 3DS work, bottom screen, updater).
+* [tinaut1986](https://github.com/tinaut1986): these ports (GPU renderers, Old 3DS work, bottom screen, the Vita port,
+  updaters).
 
 ## License
 
