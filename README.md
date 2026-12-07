@@ -83,6 +83,13 @@ On both consoles:
 * **Camera**: AHEAD moves the view ahead of the player at high speed; CLASSIC is the game's own.
 * The game's own videos play as they are (decoded with the Vita's NEON): no conversion needed.
 
+Screenshots taken on a PS Vita (PCH-1000):
+
+| | |
+|---|---|
+| ![Green Hill Zone at 60 fps](docs/images/vita-green-hill.png) | ![Special Stage 1](docs/images/vita-special-stage.png) |
+| ![The pause menu's OPTIONS tab](docs/images/vita-menu-options.png) | ![The pause menu's ACHIEVEMENTS tab](docs/images/vita-menu-achievements.png) |
+
 ## Installation
 
 ### Nintendo 3DS
