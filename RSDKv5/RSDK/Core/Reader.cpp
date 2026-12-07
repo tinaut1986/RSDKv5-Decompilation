@@ -124,9 +124,9 @@ bool32 RSDK::LoadDataPack(const char *filePath, size_t fileOffset, bool32 useBuf
 
     char dataPackPath[0x100];
     sprintf_s(dataPackPath, sizeof(dataPackPath), "%s%s", SKU::userFileDir, filePath);
-#if RETRO_PLATFORM == RETRO_3DS
+#if RETRO_PLATFORM == RETRO_3DS || RETRO_PLATFORM == RETRO_VITA
     {
-        // Our folder first; without the pack there, the original 3DS port's folder, read in place (Upstream.hpp)
+        // Our folder first; without the pack there, the original port's folder, read in place (Upstream.hpp)
         char found[0x100];
         if (Port::UpstreamFallback(dataPackPath, filePath, found, sizeof(found)))
             strcpy(dataPackPath, found);

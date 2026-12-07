@@ -16,7 +16,8 @@ set(RETRO_SUBSYSTEM "SDL2" CACHE STRING "The subsystem to use")
 
 # The 3DS dev tools, render device and updater are not built here.
 list(FILTER RETRO_FILES EXCLUDE REGEX "/CTR/")
-# ...except the recorded frame (GpuFrame), shared with the 3DS, and the Vita's own GPU renderer and dev hooks.
+# ...except the recorded frame (GpuFrame), shared with the 3DS, and the Vita's own GPU renderer and dev hooks, the
+# release list's parser and the earlier port's data and saves (Upstream.cpp: SonicMastr's port on the Vita).
 # Graphics/Vita/VitaRenderDevice.cpp is included by Drawing.cpp.
 list(APPEND RETRO_FILES
     RSDKv5/RSDK/Graphics/CTR/GpuFrame.cpp
@@ -29,6 +30,7 @@ list(APPEND RETRO_FILES
     RSDKv5/RSDK/Dev/Vita/VitaUpdater.cpp
     RSDKv5/RSDK/Dev/Vita/VitaSdlGlStubs.cpp
     RSDKv5/RSDK/Dev/CTR/UpdateManifest.cpp
+    RSDKv5/RSDK/Dev/CTR/Upstream.cpp
 )
 
 # The build's version (tools/version.sh: X.Y.Z on a tag, X.Y.Z-dev... on the release line; MANIA3DS_VERSION overrides it)

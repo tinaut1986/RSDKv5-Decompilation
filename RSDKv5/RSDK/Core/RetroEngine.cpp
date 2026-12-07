@@ -163,6 +163,7 @@ int32 RSDK::RunRetroEngine(int32 argc, char *argv[])
         const bool renderOk = RenderDevice::Init();
         DEV_LOG("RenderDevice::Init (early) done, ok=%d", (int)renderOk);
         VitaUi::Init();
+        Port::OfferSaveImport(); // SonicMastr's port's saves, before the game reads any (Upstream.hpp)
         Port::ApplyPlus(); // OPTIONS > PLUS (off by default), before the game starts
         VitaUi::LoadBegin("Starting Sonic Mania");
 #endif

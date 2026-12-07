@@ -142,6 +142,9 @@ ux0:data/SonicMania/
 
 The options are kept in `port-settings.ini` there, the game's own settings and saves next to it.
 
+If that folder has no `Data.rsdk`, the game reads the one of SonicMastr's earlier Vita port (`ux0:data/Mania/`) in
+place, and at the first start it offers once to copy that folder's saves. Both can be installed side by side.
+
 ### Sonic Mania Plus
 
 **Sonic Mania Plus** (Mighty, Ray, Encore mode) is off by default, as the decompilation's license asks of every build
