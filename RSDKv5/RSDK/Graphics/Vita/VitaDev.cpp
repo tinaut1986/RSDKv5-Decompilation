@@ -27,6 +27,7 @@ bool VitaDev::showOverlay = true;
 bool VitaDev::drawLayers  = true;
 bool VitaDev::drawSprites = true;
 bool VitaDev::layerSpans  = true;
+bool VitaDev::layerDepth  = true;
 unsigned long long VitaDev::stageUs[VitaDev::STAGE_COUNT];
 unsigned long long VitaDev::faces3D, VitaDev::scenes3D, VitaDev::modes3D;
 unsigned long long VitaDev::NowUs() { return sceKernelGetProcessTimeWide(); }
@@ -83,6 +84,7 @@ void ReadSwitches()
                    : !strcmp(name, "layers") ? &VitaDev::drawLayers
                    : !strcmp(name, "sprites") ? &VitaDev::drawSprites
                    : !strcmp(name, "layerspans") ? &VitaDev::layerSpans
+                   : !strcmp(name, "layerdepth") ? &VitaDev::layerDepth
                                             : NULL;
         if (sw) {
             *sw = value != 0;
