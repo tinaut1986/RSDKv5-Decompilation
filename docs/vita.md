@@ -56,6 +56,9 @@ the owner's console with less overhead.
 - Where PIXEL PERFECT's GPU time goes (Green Hill 1, 21.7 ms): the tile layers 20.3 ms, the sprites 0.3 ms. Each
   layer is a screen-wide box whose every pixel reads the layout, the tile, the line's bank and the palette, and is
   discarded where the layer is empty; the 3DS draws a quad per non-empty tile from palette-applied cells instead.
+  Since then HSCROLL and BASIC layers are drawn only over their non-empty tiles (`LayerSpans`: a box per run of
+  non-empty tiles in each tile row; `layerspans 0` for the old boxes): Green Hill 1 21.7 -> 17.6 ms, Chemical Plant 1
+  21.0 -> 16.7 ms (PIXEL PERFECT, 222 MHz). What is left is overdraw of non-empty tiles at four reads a pixel.
 - Dev switches: `debug/gpu.txt` with lines `gpu|record|gpu3d 0|1` (read and deleted).
 
 ## Shaders in the VPK

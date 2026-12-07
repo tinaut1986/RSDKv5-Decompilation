@@ -874,6 +874,60 @@ Batch LayerBatch(LayoutTex *l, SceGxmTexture *lines, float wrapW, float wrapH, b
 
 const uint8 kOpaque[4] = { 255, 255, 255, 255 };
 
+// A layer's screen box [x0, x1) x [y0, y1) whose pixel (x, y) reads the layer at (sx + x - x0, sy + y - y0), wrapped
+// by wrapW and wrapH (multiples of the tile size): drawn only over the tiles that are not empty (0xFFFF), as a box per
+// run of non-empty tiles in each tile row it crosses. Every pixel of a layer box runs the layer program (four texture
+// reads) and the empty ones were discarded at the end: the tile layers were 20 of the 22 ms of GPU time of Green Hill
+// in PIXEL PERFECT. All boxes keep the same anchor, so the source coordinates are the screen-wide box's.
+void LayerSpans(const Batch &b, const TileLayer *layer, int32 wrapW, int32 wrapH, int32 x0, int32 y0, int32 x1, int32 y1, int32 sx, int32 sy)
+{
+    const float one[2] = { 1, 0 }, down[2] = { 0, 1 };
+    const float a0[2]  = { (float)sx, (float)sy };
+    if (!VitaDev::layerSpans) {
+        const int16 clip[4] = { (int16)x0, (int16)y0, (int16)x1, (int16)y1 };
+        Box(b, (float)x0, (float)y0, (float)x1, (float)y1, clip, (float)x0, (float)y0, a0, one, down, kNoBounds, kOpaque);
+        return;
+    }
+    const int32 cols = 1 << layer->widthShift;
+    for (int32 y = y0; y < y1;) {
+        int32 srcY = (sy + y - y0) % wrapH;
+        if (srcY < 0)
+            srcY += wrapH;
+        int32 rowEnd = y + TILE_SIZE - (srcY & (TILE_SIZE - 1));
+        if (rowEnd > y1)
+            rowEnd = y1;
+        const int32 tileRow = srcY / TILE_SIZE;
+        const uint16 *row   = tileRow < (1 << layer->heightShift) ? layer->layout + tileRow * cols : NULL;
+        int32 srcX          = (sx) % wrapW;
+        if (srcX < 0)
+            srcX += wrapW;
+        int32 spanStart = -1;
+        for (int32 x = x0; x < x1;) {
+            int32 colEnd = x + TILE_SIZE - (srcX & (TILE_SIZE - 1));
+            if (colEnd > x1)
+                colEnd = x1;
+            const int32 tileCol = srcX / TILE_SIZE;
+            const bool empty    = !row || tileCol >= cols || row[tileCol] == 0xFFFF;
+            if (!empty && spanStart < 0)
+                spanStart = x;
+            else if (empty && spanStart >= 0) {
+                const int16 clip[4] = { (int16)spanStart, (int16)y, (int16)x, (int16)rowEnd };
+                Box(b, (float)spanStart, (float)y, (float)x, (float)rowEnd, clip, (float)x0, (float)y0, a0, one, down, kNoBounds, kOpaque);
+                spanStart = -1;
+            }
+            srcX += colEnd - x;
+            if (srcX >= wrapW)
+                srcX -= wrapW;
+            x = colEnd;
+        }
+        if (spanStart >= 0) {
+            const int16 clip[4] = { (int16)spanStart, (int16)y, (int16)x1, (int16)rowEnd };
+            Box(b, (float)spanStart, (float)y, (float)x1, (float)rowEnd, clip, (float)x0, (float)y0, a0, one, down, kNoBounds, kOpaque);
+        }
+        y = rowEnd;
+    }
+}
+
 // One quad for each run of lines (columns) that continue one another; scanline positions are 16.16.
 void EmitLayer(const Cmd &c, const uint8 *arena)
 {
@@ -915,9 +969,7 @@ void EmitLayer(const Cmd &c, const uint8 *arena)
                         break;
                     ++end;
                 }
-                const float a0[2]   = { (float)tx, (float)ty };
-                const int16 clip[4] = { 0, (int16)y, (int16)screenW, (int16)end };
-                Box(b, 0, (float)y, screenW, (float)end, clip, 0, (float)y, a0, one, down, kNoBounds, kOpaque);
+                LayerSpans(b, layer, layerW, (int32)texH, 0, y, (int32)screenW, end, tx, ty);
                 y = end;
             }
             break;
@@ -999,8 +1051,8 @@ void EmitLayer(const Cmd &c, const uint8 *arena)
                 break;
             const Batch b         = LayerBatch(l, &sConstLineTex[0], (float)layerW, texH, true);
             const ScanlineInfo &s = scan[0];
-            const float a0[2]     = { (float)(FROM_FIXED(s.position.x) + c.clip[0]), (float)FROM_FIXED(s.position.y) };
-            Box(b, c.clip[0], c.clip[1], c.clip[2], c.clip[3], c.clip, c.clip[0], c.clip[1], a0, one, down, kNoBounds, kOpaque);
+            LayerSpans(b, layer, layerW, (int32)texH, c.clip[0], c.clip[1], c.clip[2], c.clip[3], FROM_FIXED(s.position.x) + c.clip[0],
+                       FROM_FIXED(s.position.y));
             break;
         }
         default: break;
