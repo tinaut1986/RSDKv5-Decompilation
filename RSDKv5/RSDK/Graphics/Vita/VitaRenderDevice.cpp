@@ -49,6 +49,13 @@ const char *const kPresentF = "half4 main(float2 vUv : TEXCOORD0, uniform sample
                               "    return half4(c.rgb * (half3)uMul.rgb, 1);\n"
                               "}\n";
 
+// The picture at 1:1 or 2:1 (the PIXEL PERFECT scalings on a stage): a plain copy, point sampled. The sharp-bilinear
+// program cost 3.6 ms of GPU time a frame at 960x544 (its arithmetic, not the filtering), this one ~0.6 ms.
+const char *const kCopyF = "half4 main(float2 vUv : TEXCOORD0, uniform sampler2D tex : TEXUNIT0, uniform float4 uMul) : COLOR\n"
+                           "{\n"
+                           "    return half4(tex2D(tex, vUv).rgb * (half3)uMul.rgb, 1);\n"
+                           "}\n";
+
 // Video frames: the decoder's Y, U and V planes as three 8-bit textures (chroma at its own size, filtered), converted
 // here with the BT.601 numbers the CPU conversion uses.
 const char *const kYuvF = "float4 main(float2 vUv : TEXCOORD0, uniform sampler2D texY : TEXUNIT0, uniform sampler2D texU : TEXUNIT1,\n"
@@ -71,9 +78,10 @@ struct PresentVertex {
     float x, y, u, v;
 };
 
-RSDK::Gxm::Program sPresent, sYuv, sOverlay;
+RSDK::Gxm::Program sPresent, sYuv, sOverlay, sCopy;
 const SceGxmProgramParameter *sPresentSize, *sPresentSharp, *sPresentMul, *sYuvMul;
-bool sYuvReady, sOverlayReady;
+bool sYuvReady, sOverlayReady, sCopyReady;
+const SceGxmProgramParameter *sCopyMul;
 bool sLastGpu;    // the last game frame was drawn by the GPU (its picture is still in GpuRender's target)
 bool perfRestart; // the 5 s perf window starts again after the menu or a load (their time is no game frame's)
 
@@ -152,6 +160,10 @@ bool InitPresent()
         sYuvReady = sYuvMul != NULL;
     }
     sOverlayReady = RSDK::Gxm::MakeProgram(sOverlay, "overlay", kPresentV, kOverlayF, attrs, 2, sizeof(PresentVertex));
+    if (RSDK::Gxm::MakeProgram(sCopy, "copy", kPresentV, kCopyF, attrs, 2, sizeof(PresentVertex))) {
+        sCopyMul   = RSDK::Gxm::FragmentParam(sCopy, "uMul");
+        sCopyReady = sCopyMul != NULL;
+    }
     return sPresentSize && sPresentSharp && sPresentMul;
 }
 
@@ -204,6 +216,19 @@ void PresentTexture(SceGxmTexture *tex, int32 w, int32 h, bool sharp, float dim,
         const float mul[4] = { dim, dim, dim, 1.0f };
         sceGxmSetUniformDataF(buffer, sYuvMul, 0, 4, mul);
         for (int32 i = 0; i < 3; ++i) sceGxmSetFragmentTexture(ctx, i, texs[i]);
+        sceGxmSetVertexStream(ctx, 0, v);
+        sceGxmDraw(ctx, SCE_GXM_PRIMITIVE_TRIANGLE_STRIP, SCE_GXM_INDEX_FORMAT_U16, idx, 4);
+        return;
+    }
+    if (k && sCopyReady) {
+        sceGxmTextureSetMinFilter(tex, SCE_GXM_TEXTURE_FILTER_POINT);
+        sceGxmTextureSetMagFilter(tex, SCE_GXM_TEXTURE_FILTER_POINT);
+        sceGxmSetVertexProgram(ctx, sCopy.vertex);
+        sceGxmSetFragmentProgram(ctx, Gxm::Fragment(sCopy, Gxm::BLEND_OPAQUE));
+        sceGxmReserveFragmentDefaultUniformBuffer(ctx, &buffer);
+        const float mul[4] = { dim, dim, dim, 1.0f };
+        sceGxmSetUniformDataF(buffer, sCopyMul, 0, 4, mul);
+        sceGxmSetFragmentTexture(ctx, 0, tex);
         sceGxmSetVertexStream(ctx, 0, v);
         sceGxmDraw(ctx, SCE_GXM_PRIMITIVE_TRIANGLE_STRIP, SCE_GXM_INDEX_FORMAT_U16, idx, 4);
         return;
@@ -283,11 +308,14 @@ void PresentGame(bool drawnByGpu, float dim)
         if (sPicShown >= 0)
             PresentPicture(sPic[sPicShown], dim);
     }
-    else if (drawnByGpu)
-        PresentTexture(GpuRender::VitaPicture(), screens[0].size.x, screens[0].size.y, true, dim);
+    else if (drawnByGpu) {
+        if (VitaDev::showPicture)
+            PresentTexture(GpuRender::VitaPicture(), screens[0].size.x, screens[0].size.y, true, dim);
+    }
     else if (SoftwareTexture(&tex))
         PresentTexture(&tex, screens[0].size.x, screens[0].size.y, true, dim);
-    PresentOverlay();
+    if (VitaDev::showOverlay)
+        PresentOverlay();
 }
 
 // A picture slot at least w x h (RGBA), waited for if the GPU may still read it.

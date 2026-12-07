@@ -1845,10 +1845,16 @@ bool GpuRender::Render(const GpuFrame::Stream &stream)
             }
             case CMD_FILL: EmitFill(c); break;
             case CMD_RECT: EmitRect(c); break;
-            case CMD_SPRITE: EmitSprite(c); break;
+            case CMD_SPRITE:
+                if (VitaDev::drawSprites)
+                    EmitSprite(c);
+                break;
             case CMD_ROTO: EmitRoto(c); break;
             case CMD_DEFORMED: EmitDeformed(c, stream.arena); break;
-            case CMD_LAYER: EmitLayer(c, stream.arena); break;
+            case CMD_LAYER:
+                if (VitaDev::drawLayers)
+                    EmitLayer(c, stream.arena);
+                break;
             case CMD_FACES: EmitFaces(c, stream.arena, false); break;
             case CMD_BLENDED_FACES: EmitFaces(c, stream.arena, true); break;
             case CMD_LINE: EmitLine(c); break;

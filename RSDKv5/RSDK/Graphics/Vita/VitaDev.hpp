@@ -27,6 +27,10 @@ extern bool videoThread; // Video.cpp: Theora decoded on a thread of its own (of
 // The GPU's own drawing time on the perf line: the CPU waits for the GPU after every scene (Gxm::EndScene,
 // EndDisplayScene), so a scene's time is its drawing alone. Slows the game down: a measurement mode, off by default.
 extern bool gpuTime;
+// Measurement: the display pass's parts drawn or not ("showpic 0": no game picture, "showui 0": no overlay).
+extern bool showPicture, showOverlay;
+// Measurement: the GPU renderer's tile layers / sprites left out ("layers 0", "sprites 0"), to see what they cost.
+extern bool drawLayers, drawSprites;
 
 void Log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 

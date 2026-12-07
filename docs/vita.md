@@ -50,6 +50,12 @@ the owner's console with less overhead.
   22.1 ms in PIXEL PERFECT (960x544: the GPU is that mode's limit, ~34 fps without frame skip), Special Stage 1 6.4 and
   26.5 ms; the display pass 5.3 ms (with the FPS counter's overlay on). Twice that at 111 MHz. FP16 colours: -2-3% on
   the picture, -7% on the display pass; FX10 +15%. Runs repeat within 1%.
+- The display pass in PIXEL PERFECT: the sharp-bilinear program cost 3.6 ms at 960x544 (its arithmetic: point
+  sampling changed nothing); at 1:1 and 2:1 a plain copy program draws it in ~0.6 ms (4.47 -> 1.39 ms with the scene's
+  own 0.8). The FPS counter's overlay pass adds 0.5 ms (the whole 480x272 canvas, blended).
+- Where PIXEL PERFECT's GPU time goes (Green Hill 1, 21.7 ms): the tile layers 20.3 ms, the sprites 0.3 ms. Each
+  layer is a screen-wide box whose every pixel reads the layout, the tile, the line's bank and the palette, and is
+  discarded where the layer is empty; the 3DS draws a quad per non-empty tile from palette-applied cells instead.
 - Dev switches: `debug/gpu.txt` with lines `gpu|record|gpu3d 0|1` (read and deleted).
 
 ## Shaders in the VPK
@@ -142,7 +148,9 @@ Dev hooks of the Vita build (polled twice a second, files in the data folder; th
 `debug/gpu.txt` also takes `gputime 1` (the CPU waits for the GPU after every scene, so the perf line's `gpu X + show
 Y` is the GPU's own drawing time: the picture's scenes and the display pass; slows the game, measurement only),
 `gpuclock MHz` (222 by default; 111 to see a lower clock), `scale N` (OPTIONS > SCALING, 3 = PIXEL PERFECT) and
-`frameskip 0|1`. Measure with frame skip off and read the last `perf:` line after ~10 s.
+`frameskip 0|1`, `fps N` (the counter), `showpic 0` / `showui 0` (the display pass without the picture / the overlay)
+and `layers 0` / `sprites 0` (the GPU renderer leaves them out). Measure with frame skip off and read the last `perf:`
+line after ~10 s.
 
 ## Lessons
 
