@@ -65,7 +65,8 @@ the owner's console with less overhead.
   layers' other tiles. The GPU's hidden-surface removal shades only the nearest opaque tile and drops the farther
   layers and sprites under it. Blends stay right: whatever a blended draw lands on was drawn before it, or is an opaque
   tile nearer than it, which hides it anyway. Frames with masked inks (they close the scene to read the picture) or 3D
-  scenes (their own depths) are drawn as before. Green Hill 1 17.6 -> 13.5 ms, Chemical Plant 1 16.7 -> 11.7 ms
+  scenes (their own depths) are drawn as before; with masked inks only the commands before the first one take part
+  (it closes the scene to read the picture; Studiopolis' screens come after its layers: 36.0 -> 23.6 ms). Green Hill 1 17.6 -> 13.5 ms, Chemical Plant 1 16.7 -> 11.7 ms
   (PIXEL PERFECT, 222 MHz); Special Stage 1 unchanged (26.9 ms, not a depth frame). `layerdepth 0` to compare.
 - Dev switches: `debug/gpu.txt` with lines `gpu|record|gpu3d 0|1` (read and deleted).
 
