@@ -27,8 +27,8 @@ their work.
 * [RSDKModding/Sonic-Mania-Decompilation](https://github.com/RSDKModding/Sonic-Mania-Decompilation): the game's code.
 * [SaturnSH2x2/RSDKv5-Decompilation](https://github.com/SaturnSH2x2/RSDKv5-Decompilation/tree/3ds-main): the New 3DS
   port this one started from. It has since diverged: its own application, a GPU renderer, bottom screen and tools.
-* SonicMastr's earlier PS Vita port, whose platform code was the reference for the Vita's; this one has its own GPU
-  renderer.
+* SonicMastr's earlier PS Vita port, a useful reference when this one started. This one is not built on it: it is
+  the 3DS port's engine, with the Vita's own GPU renderer.
 
 ## Features
 
@@ -193,7 +193,7 @@ A tag builds and publishes a release (`.github/workflows/build-release.yml`): `v
 * Rubberduckycooly and chuliRMG ([RSDKModding](https://github.com/RSDKModding)): the decompilation of RSDKv5(U) and of
   Sonic Mania.
 * [SaturnSH2x2](https://github.com/SaturnSH2x2): the original Nintendo 3DS port.
-* SonicMastr: the earlier PS Vita port, whose platform code was the reference for this one's.
+* SonicMastr: the earlier PS Vita port, a useful reference when this one started.
 * [tinaut1986](https://github.com/tinaut1986): these ports (GPU renderers, Old 3DS work, bottom screen, the Vita port,
   updaters).
 
