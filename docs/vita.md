@@ -45,6 +45,11 @@ the owner's console with less overhead.
   with TINT / MASKED / UNMASKED, lines, circles or a 3D scene as instances (`gpu3d`, off on the Vita) is refused and
   the software replays it (`debug/gpu-log.txt` says why).
 - Picture: 424x240 RGBA8, scaled to 960x544 with a sharp-bilinear shader.
+- Precision: colours are `half` (FP16) in the programs, positions and texel addresses `float` (they need FP32).
+- GPU time (`gputime 1`, 2026-12-07, FP32, the player standing at the start): Green Hill 1 5.6 ms a frame at 424x240,
+  22.1 ms in PIXEL PERFECT (960x544: the GPU is that mode's limit, ~34 fps without frame skip), Special Stage 1 6.4 and
+  26.5 ms; the display pass 5.3 ms (with the FPS counter's overlay on). Twice that at 111 MHz. FP16 colours: -2-3% on
+  the picture, -7% on the display pass; FX10 +15%. Runs repeat within 1%.
 - Dev switches: `debug/gpu.txt` with lines `gpu|record|gpu3d 0|1` (read and deleted).
 
 ## Shaders in the VPK
@@ -53,7 +58,8 @@ the owner's console with less overhead.
 `app0:shaders/`. A change to any Cg source in `Graphics/Vita/` changes its hash: the game then compiles it on a console
 with `ur0:data/libshacccg.suprx` (or finds none and falls back to the CPU). After such a change: run the build once on
 the console, delete the old files here, and copy `ux0:data/SonicMania/shaders/` back to `vita/shaders/`
-(`gxm: <name> compiled -> <hash>.gxp` lines in `debug/gpu-log.txt` name them).
+(`gxm: <name> compiled -> <hash>.gxp` lines in `debug/gpu-log.txt` name them). `tools/vita/shader-hashes.py
+RSDKv5/RSDK/Graphics/Vita/*.cpp` prints every program's hash from the sources: the files `vita/shaders/` must hold.
 
 Vita3K runs the shipped programs (the GPU path at 60 fps), but the game's own screenshot of the GPU picture comes out
 black there: Vita3K draws on the PC's GPU and does not write the picture back to the emulated memory.
@@ -128,6 +134,11 @@ Dev hooks of the Vita build (polled twice a second, files in the data folder; th
 | `debug/gpu.txt` | `gpu 0` / `record 0` / `gpu3d 1`: switch the renderer paths |
 | `debug/cmds.req` | the next recorded frame's command list to `debug/cmds.txt` |
 | `debug/input.txt` | hex `KEYMASK_*` held while the file exists (`tools/vita-input.sh DATA MASK [SECONDS]`) |
+
+`debug/gpu.txt` also takes `gputime 1` (the CPU waits for the GPU after every scene, so the perf line's `gpu X + show
+Y` is the GPU's own drawing time: the picture's scenes and the display pass; slows the game, measurement only),
+`gpuclock MHz` (222 by default; 111 to see a lower clock), `scale N` (OPTIONS > SCALING, 3 = PIXEL PERFECT) and
+`frameskip 0|1`. Measure with frame skip off and read the last `perf:` line after ~10 s.
 
 ## Lessons
 

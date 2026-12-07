@@ -3,7 +3,8 @@
 
 // The Vita build's developer switches and log. Files in the data folder (ux0:data/SonicMania/), polled twice a second
 // by the render device, drive it from a PC over FTP or in Vita3K (see docs/vita.md):
-//   debug/gpu.txt     "gpu 0|1", "record 0|1", "gpu3d 0|1", "whole 0|1", "gifcheck 0|1", "vthread 0|1" lines: the renderer switches (the file is deleted once read)
+//   debug/gpu.txt     "gpu 0|1", "record 0|1", "gpu3d 0|1", "whole 0|1", "gifcheck 0|1", "vthread 0|1" lines: the renderer switches (the file is deleted once read);
+//                     also "gputime 0|1", "gpuclock MHz", "scale N" (OPTIONS > SCALING), "frameskip 0|1"
 //   debug/scene.txt   "category index": load that scene
 //   debug/shot.req    the next presented picture to debug/shot.raw (u16 w, u16 h, RGB565) and debug/state.txt
 // The log is debug/gpu-log.txt (DEV_LOG).
@@ -23,11 +24,15 @@ extern bool gpu3d;  // 3D scenes as model instances (GpuScene3D); off: the engin
 extern bool wholeFiles;
 extern bool stencilView; // debug: the masked inks' stencil painted red each time it is made ("stencilview 0|1")
 extern bool videoThread; // Video.cpp: Theora decoded on a thread of its own (off: one frame a main-loop pass)
+// The GPU's own drawing time on the perf line: the CPU waits for the GPU after every scene (Gxm::EndScene,
+// EndDisplayScene), so a scene's time is its drawing alone. Slows the game down: a measurement mode, off by default.
+extern bool gpuTime;
 
 void Log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 
 // Where the engine's time goes (the perf line): microseconds summed since the last line.
-enum Stage { STAGE_UPDATE, STAGE_DRAW, STAGE_ADDMODEL, STAGE_SCENE3D, STAGE_SORT3D, STAGE_COUNT };
+// STAGE_GPU: the game's picture scenes on the GPU, STAGE_GPUSHOW: the scene that puts it on the display (gpuTime only).
+enum Stage { STAGE_UPDATE, STAGE_DRAW, STAGE_ADDMODEL, STAGE_SCENE3D, STAGE_SORT3D, STAGE_GPU, STAGE_GPUSHOW, STAGE_COUNT };
 extern unsigned long long stageUs[STAGE_COUNT];
 extern unsigned long long faces3D, scenes3D, modes3D; // faces drawn, Draw3DScene calls, draw modes seen (bit per mode)
 unsigned long long NowUs();

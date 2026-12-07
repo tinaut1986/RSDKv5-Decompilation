@@ -1,11 +1,13 @@
 #include "RSDK/Core/RetroEngine.hpp"
 #include "RSDK/Dev/CTR/DevTools.hpp"
 #include "RSDK/Graphics/CTR/GpuFrame.hpp"
+#include "RSDK/Dev/Vita/VitaPort.hpp"
 
 #if RETRO_PLATFORM == RETRO_VITA
 
 #include <psp2/io/stat.h>
 #include <psp2/kernel/processmgr.h>
+#include <psp2/power.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
@@ -19,6 +21,7 @@ bool VitaDev::record = true;
 bool VitaDev::gpu3d  = true;
 bool VitaDev::wholeFiles = true;
 bool VitaDev::videoThread = true;
+bool VitaDev::gpuTime     = false;
 unsigned long long VitaDev::stageUs[VitaDev::STAGE_COUNT];
 unsigned long long VitaDev::faces3D, VitaDev::scenes3D, VitaDev::modes3D;
 unsigned long long VitaDev::NowUs() { return sceKernelGetProcessTimeWide(); }
@@ -42,11 +45,29 @@ void ReadSwitches()
     char name[32];
     int value;
     while (fscanf(f, "%31s %d", name, &value) == 2) {
+        // the ones that take a number
+        if (!strcmp(name, "gpuclock")) {
+            const int rc = scePowerSetGpuClockFrequency(value);
+            VitaDev::Log("switch gpuclock %d: rc 0x%08x, now %d MHz", value, (unsigned)rc, scePowerGetGpuClockFrequency());
+            continue;
+        }
+        if (!strcmp(name, "scale")) {
+            if (value >= 0 && value < Port::SCALE_COUNT)
+                Port::scale = value;
+            VitaDev::Log("switch scale %d", Port::scale);
+            continue;
+        }
+        if (!strcmp(name, "frameskip")) {
+            Port::frameSkip = value != 0;
+            VitaDev::Log("switch frameskip %d", value);
+            continue;
+        }
         bool *sw = !strcmp(name, "gpu") ? &VitaDev::gpu : !strcmp(name, "record") ? &VitaDev::record : !strcmp(name, "gpu3d") ? &VitaDev::gpu3d
                    : !strcmp(name, "whole") ? &VitaDev::wholeFiles
                    : !strcmp(name, "gifcheck") ? &gifCheck
                    : !strcmp(name, "vthread") ? &VitaDev::videoThread
                    : !strcmp(name, "stencilview") ? &VitaDev::stencilView
+                   : !strcmp(name, "gputime") ? &VitaDev::gpuTime
                                             : NULL;
         if (sw) {
             *sw = value != 0;

@@ -1,6 +1,7 @@
 #include "RSDK/Core/RetroEngine.hpp"
 #include "RSDK/Graphics/Vita/VitaGxm.hpp"
 #include "RSDK/Dev/CTR/DevTools.hpp"
+#include "RSDK/Graphics/Vita/VitaDev.hpp"
 
 #if RETRO_PLATFORM == RETRO_VITA
 
@@ -468,7 +469,15 @@ void Gxm::BeginScene(const Target &target)
     sceGxmBeginScene(sContext, 0, RenderTarget(target.width, target.height), nullptr, nullptr, target.sync, target.color, target.depth);
 }
 
-void Gxm::EndScene() { sceGxmEndScene(sContext, nullptr, nullptr); }
+void Gxm::EndScene()
+{
+    const unsigned long long t0 = VitaDev::gpuTime ? VitaDev::NowUs() : 0;
+    sceGxmEndScene(sContext, nullptr, nullptr);
+    if (t0) {
+        sceGxmFinish(sContext);
+        VitaDev::stageUs[VitaDev::STAGE_GPU] += VitaDev::NowUs() - t0;
+    }
+}
 
 Gxm::Target Gxm::DisplayTarget()
 {
@@ -485,7 +494,12 @@ Gxm::Target Gxm::DisplayTarget()
 void Gxm::EndDisplayScene()
 {
     const SceGxmNotification done = { sNotification, sSubmitted + 1 };
+    const unsigned long long t0   = VitaDev::gpuTime ? VitaDev::NowUs() : 0;
     sceGxmEndScene(sContext, nullptr, &done);
+    if (t0) {
+        sceGxmFinish(sContext);
+        VitaDev::stageUs[VitaDev::STAGE_GPUSHOW] += VitaDev::NowUs() - t0;
+    }
     sceGxmPadHeartbeat(&sSurface[sBack], sSync[sBack]);
     const DisplayData data = { sDisplay[sBack].cpu };
     sceGxmDisplayQueueAddEntry(sSync[sFront], sSync[sBack], &data);
