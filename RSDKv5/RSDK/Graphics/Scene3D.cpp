@@ -3,6 +3,9 @@
 #include "RSDK/Dev/CTR/DevTools.hpp"
 #include "RSDK/Graphics/CTR/GpuFrame.hpp"
 #include "RSDK/Graphics/CTR/GpuScene3D.hpp"
+#if RETRO_PLATFORM == RETRO_VITA
+#include "RSDK/Graphics/Vita/VitaDev.hpp"
+#endif
 
 using namespace RSDK;
 
@@ -516,6 +519,9 @@ uint16 RSDK::Create3DScene(const char *name, uint16 vertexLimit, uint8 scope)
 }
 void RSDK::AddModelToScene(uint16 modelFrames, uint16 sceneIndex, uint8 drawMode, Matrix *matWorld, Matrix *matNormals, color color)
 {
+#if RETRO_PLATFORM == RETRO_VITA
+    VitaDev::StageScope vitaStage(VitaDev::STAGE_ADDMODEL);
+#endif
 #if RETRO_GPUFRAME
     if (GpuScene3D::AddModel(modelFrames, sceneIndex, drawMode, matWorld, matNormals, color, false, 0, 0, 0))
         return; // an instance for the GPU
@@ -665,6 +671,9 @@ void RSDK::AddModelToScene(uint16 modelFrames, uint16 sceneIndex, uint8 drawMode
 void RSDK::AddMeshFrameToScene(uint16 modelFrames, uint16 sceneIndex, Animator *animator, uint8 drawMode, Matrix *matWorld, Matrix *matNormals,
                                color color)
 {
+#if RETRO_PLATFORM == RETRO_VITA
+    VitaDev::StageScope vitaStage(VitaDev::STAGE_ADDMODEL);
+#endif
 #if RETRO_GPUFRAME
     if (animator && modelFrames < MODEL_COUNT) {
         int32 next = animator->frameID + 1;
@@ -876,6 +885,9 @@ static void SortFacesByDepth(Scene3DFace *faces, int32 count)
 
 void RSDK::Draw3DScene(uint16 sceneID)
 {
+#if RETRO_PLATFORM == RETRO_VITA
+    VitaDev::StageScope vitaStage(VitaDev::STAGE_SCENE3D);
+#endif
     // Not a hazard: the faces below go through DrawFace / DrawBlendedFace / DrawLine, which record themselves.
 #if RETRO_GPUFRAME
     GpuScene3D::OnDraw(sceneID); // the scene's GPU instances, as one command
@@ -932,7 +944,17 @@ void RSDK::Draw3DScene(uint16 sceneID)
         // Sort the face buffer, deepest first, so that the faces don't overlap each other incorrectly when they're
         // rendered. A stable merge sort: the insertion sort used here before was O(n^2) on ~800 faces per call
         // (tens of ms a frame in the Special Stage on the Old 3DS); the order of equal depths is the same.
+#if RETRO_PLATFORM == RETRO_VITA
+        {
+            VitaDev::StageScope sortStage(VitaDev::STAGE_SORT3D);
+            SortFacesByDepth(scn->faceBuffer, scn->faceCount);
+        }
+        VitaDev::faces3D += scn->faceCount;
+        VitaDev::scenes3D++;
+        VitaDev::modes3D |= 1ull << (scn->drawMode & 63);
+#else
         SortFacesByDepth(scn->faceBuffer, scn->faceCount);
+#endif
 
         // Finally, display the faces.
 

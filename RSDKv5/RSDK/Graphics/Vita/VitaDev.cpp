@@ -5,6 +5,7 @@
 #if RETRO_PLATFORM == RETRO_VITA
 
 #include <psp2/io/stat.h>
+#include <psp2/kernel/processmgr.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
@@ -15,9 +16,12 @@ extern bool gifCheck; // Sprite.cpp: every sprite sheet decoded by both GIF deco
 
 bool VitaDev::gpu    = true;
 bool VitaDev::record = true;
-bool VitaDev::gpu3d  = false;
+bool VitaDev::gpu3d  = true;
 bool VitaDev::wholeFiles = true;
 bool VitaDev::videoThread = true;
+unsigned long long VitaDev::stageUs[VitaDev::STAGE_COUNT];
+unsigned long long VitaDev::faces3D, VitaDev::scenes3D, VitaDev::modes3D;
+unsigned long long VitaDev::NowUs() { return sceKernelGetProcessTimeWide(); }
 bool VitaDev::stencilView = false;
 
 namespace

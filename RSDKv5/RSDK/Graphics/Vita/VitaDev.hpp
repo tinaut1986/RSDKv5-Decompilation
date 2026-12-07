@@ -26,6 +26,18 @@ extern bool videoThread; // Video.cpp: Theora decoded on a thread of its own (of
 
 void Log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 
+// Where the engine's time goes (the perf line): microseconds summed since the last line.
+enum Stage { STAGE_UPDATE, STAGE_DRAW, STAGE_ADDMODEL, STAGE_SCENE3D, STAGE_SORT3D, STAGE_COUNT };
+extern unsigned long long stageUs[STAGE_COUNT];
+extern unsigned long long faces3D, scenes3D, modes3D; // faces drawn, Draw3DScene calls, draw modes seen (bit per mode)
+unsigned long long NowUs();
+struct StageScope {
+    Stage stage;
+    unsigned long long t0;
+    explicit StageScope(Stage s) : stage(s), t0(NowUs()) {}
+    ~StageScope() { stageUs[stage] += NowUs() - t0; }
+};
+
 // Once a frame (the render device's FlipScreen): every 30 calls the files above are looked at. True when a screenshot
 // was asked for: the caller writes it (WriteShot) from what it presents.
 bool Poll();

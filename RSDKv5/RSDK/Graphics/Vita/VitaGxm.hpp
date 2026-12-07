@@ -94,6 +94,7 @@ struct Attr {
     SceGxmAttributeFormat format;
     uint8_t count;
     uint16_t offset;
+    uint8_t stream; // (0 when left out) the vertex stream it is read from (MakeProgramStreams)
 };
 struct Program {
     SceGxmProgram *vertexGxp = nullptr, *fragmentGxp = nullptr;
@@ -104,6 +105,10 @@ struct Program {
 // One vertex stream of `stride` bytes with `attrs`, u16 indices.
 bool MakeProgram(Program &program, const char *name, const char *vertexSource, const char *fragmentSource, const Attr *attrs, int attrCount,
                  uint16_t stride);
+// The same with `streamCount` vertex streams (each attribute names its stream; strides[i] is stream i's), all indexed
+// by the same u16 indices (the 3D models: two animation frames and the colours, each its own buffer).
+bool MakeProgramStreams(Program &program, const char *name, const char *vertexSource, const char *fragmentSource, const Attr *attrs, int attrCount,
+                        const uint16_t *strides, int streamCount);
 SceGxmFragmentProgram *Fragment(Program &program, Blend blend); // null (logged once) if the patcher refused it
 const SceGxmProgramParameter *VertexParam(const Program &program, const char *name);
 const SceGxmProgramParameter *FragmentParam(const Program &program, const char *name);

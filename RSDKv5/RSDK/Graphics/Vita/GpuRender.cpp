@@ -2,6 +2,7 @@
 #include "RSDK/Graphics/CTR/GpuFrame.hpp"
 #include "RSDK/Graphics/CTR/GpuFrameCmd.hpp"
 #include "RSDK/Graphics/CTR/GpuRender.hpp"
+#include "RSDK/Graphics/CTR/GpuScene3D.hpp"
 #include "RSDK/Graphics/Vita/GpuRenderVita.hpp"
 #include "RSDK/Graphics/Vita/VitaGxm.hpp"
 #include "RSDK/Graphics/Vita/VitaDev.hpp"
@@ -290,9 +291,12 @@ SheetTex *Sheet(int32 id)
     return &s;
 }
 
+void FreeModels3D();
+
 void DropContent()
 {
     Gxm::Finish();
+    FreeModels3D();
     for (int32 i = 0; i < SURFACE_COUNT; ++i) {
         Gxm::Free(sSheets[i].block);
         sSheets[i] = SheetTex{};
@@ -1288,6 +1292,261 @@ void MakeStencil(const Gxm::Target &target)
     ++sStencilCount;
 }
 
+// ---------------------------------------------------------------- 3D scenes (GpuScene3D: CMD_SCENE3D)
+// The Special Stages' models as instances: every model's frames (x, y, z, nx / 4, ny / 4, nz / 4 as int16), colours
+// and triangles sit in GPU memory, made once per scene content; the vertex program transforms, projects and lights
+// them as the engine's S3D_SOLIDCOLOR_SCREEN / S3D_SOLIDCOLOR_SHADED_BLENDED(_SCREEN) modes do in fixed point
+// (Scene3D.cpp), and a depth buffer replaces the software's face sort. The same scheme as the 3DS (CTR/GpuRender.cpp,
+// scene3d.v.pica). In software the Special Stage spent ~13 ms a frame on the CPU on its ~4000 faces.
+const char *const kScene3DV =
+    "void main(float3 aPosA, float3 aNrmA, float3 aPosB, float3 aNrmB, float4 aColor,\n"
+    "          uniform float4 uScreen, uniform float4 uWrow[3], uniform float4 uNrow, uniform float4 uLerp, uniform float4 uScr,\n"
+    "          uniform float4 uOrtho, uniform float4 uBand, uniform float4 uLit, uniform float4 uDif, uniform float4 uDifs,\n"
+    "          uniform float4 uSpcs, uniform float4 uColor,\n"
+    "          out float4 oPos : POSITION, out float4 oColor : TEXCOORD2)\n"
+    "{\n"
+    "    float4 p = float4(aPosA * uLerp.y + aPosB * uLerp.x, 1.0f);\n"
+    "    float3 nr = aNrmA * uLerp.y + aNrmB * uLerp.x;\n"
+    "    float3 w = float3(dot(uWrow[0], p), dot(uWrow[1], p), dot(uWrow[2], p));\n"
+    "    float h = uOrtho.y * w.z + uOrtho.x;\n"
+    "    float px = uScr.x * w.x + uScr.z * h;\n"
+    "    float py = uScr.y * w.y + uScr.w * h;\n"
+    "    float z = uBand.x + uBand.y * clamp(w.z, uBand.z, uBand.w);\n"
+    "    oPos = float4(px * uScreen.x + uScreen.z * h, py * uScreen.y + uScreen.w * h, z * h, h);\n"
+    "    float n = dot(uNrow.xyz, nr);\n"
+    "    float3 spec = clamp(uSpcs.rgb * (n * abs(n)), 0.0f, 255.0f);\n"
+    "    float3 c = lerp(uColor.rgb, aColor.rgb * 255.0f, uColor.w);\n"
+    "    float3 col = clamp(spec + c * (uLit.x * n + uDif.rgb) * uDifs.rgb, 0.0f, 255.0f);\n"
+    "    oColor = float4(col * (1.0f / 255.0f), uLit.w);\n"
+    "}\n";
+
+struct Model3D {
+    Gxm::Block mem; // one block: the frames' vertices, the colours, the triangles
+    void *vtx, *col, *idx;
+    unsigned vc, idxCount;
+    bool tried, ok, colors;
+    float radius; // the farthest vertex from the model's origin, any frame (model units)
+};
+Model3D sModels3D[MODEL_COUNT];
+Gxm::Program sScene3D;
+struct {
+    const SceGxmProgramParameter *screen, *wrow, *nrow, *lerp, *scr, *ortho, *band, *lit, *dif, *difs, *spcs, *color;
+} s3P;
+bool s3Ready;
+unsigned s3Count, s3Index; // CMD_SCENE3D in this frame's stream, and the next one's number
+
+void FreeModels3D()
+{
+    for (int32 m = 0; m < MODEL_COUNT; ++m) {
+        Gxm::Free(sModels3D[m].mem);
+        sModels3D[m] = Model3D{};
+    }
+}
+
+bool EnsureModel3D(unsigned m)
+{
+    Model3D &g = sModels3D[m];
+    if (g.tried)
+        return g.ok;
+    g.tried               = true;
+    const Model &md       = modelList[m];
+    const unsigned frames = md.frameCount ? md.frameCount : 1, vc = md.vertCount;
+    if (!md.vertices || !md.indices || !vc || !md.indexCount || (md.faceVertCount != 3 && md.faceVertCount != 4)) {
+        DEV_LOG("gpu3d: model %u not drawable (vertices %u, indices %u, face size %u)", m, vc, (unsigned)md.indexCount, (unsigned)md.faceVertCount);
+        return false;
+    }
+    const unsigned faces = md.indexCount / md.faceVertCount;
+    g.idxCount          = faces * (md.faceVertCount == 4 ? 6 : 3);
+    g.colors            = md.flags == 5 && md.colors; // MODEL_USENORMALS | MODEL_USECOLOURS: the software uses them
+    const size_t vbytes = ((size_t)vc * frames * 12 + 15) & ~(size_t)15, cbytes = ((size_t)vc * 4 + 15) & ~(size_t)15;
+    g.mem = Gxm::Alloc(Gxm::POOL_LPDDR, vbytes + cbytes + (size_t)g.idxCount * 2, SCE_GXM_MEMORY_ATTRIB_READ, "mania_model");
+    if (!g.mem.cpu) {
+        DEV_LOG("gpu3d: no memory for model %u", m);
+        return false;
+    }
+    g.vtx    = g.mem.cpu;
+    g.col    = (uint8 *)g.mem.cpu + vbytes;
+    g.idx    = (uint8 *)g.mem.cpu + vbytes + cbytes;
+    int16 *v = (int16 *)g.vtx;
+    float r2 = 0;
+    for (unsigned i = 0; i < vc * frames; ++i) {
+        const ModelVertex &mv = md.vertices[i];
+        v[i * 6 + 0] = (int16)mv.x, v[i * 6 + 1] = (int16)mv.y, v[i * 6 + 2] = (int16)mv.z;
+        v[i * 6 + 3] = (int16)(mv.nx >> 2), v[i * 6 + 4] = (int16)(mv.ny >> 2), v[i * 6 + 5] = (int16)(mv.nz >> 2);
+        const float d = (float)mv.x * mv.x + (float)mv.y * mv.y + (float)mv.z * mv.z;
+        r2            = d > r2 ? d : r2;
+    }
+    g.radius = sqrtf(r2);
+    uint8 *c = (uint8 *)g.col;
+    for (unsigned i = 0; i < vc; ++i) {
+        const uint32 rgb = g.colors ? md.colors[i].color : 0xFFFFFF;
+        c[i * 4 + 0] = (uint8)(rgb >> 16), c[i * 4 + 1] = (uint8)(rgb >> 8), c[i * 4 + 2] = (uint8)rgb, c[i * 4 + 3] = 0xFF;
+    }
+    uint16 *o = (uint16 *)g.idx;
+    for (unsigned e = 0; e < g.idxCount; ++e) {
+        static const uint8 kQuad[6] = { 0, 1, 2, 0, 2, 3 };
+        o[e] = md.faceVertCount == 3 ? md.indices[e] : md.indices[(e / 6) * 4 + kQuad[e % 6]];
+    }
+    g.vc = vc;
+    g.ok = true;
+    DEV_LOG("gpu3d: model %u on the GPU (%u x %u vertices, %u triangles)", m, vc, frames, g.idxCount / 3);
+    return true;
+}
+
+bool InitScene3D()
+{
+    const Gxm::Attr attrs[] = {
+        { "aPosA", SCE_GXM_ATTRIBUTE_FORMAT_S16, 3, 0, 0 }, { "aNrmA", SCE_GXM_ATTRIBUTE_FORMAT_S16, 3, 6, 0 },
+        { "aPosB", SCE_GXM_ATTRIBUTE_FORMAT_S16, 3, 0, 1 }, { "aNrmB", SCE_GXM_ATTRIBUTE_FORMAT_S16, 3, 6, 1 },
+        { "aColor", SCE_GXM_ATTRIBUTE_FORMAT_U8N, 4, 0, 2 },
+    };
+    const uint16_t strides[3] = { 12, 12, 4 };
+    if (!Gxm::MakeProgramStreams(sScene3D, "scene3d", kScene3DV, kColorF, attrs, 5, strides, 3))
+        return false;
+    s3P.screen = Gxm::VertexParam(sScene3D, "uScreen");
+    s3P.wrow   = Gxm::VertexParam(sScene3D, "uWrow");
+    s3P.nrow   = Gxm::VertexParam(sScene3D, "uNrow");
+    s3P.lerp   = Gxm::VertexParam(sScene3D, "uLerp");
+    s3P.scr    = Gxm::VertexParam(sScene3D, "uScr");
+    s3P.ortho  = Gxm::VertexParam(sScene3D, "uOrtho");
+    s3P.band   = Gxm::VertexParam(sScene3D, "uBand");
+    s3P.lit    = Gxm::VertexParam(sScene3D, "uLit");
+    s3P.dif    = Gxm::VertexParam(sScene3D, "uDif");
+    s3P.difs   = Gxm::VertexParam(sScene3D, "uDifs");
+    s3P.spcs   = Gxm::VertexParam(sScene3D, "uSpcs");
+    s3P.color  = Gxm::VertexParam(sScene3D, "uColor");
+    return s3P.screen && s3P.wrow && s3P.nrow && s3P.lerp && s3P.scr && s3P.ortho && s3P.band && s3P.lit && s3P.dif && s3P.difs && s3P.spcs
+           && s3P.color;
+}
+
+// Whether the scene can be drawn here (checked before anything of the frame is drawn).
+bool Scene3DSupported(const Cmd &c, const uint8 *arena)
+{
+    const GpuScene3D::Head *h = (const GpuScene3D::Head *)(arena + c.arena);
+    if (!s3Ready || (h->ink != INK_NONE && h->ink != INK_ALPHA && h->ink != INK_BLEND))
+        return false;
+    const GpuScene3D::Inst *in = (const GpuScene3D::Inst *)(h + 1);
+    for (int32 i = 0; i < h->count; ++i)
+        if (in[i].model < 0 || in[i].model >= MODEL_COUNT || !EnsureModel3D((unsigned)in[i].model))
+            return false;
+    return true;
+}
+
+// Depth: each scene of the frame gets its own slice of the depth range, later scenes nearer (the order between scenes and
+// the 2D around them stays the software's; inside a scene the depth test replaces the face sort). The slice spans the
+// scene's own depth: its instances' Z +- their models' reach.
+void EmitScene3D(const Cmd &c, const uint8 *arena)
+{
+    FlushBatch();
+    const GpuScene3D::Head *h  = (const GpuScene3D::Head *)(arena + c.arena);
+    const GpuScene3D::Inst *in = (const GpuScene3D::Inst *)(h + 1);
+    const unsigned k           = s3Index++;
+    if (h->count <= 0)
+        return;
+    const bool ortho  = h->drawMode == S3D_SOLIDCOLOR_SHADED_BLENDED;
+    const bool shaded = h->drawMode == S3D_SOLIDCOLOR_SHADED_BLENDED_SCREEN || ortho;
+    float zmin = 1e30f, zmax = -1e30f;
+    for (int32 i = 0; i < h->count; ++i) {
+        const float sx = in[i].world[8] / 256.0f, sy = in[i].world[9] / 256.0f, sz = in[i].world[10] / 256.0f;
+        const float reach = sModels3D[in[i].model].radius * sqrtf(sx * sx + sy * sy + sz * sz), z = (float)in[i].world[11];
+        zmin              = z - reach < zmin ? z - reach : zmin;
+        zmax              = z + reach > zmax ? z + reach : zmax;
+    }
+    zmin = zmin < 1.0f && !ortho ? 1.0f : zmin;
+    zmax = zmax < zmin + 1.0f ? zmin + 1.0f : zmax;
+    // depth (0 near .. 1 far, cleared to 1) of this scene: [lo, lo + width], nearer Z lower; as clip z: 2 d - 1
+    const unsigned n  = s3Count ? s3Count : 1;
+    const float width = 0.998f / (float)n, lo = (float)(n - 1 - (k < n ? k : n - 1)) * width;
+    const float slope = width / (zmax - zmin);
+    float band[4]     = { 2.0f * (lo - slope * zmin) - 1.0f, 2.0f * slope, zmin, zmax };
+
+    const float alpha = h->ink == INK_NONE ? 1.0f : h->ink == INK_BLEND ? 0.5f : (h->alpha > 0xFF ? 0xFF : h->alpha < 0 ? 0 : h->alpha) / 255.0f;
+    float screen[4]   = { 2.0f / sPictureW, -2.0f / kPictureH, -1.0f, 1.0f };
+    float scr[4], orth[4], lit[4], dif[4], difs[4], spcs[4];
+    if (ortho) {
+        scr[0] = scr[1] = 1.0f / 256, scr[2] = -(float)h->posX, scr[3] = -(float)h->posY;
+        orth[0] = 1, orth[1] = 0;
+    }
+    else {
+        scr[0] = (float)(1 << h->projX), scr[1] = -(float)(1 << h->projY), scr[2] = (float)h->centerX, scr[3] = (float)h->centerY;
+        orth[0] = 0, orth[1] = 1;
+    }
+    orth[2] = orth[3] = 0;
+    if (shaded) {
+        lit[0] = 1.0f / 1024;
+        for (int32 i = 0; i < 3; ++i) {
+            dif[i]  = (float)h->diffuse[i];
+            difs[i] = 1.0f / (float)(1 << h->diffuseIntensity[i]);
+            spcs[i] = 1.0f / (1024.0f * (float)(1 << h->specularIntensity[i]));
+        }
+    }
+    else {
+        lit[0] = 0;
+        for (int32 i = 0; i < 3; ++i) dif[i] = difs[i] = 1, spcs[i] = 0;
+    }
+    lit[1] = lit[2] = 0, lit[3] = alpha;
+    dif[3] = difs[3] = spcs[3] = 0;
+
+    SceGxmContext *ctx = Gxm::Context();
+    SceGxmFragmentProgram *fragment = Gxm::Fragment(sScene3D, Gxm::BLEND_ALPHA);
+    if (!fragment)
+        return;
+    sceGxmSetVertexProgram(ctx, sScene3D.vertex);
+    sceGxmSetFragmentProgram(ctx, fragment);
+    sceGxmSetFrontDepthFunc(ctx, SCE_GXM_DEPTH_FUNC_LESS);
+    sceGxmSetFrontDepthWriteEnable(ctx, SCE_GXM_DEPTH_WRITE_ENABLED);
+    sceGxmSetFrontStencilFunc(ctx, SCE_GXM_STENCIL_FUNC_ALWAYS, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, 0xFF, 0xFF);
+    // the scene's clip (DrawFace clips to it in software)
+    const int32 x0 = c.clip[0] < 0 ? 0 : c.clip[0], y0 = c.clip[1] < 0 ? 0 : c.clip[1];
+    const int32 x1 = c.clip[2] > sPictureW ? sPictureW : c.clip[2], y1 = c.clip[3] > kPictureH ? kPictureH : c.clip[3];
+    const bool clipped = x0 > 0 || y0 > 0 || x1 < sPictureW || y1 < kPictureH;
+    if (x1 <= x0 || y1 <= y0)
+        goto restore;
+    if (clipped)
+        sceGxmSetRegionClip(ctx, SCE_GXM_REGION_CLIP_OUTSIDE, x0, y0, x1 - 1, y1 - 1);
+
+    for (int32 i = 0; i < h->count; ++i) {
+        const GpuScene3D::Inst &m = in[i];
+        const Model3D &g          = sModels3D[m.model];
+        void *buffer              = NULL;
+        sceGxmReserveVertexDefaultUniformBuffer(ctx, &buffer);
+        float wrow[12], nrow[4], lerp[4], color[4];
+        for (int32 r = 0; r < 3; ++r) {
+            wrow[r * 4 + 0] = m.world[r * 4 + 0] / 256.0f, wrow[r * 4 + 1] = m.world[r * 4 + 1] / 256.0f;
+            wrow[r * 4 + 2] = m.world[r * 4 + 2] / 256.0f, wrow[r * 4 + 3] = (float)m.world[r * 4 + 3];
+        }
+        nrow[0] = m.normal[3] * 4 / 256.0f, nrow[1] = m.normal[4] * 4 / 256.0f, nrow[2] = m.normal[5] * 4 / 256.0f, nrow[3] = 0;
+        const float t = m.animated ? m.timer / 256.0f : 0.0f;
+        lerp[0] = t, lerp[1] = 1.0f - t, lerp[2] = lerp[3] = 0;
+        color[0] = (float)((m.color >> 16) & 0xFF), color[1] = (float)((m.color >> 8) & 0xFF), color[2] = (float)(m.color & 0xFF);
+        color[3] = g.colors ? 1.0f : 0.0f;
+        sceGxmSetUniformDataF(buffer, s3P.screen, 0, 4, screen);
+        sceGxmSetUniformDataF(buffer, s3P.wrow, 0, 12, wrow);
+        sceGxmSetUniformDataF(buffer, s3P.nrow, 0, 4, nrow);
+        sceGxmSetUniformDataF(buffer, s3P.lerp, 0, 4, lerp);
+        sceGxmSetUniformDataF(buffer, s3P.scr, 0, 4, scr);
+        sceGxmSetUniformDataF(buffer, s3P.ortho, 0, 4, orth);
+        sceGxmSetUniformDataF(buffer, s3P.band, 0, 4, band);
+        sceGxmSetUniformDataF(buffer, s3P.lit, 0, 4, lit);
+        sceGxmSetUniformDataF(buffer, s3P.dif, 0, 4, dif);
+        sceGxmSetUniformDataF(buffer, s3P.difs, 0, 4, difs);
+        sceGxmSetUniformDataF(buffer, s3P.spcs, 0, 4, spcs);
+        sceGxmSetUniformDataF(buffer, s3P.color, 0, 4, color);
+        const unsigned fa = m.animated ? (unsigned)m.frameA : 0, fb = m.animated ? (unsigned)m.frameB : 0;
+        sceGxmSetVertexStream(ctx, 0, (uint8 *)g.vtx + (size_t)fa * g.vc * 12);
+        sceGxmSetVertexStream(ctx, 1, (uint8 *)g.vtx + (size_t)fb * g.vc * 12);
+        sceGxmSetVertexStream(ctx, 2, g.col);
+        sceGxmDraw(ctx, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16, g.idx, g.idxCount);
+        sStats.faces += g.idxCount / 3;
+    }
+    if (clipped)
+        sceGxmSetRegionClip(ctx, SCE_GXM_REGION_CLIP_OUTSIDE, 0, 0, sPictureW - 1, kPictureH - 1);
+restore:
+    sceGxmSetFrontDepthFunc(ctx, SCE_GXM_DEPTH_FUNC_ALWAYS);
+    sceGxmSetFrontDepthWriteEnable(ctx, SCE_GXM_DEPTH_WRITE_DISABLED);
+    ++sStats.batches;
+}
+
 // Whether the GPU path draws every command of the stream (before anything is drawn).
 bool Supported(const Stream &s)
 {
@@ -1315,6 +1574,15 @@ bool Supported(const Stream &s)
             case CMD_LINE: ink = c.p[6]; break;
             case CMD_CIRCLE: ink = c.p[5]; break;
             case CMD_CIRCLE_OUTLINE: ink = c.p[6]; break;
+            case CMD_SCENE3D:
+                if (!Scene3DSupported(c, s.arena)) {
+                    sReason     = GpuRender::REASON_UNSUPPORTED;
+                    sReasonName = "SCENE3D";
+                    snprintf(sRefusal, sizeof(sRefusal), "#%u scene 3D", i);
+                    return false;
+                }
+                ++s3Count;
+                continue;
             default:
                 sReason          = GpuRender::REASON_UNSUPPORTED;
                 sStats.unsupportedCmd = c.type;
@@ -1404,6 +1672,8 @@ bool GpuRender::VitaInit()
         sMaskReady        = sPictureCmpP.a && sPictureCmpP.mask;
     }
     DEV_LOG("gpurender: masked inks %s", sMaskReady ? "on the GPU" : "in software (no compare program)");
+    s3Ready = InitScene3D();
+    DEV_LOG("gpurender: 3D scenes %s", s3Ready ? "on the GPU" : "in software (no program)");
 
     // the picture: as wide as the screens, a 32-pixel aligned stride
     sPictureW      = screens[0].size.x;
@@ -1462,13 +1732,14 @@ bool GpuRender::Render(const GpuFrame::Stream &stream)
         sReasonName = "NO GPU";
         return false;
     }
-    if (!Supported(stream))
-        return false;
-
+    // (before Supported: it makes the 3D models of the new content)
     if (sContentVersion != GpuFrame::contentVersion) {
         sContentVersion = GpuFrame::contentVersion;
         DropContent();
     }
+    s3Count = s3Index = 0;
+    if (!Supported(stream))
+        return false;
 
     // the tile-map rows the engine wrote since the last frame are stale in both copies of every map
     for (int32 i = 0; i < LAYER_COUNT; ++i) {
@@ -1553,6 +1824,7 @@ bool GpuRender::Render(const GpuFrame::Stream &stream)
             case CMD_FACES: EmitFaces(c, stream.arena, false); break;
             case CMD_BLENDED_FACES: EmitFaces(c, stream.arena, true); break;
             case CMD_LINE: EmitLine(c); break;
+            case CMD_SCENE3D: EmitScene3D(c, stream.arena); break;
             case CMD_CIRCLE: EmitRing(c, c.p[0], c.p[1], 0, c.p[2], (uint32)c.p[3], c.p[4], c.p[5], c.p[6] != 0); break;
             case CMD_CIRCLE_OUTLINE: EmitRing(c, c.p[0], c.p[1], c.p[2], c.p[3], (uint32)c.p[4], c.p[5], c.p[6], c.p[7] != 0); break;
             default: break;

@@ -482,10 +482,16 @@ void RenderDevice::FlipScreen()
             int32 at = 0;
             for (int32 k = 0; k < 6 && whys[k]; ++k)
                 at += snprintf(refused + at, sizeof(refused) - at, "%s%s x%u", k ? ", " : "", whys[k], whyCount[k]);
-            char line[320];
-            snprintf(line, sizeof(line), "%.1f fps, %u of %u frames on the GPU (refused: %s), scene %s; ms a frame: game %.2f, present %.2f, gpu wait+flip %.2f",
+            char line[512];
+            const unsigned long long *st = VitaDev::stageUs;
+            snprintf(line, sizeof(line),
+                     "%.1f fps, %u of %u frames on the GPU (refused: %s), scene %s; ms a frame: game %.2f (update %.2f, draw %.2f: 3D models %.2f, "
+                     "3D scenes %.2f, sort %.2f; %llu faces in %llu scenes, modes %llx), present %.2f, gpu wait+flip %.2f",
                      frames * 1e6 / (double)(now - since), gpuFrames, frames, refused, entry ? entry->name : "-", sumGame / 1000.0 / frames,
-                     sumPresent / 1000.0 / frames, sumEnd / 1000.0 / frames);
+                     st[VitaDev::STAGE_UPDATE] / 1000.0 / frames, st[VitaDev::STAGE_DRAW] / 1000.0 / frames, st[VitaDev::STAGE_ADDMODEL] / 1000.0 / frames,
+                     st[VitaDev::STAGE_SCENE3D] / 1000.0 / frames, st[VitaDev::STAGE_SORT3D] / 1000.0 / frames, VitaDev::faces3D / frames, VitaDev::scenes3D / frames, VitaDev::modes3D, sumPresent / 1000.0 / frames, sumEnd / 1000.0 / frames);
+            memset(VitaDev::stageUs, 0, sizeof(VitaDev::stageUs));
+            VitaDev::faces3D = VitaDev::scenes3D = VitaDev::modes3D = 0;
             VitaDev::Log("perf: %s", line);
             VitaUi::SetPerfLine(line);
             memset(whys, 0, sizeof(whys));

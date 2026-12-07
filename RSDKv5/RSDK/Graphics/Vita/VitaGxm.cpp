@@ -504,6 +504,12 @@ void Gxm::EndDisplayScene()
 bool Gxm::MakeProgram(Program &program, const char *name, const char *vertexSource, const char *fragmentSource, const Attr *attrs, int attrCount,
                       uint16_t stride)
 {
+    return MakeProgramStreams(program, name, vertexSource, fragmentSource, attrs, attrCount, &stride, 1);
+}
+
+bool Gxm::MakeProgramStreams(Program &program, const char *name, const char *vertexSource, const char *fragmentSource, const Attr *attrs, int attrCount,
+                             const uint16_t *strides, int streamCount)
+{
     char vname[48], fname[48];
     snprintf(vname, sizeof(vname), "%s_v.cg", name);
     snprintf(fname, sizeof(fname), "%s_f.cg", name);
@@ -526,16 +532,20 @@ bool Gxm::MakeProgram(Program &program, const char *name, const char *vertexSour
             DEV_LOG("gxm: %s: no vertex attribute %s", name, attrs[i].name);
             return false;
         }
-        attributes[i].streamIndex    = 0;
+        attributes[i].streamIndex    = attrs[i].stream;
         attributes[i].offset         = attrs[i].offset;
         attributes[i].format         = attrs[i].format;
         attributes[i].componentCount = attrs[i].count;
         attributes[i].regIndex       = (unsigned short)sceGxmProgramParameterGetResourceIndex(param);
     }
-    SceGxmVertexStream stream;
-    stream.stride      = stride;
-    stream.indexSource = SCE_GXM_INDEX_SOURCE_INDEX_16BIT;
-    const int rc       = sceGxmShaderPatcherCreateVertexProgram(sPatcher, vertexId, attributes, attrCount, &stream, 1, &program.vertex);
+    SceGxmVertexStream streams[4];
+    if (streamCount < 1 || streamCount > 4)
+        return false;
+    for (int i = 0; i < streamCount; ++i) {
+        streams[i].stride      = strides[i];
+        streams[i].indexSource = SCE_GXM_INDEX_SOURCE_INDEX_16BIT;
+    }
+    const int rc = sceGxmShaderPatcherCreateVertexProgram(sPatcher, vertexId, attributes, attrCount, streams, streamCount, &program.vertex);
     if (rc < 0) {
         DEV_LOG("gxm: %s: vertex program (0x%08x)", name, (unsigned)rc);
         return false;

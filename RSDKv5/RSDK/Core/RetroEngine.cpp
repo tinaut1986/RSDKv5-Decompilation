@@ -2,6 +2,9 @@
 #include "RSDK/Dev/CTR/Upstream.hpp"
 #include "RSDK/Dev/CTR/BottomUi.hpp"
 #include "RSDK/Dev/CTR/DevTools.hpp"
+#if RETRO_PLATFORM == RETRO_VITA
+#include "RSDK/Graphics/Vita/VitaDev.hpp"
+#endif
 #if RETRO_PLATFORM == RETRO_3DS
 #include "RSDK/Dev/CTR/Updater.hpp"
 #endif
@@ -541,7 +544,12 @@ void RSDK::ProcessEngine()
 #endif
             ProcessInput();
             ProcessSceneTimer();
-            ProcessObjects();
+            {
+#if RETRO_PLATFORM == RETRO_VITA
+                VitaDev::StageScope stage(VitaDev::STAGE_UPDATE);
+#endif
+                ProcessObjects();
+            }
             ProcessParallaxAutoScroll();
 
             for (int32 i = 1; i < engine.gameSpeed; ++i) {
@@ -556,7 +564,12 @@ void RSDK::ProcessEngine()
 #if RETRO_VER_EGS || RETRO_USE_DUMMY_ACHIEVEMENTS
             SKU::ProcessAchievements();
 #endif
-            ProcessObjectDrawLists();
+            {
+#if RETRO_PLATFORM == RETRO_VITA
+                VitaDev::StageScope stage(VitaDev::STAGE_DRAW);
+#endif
+                ProcessObjectDrawLists();
+            }
 
             break;
 
