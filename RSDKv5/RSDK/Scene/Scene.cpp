@@ -29,6 +29,9 @@ SceneInfo RSDK::sceneInfo;
 
 void RSDK::LoadSceneFolder()
 {
+#if RETRO_PLATFORM == RETRO_VITA
+    RenderDevice::SceneLoading(); // a stage may be drawn larger than a menu
+#endif
 #if RETRO_PLATFORM == RETRO_ANDROID
     ShowLoadingIcon();
 #endif

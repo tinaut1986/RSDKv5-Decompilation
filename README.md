@@ -88,6 +88,13 @@ OPTIONS > VIDEOS shows how many are converted.
 given to anyone. When the game data has the Plus content, the first start asks whether to turn it on; do so only if
 you own Sonic Mania Plus. It can be changed later in OPTIONS > PLUS (from the next start).
 
+## PS Vita (beta)
+
+The same engine also runs on the **PS Vita** (since `vita-v0.5.0`), drawn by the Vita's own GPU. Install
+`sonic-mania-vita-vX.Y.Z.vpk` from the releases with VitaShell and put `Data.rsdk` in `ux0:data/SonicMania/`. SELECT
+opens the pause menu (options, achievements, extras, updates); its UPDATES tab installs later versions the same way as
+on the 3DS. Notes for developers: [docs/vita.md](docs/vita.md).
+
 ## Updates
 
 Open **UPDATES**, pick the **STABLE** or **+ BETAS** channel and install. The notes show every release between the
@@ -106,7 +113,9 @@ DEV_TOOLS=0 ./build_3ds.sh --cia    # without the dev tools
 ./build_3ds.sh --install <3ds-ip>   # build, upload and install over the running game (dev builds)
 ```
 
-A tag `vX.Y.Z` builds and publishes a release (`.github/workflows/build-release.yml`). Contributor and workflow notes
+A tag builds and publishes a release (`.github/workflows/build-release.yml`): `vX.Y.Z` for both consoles,
+`3ds-vX.Y.Z` or `vita-vX.Y.Z` for one ([docs/release-notes](docs/release-notes/README.md)). The Vita build:
+`./build_vita.sh` (VitaSDK; see [docs/vita.md](docs/vita.md)). Contributor and workflow notes
 are in [CLAUDE.md](CLAUDE.md) and [docs/PLAN.md](docs/PLAN.md), the renderer's in
 [docs/gpu-renderer.md](docs/gpu-renderer.md), release notes in [docs/release-notes](docs/release-notes).
 
@@ -116,6 +125,7 @@ are in [CLAUDE.md](CLAUDE.md) and [docs/PLAN.md](docs/PLAN.md), the renderer's i
 * Rubberduckycooly and chuliRMG ([RSDKModding](https://github.com/RSDKModding)): the decompilation of RSDKv5(U) and of
   Sonic Mania.
 * [SaturnSH2x2](https://github.com/SaturnSH2x2): the original Nintendo 3DS port.
+* SonicMastr: the earlier PS Vita port, whose platform code was the reference for this one's.
 * [tinaut1986](https://github.com/tinaut1986): this port (GPU renderer, Old 3DS work, bottom screen, updater).
 
 ## License

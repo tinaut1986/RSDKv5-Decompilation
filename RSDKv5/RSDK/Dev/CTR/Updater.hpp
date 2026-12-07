@@ -16,6 +16,8 @@ typedef struct UpdateStatus {
 // The in-game updater (from ../zelda-tmc-3ds platform/3ds/source/updater.c): looks for a newer release of this port
 // on GitHub, downloads its CIA (or 3DSX, for the Homebrew Launcher), checks its SHA-256 and installs it over the
 // running title, which then starts again into it (Port::RequestRelaunch). The channel is Port::betas.
+// The Vita's (Dev/Vita/VitaUpdater.cpp) has the same interface: its VPK's files go over the installed app, and the
+// game starts again into it with Updater_Restart once the state is UPDATE_DONE.
 // autoCheck: look for an update now (the player's AUTO UPDATE); a newer build then raises the prompt below.
 void Updater_Init(const char *launch_path, bool autoCheck);
 void Updater_Check(void);
@@ -36,3 +38,6 @@ UpdatePrompt Updater_AutoPrompt(void);
 void Updater_AutoAnswer(bool yes);
 
 unsigned Updater_GetNotes(char *out, unsigned capacity);
+#if defined(__vita__)
+void Updater_Restart(void);
+#endif

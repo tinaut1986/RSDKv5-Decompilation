@@ -1,13 +1,13 @@
 #!/bin/sh
 # Prints the build version, derived from git (same scheme as ../mzm and ../sm-3ds):
 #
-#   - HEAD exactly on a tag vX.Y.Z:  X.Y.Z
+#   - HEAD exactly on a tag vX.Y.Z, 3ds-vX.Y.Z or vita-vX.Y.Z (docs/release-notes/README.md):  X.Y.Z
 #   - on (or branched off) release/vX.Y.Z:
 #                                    X.Y.Z-dev.<commits since main>[.<commits since
 #                                    the release branch>]+<hash>
 #   - anything else:                 0.0.0-dev+<hash>
 #
-# Only three-component tags count (vX.Y.Z). The decompilation's own tags (1.0, release, v1.0.0, v1.1.0) live in this
+# Only three-component tags count (vX.Y.Z, and the platform ones 3ds-vX.Y.Z and vita-vX.Y.Z). The decompilation's own tags (1.0, release, v1.0.0, v1.1.0) live in this
 # repository too: none of them sits on our release line, and the release workflow skips them when it looks for the
 # previous release.
 #
@@ -29,13 +29,14 @@ if ! git rev-parse --git-dir >/dev/null 2>&1; then
 fi
 
 is_ours() {
-  # The glob above also matches v1.2.3-rc and similar; keep plain X.Y.Z only.
-  echo "$1" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'
+  # The globs also match v1.2.3-rc and similar; keep plain X.Y.Z only.
+  echo "$1" | grep -Eq '^((3ds|vita)-)?v[0-9]+\.[0-9]+\.[0-9]+$'
 }
 
-EXACT=$(git tag --points-at HEAD --list "$OUR_TAGS" 2>/dev/null | sort -V | tail -1)
-if [ -n "$EXACT" ] && is_ours "$EXACT"; then
-  echo "${EXACT#v}"
+EXACT=$(git tag --points-at HEAD --list "$OUR_TAGS" "3ds-$OUR_TAGS" "vita-$OUR_TAGS" 2>/dev/null |
+        while read -r t; do is_ours "$t" && { t=${t#*-}; echo "${t#v}"; }; done | sort -V | tail -1)
+if [ -n "$EXACT" ]; then
+  echo "$EXACT"
   exit 0
 fi
 

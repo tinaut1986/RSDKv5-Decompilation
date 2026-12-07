@@ -7,7 +7,9 @@ cd "$(dirname "$0")"
 
 case "$(uname -s)" in
     MINGW*|MSYS*|CYGWIN*)
-        exec wsl.exe -e bash -lc 'cd "$(wslpath "$1")" && shift && exec ./build_vita.sh "$@"' _ "$(cygpath -m "$PWD")" "$@"
+        # The version from here: WSL's git does not take a worktree made by Windows' git (platforms/Vita.cmake).
+        VERSION=$(sh tools/version.sh)
+        exec wsl.exe -e bash -lc 'cd "$(wslpath "$1")" && export MANIA3DS_VERSION="${MANIA3DS_VERSION:-$2}" MANIA3DS_CHANNEL="$3" && shift 3 && exec ./build_vita.sh "$@"'             _ "$(cygpath -m "$PWD")" "$VERSION" "${MANIA3DS_CHANNEL:-}" "$@"
         ;;
 esac
 

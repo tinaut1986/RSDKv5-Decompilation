@@ -5,7 +5,7 @@
 #if RETRO_PLATFORM == RETRO_VITA
 #include "RSDK/Graphics/Vita/VitaDev.hpp"
 #endif
-#if RETRO_PLATFORM == RETRO_3DS
+#if RETRO_PLATFORM == RETRO_3DS || RETRO_PLATFORM == RETRO_VITA
 #include "RSDK/Dev/CTR/Updater.hpp"
 #endif
 #if RETRO_PLATFORM == RETRO_VITA
@@ -212,6 +212,8 @@ int32 RSDK::RunRetroEngine(int32 argc, char *argv[])
     // argv[0] is the 3DSX's path when started from the Homebrew Launcher.
     Updater_Init(argc > 0 ? argv[0] : NULL, Port::autoUpdate);
     DEV_LOG("updater started, auto check %d", (int)Port::autoUpdate);
+#elif RETRO_PLATFORM == RETRO_VITA
+    Updater_Init(NULL, Port::autoUpdate); // UPDATES > AUTO CHECK: a newer build shows a notice (VitaUi)
 #endif
 
 #if RETRO_PLATFORM == RETRO_3DS
@@ -459,7 +461,7 @@ int32 RSDK::RunRetroEngine(int32 argc, char *argv[])
 #elif RETRO_PLATFORM == RETRO_3DS
     DevFtp::Shutdown(); // the install-only FTP server of a production build (dev-ftp.txt)
 #endif
-#if RETRO_PLATFORM == RETRO_3DS
+#if RETRO_PLATFORM == RETRO_3DS || RETRO_PLATFORM == RETRO_VITA
     Updater_Shutdown();
 #endif
 

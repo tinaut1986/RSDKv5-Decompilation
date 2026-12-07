@@ -13,13 +13,22 @@ namespace Port
 {
 
 extern int fps;          // OPTIONS > SHOW FPS: 0 off, 1 top left, 2 top right, 3 bottom left, 4 bottom right
-extern int scale;        // OPTIONS > SCALING: 0 sharp (even pixels, soft edges), 1 smooth (bilinear), 2 pixel (nearest)
+extern int scale;        // OPTIONS > SCALING: 0 sharp (even pixels, soft edges), 1 smooth (bilinear), 2 pixel (nearest),
+                         // 3 pixel perfect (stages 960x544 at 1x), 4 pixel perfect x2 (stages 480x272 at 2x): a larger
+                         // view that fills the screen unscaled; the menus and other scenes stay 424x240, sharp
+enum { SCALE_PERFECT = 3, SCALE_PERFECT2 = 4, SCALE_COUNT = 5 };
+extern bool frameSkip; // OPTIONS > FRAME SKIP: a pass the GPU makes late is not drawn, the game keeps its speed; off by default
+extern bool stageView; // the scene is a stage or a special stage (not the Presentation category: logos, title, menus)
+// The game's picture for the scaling and the scene: 424x240 (fills the screen at 2.26x), 960x544 or 480x272.
+void GameSize(int32 *w, int32 *h);
 extern bool plus;        // OPTIONS > PLUS: Sonic Mania Plus content (Mighty, Ray, Encore); off by default, read at boot
 extern bool plusAsked;   // the one-time question (OfferPlus) was answered
 extern bool extras;      // OPTIONS > EXTRAS: shows the EXTRAS tab (IMMORTAL, AIR JUMP, STAGES); off by default
 extern bool immortal;    // EXTRAS > IMMORTAL: player 1 kept invincible (PortGame_Immortal); saved, with EXTRAS on
 extern bool airJump;     // EXTRAS > AIR JUMP: hold triangle in the air to keep rising (PortGame_AirJump)
 extern bool cameraAhead; // OPTIONS > CAMERA: AHEAD moves the view ahead of the player at speed; CLASSIC is the game's
+extern bool autoUpdate;  // UPDATES > AUTO CHECK: look for a newer release at boot (on by default)
+extern bool betas;       // UPDATES > BETAS: the updater offers betas too (off by default; on in beta builds)
 
 void Load(); // before the engine starts
 void Save();

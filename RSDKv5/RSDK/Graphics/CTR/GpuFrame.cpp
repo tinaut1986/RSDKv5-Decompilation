@@ -33,7 +33,7 @@ unsigned MAX_CMDS, ARENA_SIZE;
 Cmd *sCmds;
 uint8 *sArena;
 unsigned sCount, sArenaUsed;
-uint8 sLineBuf[SCREEN_YSIZE];
+uint8 sLineBuf[SCREEN_YMAX];
 GpuFrame::Stats sStats;
 int16 sEndClip[4];
 bool sRecorded;         // this frame's draw lists were recorded (Begin got going)

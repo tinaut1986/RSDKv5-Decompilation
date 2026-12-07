@@ -1,0 +1,6 @@
+- First PS Vita build (beta). The Vita's GPU draws the game: 60 fps in the stages and the Special Stages.
+- Pause menu on SELECT: options, achievements, extras and updates, as on the 3DS's bottom screen.
+- Scalings: sharp, smooth, pixel, and pixel perfect at 960x544 or 480x272 (x2), which fill the screen in the stages.
+- FRAME SKIP keeps the game at full speed when drawing falls behind (pixel perfect at 960x544).
+- Put Data.rsdk from your own copy of the game in ux0:data/SonicMania/ and install the VPK with VitaShell.
+- Later versions install from SELECT > UPDATES.
