@@ -27,6 +27,7 @@ list(APPEND RETRO_FILES
     RSDKv5/RSDK/Dev/Vita/VitaPort.cpp
     RSDKv5/RSDK/Dev/Vita/VitaUi.cpp
     RSDKv5/RSDK/Dev/Vita/VitaUpdater.cpp
+    RSDKv5/RSDK/Dev/Vita/VitaSdlGlStubs.cpp
     RSDKv5/RSDK/Dev/CTR/UpdateManifest.cpp
 )
 
