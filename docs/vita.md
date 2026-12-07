@@ -59,6 +59,14 @@ the owner's console with less overhead.
   Since then HSCROLL and BASIC layers are drawn only over their non-empty tiles (`LayerSpans`: a box per run of
   non-empty tiles in each tile row; `layerspans 0` for the old boxes): Green Hill 1 21.7 -> 17.6 ms, Chemical Plant 1
   21.0 -> 16.7 ms (PIXEL PERFECT, 222 MHz). What is left is overdraw of non-empty tiles at four reads a pixel.
+- Depth frames (`Render`): every command gets a depth by its place in the frame (later nearer). The HSCROLL and BASIC
+  layers' fully opaque tiles (no index-0 pixel, `sTileOpaque`, kept with the tileset) are drawn first, by a layer
+  program without `discard` and with depth writes; then the frame in its order with the depth test (no writes) and the
+  layers' other tiles. The GPU's hidden-surface removal shades only the nearest opaque tile and drops the farther
+  layers and sprites under it. Blends stay right: whatever a blended draw lands on was drawn before it, or is an opaque
+  tile nearer than it, which hides it anyway. Frames with masked inks (they close the scene to read the picture) or 3D
+  scenes (their own depths) are drawn as before. Green Hill 1 17.6 -> 13.5 ms, Chemical Plant 1 16.7 -> 11.7 ms
+  (PIXEL PERFECT, 222 MHz); Special Stage 1 unchanged (26.9 ms, not a depth frame). `layerdepth 0` to compare.
 - Dev switches: `debug/gpu.txt` with lines `gpu|record|gpu3d 0|1` (read and deleted).
 
 ## Shaders in the VPK
@@ -152,7 +160,8 @@ Dev hooks of the Vita build (polled twice a second, files in the data folder; th
 Y` is the GPU's own drawing time: the picture's scenes and the display pass; slows the game, measurement only),
 `gpuclock MHz` (222 by default; 111 to see a lower clock), `scale N` (OPTIONS > SCALING, 3 = PIXEL PERFECT) and
 `frameskip 0|1`, `fps N` (the counter), `showpic 0` / `showui 0` (the display pass without the picture / the overlay)
-and `layers 0` / `sprites 0` (the GPU renderer leaves them out). Measure with frame skip off and read the last `perf:`
+and `layers 0` / `sprites 0` (the GPU renderer leaves them out), `layerspans 0` / `layerdepth 0` (the layers'
+boxes and depth frames off). Measure with frame skip off and read the last `perf:`
 line after ~10 s.
 
 ## Lessons

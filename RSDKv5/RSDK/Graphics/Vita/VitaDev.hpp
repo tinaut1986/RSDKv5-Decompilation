@@ -34,6 +34,9 @@ extern bool drawLayers, drawSprites;
 // HSCROLL and BASIC layers drawn only over their non-empty tiles (GpuRender's LayerSpans); "layerspans 0": a
 // screen-wide box per run of lines, as before (compare).
 extern bool layerSpans;
+// The tile layers' fully opaque tiles drawn first with depth, so the GPU skips what they hide (GpuRender's depth
+// frames); "layerdepth 0": everything in the software's order, as before (compare).
+extern bool layerDepth;
 
 void Log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 

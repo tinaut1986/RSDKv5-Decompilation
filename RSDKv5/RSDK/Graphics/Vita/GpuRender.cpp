@@ -25,17 +25,17 @@ namespace
 // One vertex layout for every 2D draw: the screen position (game pixels), an affine source coordinate (sheet or layer
 // pixels, interpolated), a source rectangle outside which nothing is drawn, and a colour (the ink's alpha in a).
 struct Vertex {
-    float x, y;
+    float x, y, z; // z: the command's depth (clip space) in a depth frame (Render), else 0.5 and unused
     float u, v;
     float bounds[4];
     uint8 color[4];
 };
 
-const char *const kVertex = "void main(float2 aPos, float2 aUv, float4 aBounds, float4 aColor, uniform float4 uScreen,\n"
+const char *const kVertex = "void main(float3 aPos, float2 aUv, float4 aBounds, float4 aColor, uniform float4 uScreen,\n"
                             "          out float4 oPos : POSITION, out float2 oUv : TEXCOORD0, out float4 oBounds : TEXCOORD1,\n"
                             "          out half4 oColor : TEXCOORD2, out float oY : TEXCOORD3)\n"
                             "{\n"
-                            "    oPos    = float4(aPos.x * uScreen.x + uScreen.z, aPos.y * uScreen.y + uScreen.w, 0.5f, 1.0f);\n"
+                            "    oPos    = float4(aPos.x * uScreen.x + uScreen.z, aPos.y * uScreen.y + uScreen.w, aPos.z, 1.0f);\n"
                             "    oUv     = aUv;\n"
                             "    oBounds = aBounds;\n"
                             "    oColor  = (half4)aColor;\n"
@@ -89,6 +89,24 @@ const char *const kLayerF = "half4 main(float2 vUv : TEXCOORD0, half4 vColor : T
                             "    if (idx < 0.5f / 255.0f)\n"
                             "        discard;\n" PALETTE_LOOKUP "}\n";
 
+// The tiles of a layer that have no transparent pixel (sTileOpaque), drawn before everything else in a depth frame:
+// the layer program without discard, so the GPU's hidden-surface removal can drop whatever they cover.
+const char *const kLayerOpaqueF = "half4 main(float2 vUv : TEXCOORD0, half4 vColor : TEXCOORD2, float vY : TEXCOORD3,\n"
+                                  "            uniform sampler2D layout : TEXUNIT0, uniform sampler2D pal : TEXUNIT1, uniform sampler2D lines : TEXUNIT2,\n"
+                                  "            uniform sampler2D tiles : TEXUNIT3, uniform float4 uWrap, uniform float4 uLayout) : COLOR\n"
+                                  "{\n"
+                                  "    float2 p = floor(vUv + 1.0f / 128.0f);\n"
+                                  "    p = p - floor(p / uWrap.xy) * uWrap.xy;\n"
+                                  "    float2 t = floor(p * (1.0f / 16.0f));\n"
+                                  "    float2 s = p - t * 16.0f;\n"
+                                  "    float4 L = tex2D(layout, (t + 0.5f) * uLayout.xy);\n"
+                                  "    float lo = floor(L.x * 255.0f + 0.5f);\n"
+                                  "    float hi = floor(L.y * 255.0f + 0.5f);\n"
+                                  "    float tile = lo + fmod(hi, 16.0f) * 256.0f;\n"
+                                  "    float tileRow = floor(tile * (1.0f / 64.0f));\n"
+                                  "    float2 tp = float2(tile - tileRow * 64.0f, tileRow) * 16.0f + s + 0.5f;\n"
+                                  "    float idx = tex2D(tiles, tp * (1.0f / 1024.0f)).x;\n" PALETTE_LOOKUP "}\n";
+
 const char *const kColorF = "half4 main(half4 vColor : TEXCOORD2) : COLOR\n"
                             "{\n"
                             "    return vColor;\n"
@@ -108,17 +126,22 @@ const char *const kPictureCmpF = "float4 main(float2 vUv : TEXCOORD0, uniform sa
                                  "    return c;\n"
                                  "}\n";
 
-Gxm::Program sSheet, sLayer, sColor, sPictureCmp;
+Gxm::Program sSheet, sLayer, sColor, sPictureCmp, sLayerOpaque;
 struct Params {
     const SceGxmProgramParameter *screen, *a, *b, *mask;
-} sSheetP, sLayerP, sColorP, sPictureCmpP;
+} sSheetP, sLayerP, sColorP, sPictureCmpP, sLayerOpaqueP;
+bool sLayerOpaqueReady; // the opaque layer program compiled (else no depth frames)
 bool sMaskReady;   // the compare program compiled
 bool sStencilStale; // something was drawn since the stencil was made (or it was not made yet this frame)
 unsigned sStencilCount; // stencils made (debug)
 
 const Params &ParamsOf(const Gxm::Program *program)
 {
-    return program == &sSheet ? sSheetP : program == &sLayer ? sLayerP : program == &sPictureCmp ? sPictureCmpP : sColorP;
+    return program == &sSheet         ? sSheetP
+           : program == &sLayer       ? sLayerP
+           : program == &sLayerOpaque ? sLayerOpaqueP
+           : program == &sPictureCmp  ? sPictureCmpP
+                                      : sColorP;
 }
 
 bool sReady;
@@ -217,10 +240,28 @@ void CopyTile(uint8 *dst, unsigned t)
     }
 }
 
+// Base tiles without a transparent pixel (index 0), whatever the flip; brought up to date with the tileset.
+uint8 sTileOpaque[TILE_COUNT];
+uint32 sOpaqueDirty[TILE_COUNT / 32];
+
+void UpdateTileOpacity()
+{
+    for (unsigned i = 0; i < TILE_COUNT / 32; ++i) {
+        uint32 bits = sOpaqueDirty[i];
+        while (bits) {
+            const unsigned t = i * 32 + __builtin_ctz(bits);
+            bits &= bits - 1;
+            sTileOpaque[t] = !memchr(&tilesetPixels[t * TILE_DATASIZE], 0, TILE_DATASIZE);
+        }
+        sOpaqueDirty[i] = 0;
+    }
+}
+
 // The tileset copy this frame reads, brought up to date.
 SceGxmTexture *Tileset()
 {
     if (GpuFrame::tileDirtyAny) {
+        for (unsigned i = 0; i < TILE_COUNT / 32; ++i) sOpaqueDirty[i] |= GpuFrame::tileDirty[i];
         for (int32 c = 0; c < 2; ++c)
             for (unsigned i = 0; i < TILE_COUNT / 32; ++i) sTiles[c].dirty[i] |= GpuFrame::tileDirty[i];
         memset(GpuFrame::tileDirty, 0, sizeof(GpuFrame::tileDirty));
@@ -242,6 +283,7 @@ SceGxmTexture *Tileset()
             c.dirty[i] = 0;
         }
     }
+    UpdateTileOpacity();
     sTiles[sTilesCur].lastUse = Gxm::Submitted() + 1;
     return &sTiles[sTilesCur].tex;
 }
@@ -322,6 +364,7 @@ void DropContent()
         sSheets[i] = SheetTex{};
     }
     for (int32 c = 0; c < 2; ++c) memset(sTiles[c].dirty, 0xFF, sizeof(sTiles[c].dirty));
+    memset(sOpaqueDirty, 0xFF, sizeof(sOpaqueDirty));
     // a scene load fills the maps without noting it: copy them whole
     for (int32 i = 0; i < LAYER_COUNT; ++i) {
         layoutDirtyLo[i] = 0;
@@ -349,6 +392,12 @@ unsigned sVertCap, sIndexCap;
 unsigned sVertUsed, sIndexUsed;
 unsigned sBatchVert, sBatchIndex; // where the open batch starts
 bool sOutOfMemory;
+
+// Depth frames (Render): every command gets a depth by its place in the frame, later ones nearer; the opaque tiles of
+// the tile layers are drawn first with depth writes (sSpanMode 1), then the frame in its order with the depth test and
+// the layers' other tiles (2). Outside them (0) the layers draw all their non-empty tiles.
+float sDepth = 0.5f; // the depth of the vertices being emitted (clip space)
+int32 sSpanMode;
 
 SceGxmTexture *sPalTex;  // the palette of the commands being emitted
 SceGxmTexture *sLineTex; // their line banks
@@ -444,6 +493,7 @@ Vertex *Reserve(const Batch &b, unsigned nv, unsigned ni, uint16 **indices, unsi
         return NULL;
     }
     Vertex *v = sVerts + sVertUsed;
+    for (unsigned i = 0; i < nv; ++i) v[i].z = sDepth;
     *base     = sVertUsed - sBatchVert;
     *indices  = sIndices + sIndexUsed;
     sVertUsed += nv;
@@ -861,7 +911,7 @@ Batch LayerBatch(LayoutTex *l, SceGxmTexture *lines, float wrapW, float wrapH, b
 {
     Batch b;
     memset(&b, 0, sizeof(b));
-    b.program = &sLayer;
+    b.program = sSpanMode == 1 ? &sLayerOpaque : &sLayer;
     b.blend   = Gxm::BLEND_OPAQUE;
     b.tex[0]  = &l->tex[l->cur];
     b.tex[1]  = sPalTex;
@@ -883,7 +933,7 @@ void LayerSpans(const Batch &b, const TileLayer *layer, int32 wrapW, int32 wrapH
 {
     const float one[2] = { 1, 0 }, down[2] = { 0, 1 };
     const float a0[2]  = { (float)sx, (float)sy };
-    if (!VitaDev::layerSpans) {
+    if (!VitaDev::layerSpans) { // (never in a depth frame)
         const int16 clip[4] = { (int16)x0, (int16)y0, (int16)x1, (int16)y1 };
         Box(b, (float)x0, (float)y0, (float)x1, (float)y1, clip, (float)x0, (float)y0, a0, one, down, kNoBounds, kOpaque);
         return;
@@ -907,7 +957,8 @@ void LayerSpans(const Batch &b, const TileLayer *layer, int32 wrapW, int32 wrapH
             if (colEnd > x1)
                 colEnd = x1;
             const int32 tileCol = srcX / TILE_SIZE;
-            const bool empty    = !row || tileCol >= cols || row[tileCol] == 0xFFFF;
+            const uint16 e      = row && tileCol < cols ? row[tileCol] : 0xFFFF;
+            const bool empty    = e == 0xFFFF || (sSpanMode && (sTileOpaque[e & 0x3FF] != 0) != (sSpanMode == 1));
             if (!empty && spanStart < 0)
                 spanStart = x;
             else if (empty && spanStart >= 0) {
@@ -1704,10 +1755,10 @@ SceGxmTexture *LineTexture(const uint8 *banks)
 Gxm::Program *ProgramFor(const char *name, Gxm::Program &program, Params &params, const char *fragment)
 {
     const Gxm::Attr attrs[] = {
-        { "aPos", SCE_GXM_ATTRIBUTE_FORMAT_F32, 2, 0 },
-        { "aUv", SCE_GXM_ATTRIBUTE_FORMAT_F32, 2, 8 },
-        { "aBounds", SCE_GXM_ATTRIBUTE_FORMAT_F32, 4, 16 },
-        { "aColor", SCE_GXM_ATTRIBUTE_FORMAT_U8N, 4, 32 },
+        { "aPos", SCE_GXM_ATTRIBUTE_FORMAT_F32, 3, 0 },
+        { "aUv", SCE_GXM_ATTRIBUTE_FORMAT_F32, 2, 12 },
+        { "aBounds", SCE_GXM_ATTRIBUTE_FORMAT_F32, 4, 20 },
+        { "aColor", SCE_GXM_ATTRIBUTE_FORMAT_U8N, 4, 36 },
     };
     if (!Gxm::MakeProgram(program, name, kVertex, fragment, attrs, 4, sizeof(Vertex)))
         return NULL;
@@ -1737,6 +1788,13 @@ bool GpuRender::VitaInit()
         DEV_LOG("gpurender: uniforms not found");
         return false;
     }
+    // the opaque tiles' program: optional (without it no depth frames)
+    if (ProgramFor("layeropaque", sLayerOpaque, sLayerOpaqueP, kLayerOpaqueF)) {
+        sLayerOpaqueP.a   = Gxm::FragmentParam(sLayerOpaque, "uWrap");
+        sLayerOpaqueP.b   = Gxm::FragmentParam(sLayerOpaque, "uLayout");
+        sLayerOpaqueReady = sLayerOpaqueP.a && sLayerOpaqueP.b;
+    }
+    memset(sOpaqueDirty, 0xFF, sizeof(sOpaqueDirty));
     // the masked inks' compare program: optional (without it masked frames go to the software renderer)
     if (ProgramFor("picturecmp", sPictureCmp, sPictureCmpP, kPictureCmpF)) {
         sPictureCmpP.a    = Gxm::FragmentParam(sPictureCmp, "uInv");
@@ -1848,6 +1906,7 @@ bool GpuRender::Render(const GpuFrame::Stream &stream)
     sBatchOpen             = false;
     sOutOfMemory           = false;
     sStats.batches = sStats.faces = 0;
+    sDepth = 0.5f, sSpanMode = 0;
 
     sTilesTex = Tileset();
     sPalTex   = PaletteTexture(stream.basePalette ? stream.basePalette : (const uint16(*)[256])fullPalette);
@@ -1866,9 +1925,62 @@ bool GpuRender::Render(const GpuFrame::Stream &stream)
     BeginPictureScene(target);
     sStencilStale = true;
 
+    // A depth frame: one scene (no masked inks, which close it to read the picture, and no 3D scenes, which have their
+    // own depths). Opaque tiles were most of the layers' pixels and every layer pixel runs the layer program (four
+    // texture reads): with depth the GPU shades only the nearest opaque one, and drops the farther tiles and sprites.
+    SceGxmTexture *cmdTex[256]; // the line banks and palettes of the frame, made by the first pass
+    unsigned texCount = 0, texUsed = 0;
+    bool depthFrame   = VitaDev::layerDepth && VitaDev::layerSpans && VitaDev::drawLayers && sLayerOpaqueReady;
+    for (unsigned i = 0; i < stream.count && depthFrame; ++i) {
+        const Cmd &c    = stream.cmds[i];
+        const int32 ink = CmdInk(c);
+        if (c.type == CMD_SCENE3D || ink == INK_MASKED || ink == INK_UNMASKED)
+            depthFrame = false;
+        else if ((c.type == CMD_LINEBUF || c.type == CMD_PALETTE) && ++texCount > 256)
+            depthFrame = false;
+    }
+    const float depthStep = 2.0f / (float)(stream.count + 1);
+    if (depthFrame) {
+        SceGxmContext *ctx = Gxm::Context();
+        sceGxmSetFrontDepthFunc(ctx, SCE_GXM_DEPTH_FUNC_LESS);
+        sceGxmSetFrontDepthWriteEnable(ctx, SCE_GXM_DEPTH_WRITE_ENABLED);
+        SceGxmTexture *pal = sPalTex, *lines = sLineTex;
+        texCount           = 0;
+        sSpanMode          = 1;
+        for (unsigned i = 0; i < stream.count && !sOutOfMemory; ++i) {
+            const Cmd &c = stream.cmds[i];
+            if (c.type == CMD_LINEBUF || c.type == CMD_PALETTE) {
+                SceGxmTexture *t = c.type == CMD_LINEBUF ? LineTexture(stream.arena + c.arena)
+                                                         : PaletteTexture((const uint16(*)[256])(stream.arena + c.arena));
+                cmdTex[texCount++] = t;
+                if (!t)
+                    sOutOfMemory = true;
+                else if (c.type == CMD_LINEBUF)
+                    sLineTex = t;
+                else
+                    sPalTex = t;
+            }
+            else if (c.type == CMD_LAYER && (c.kind == LAYER_HSCROLL || c.kind == LAYER_BASIC)) {
+                sDepth = 1.0f - (float)(i + 1) * depthStep;
+                EmitLayer(c, stream.arena);
+            }
+        }
+        FlushBatch();
+        sceGxmSetFrontDepthWriteEnable(ctx, SCE_GXM_DEPTH_WRITE_DISABLED);
+        sPalTex = pal, sLineTex = lines;
+        sSpanMode = 2;
+    }
+    static int32 lastDepthFrame = -1;
+    if (lastDepthFrame != (int32)depthFrame) {
+        lastDepthFrame = depthFrame;
+        DEV_LOG("gpurender: depth frames %s", depthFrame ? "on" : "off");
+    }
+
     for (unsigned i = 0; i < stream.count && !sOutOfMemory; ++i) {
         const Cmd &c = stream.cmds[i];
         sInkMask     = 0;
+        if (depthFrame)
+            sDepth = 1.0f - (float)(i + 1) * depthStep;
         if (sMaskReady) {
             const int32 ink = CmdInk(c);
             if (ink == INK_MASKED || ink == INK_UNMASKED) {
@@ -1880,7 +1992,7 @@ bool GpuRender::Render(const GpuFrame::Stream &stream)
         }
         switch (c.type) {
             case CMD_LINEBUF: {
-                SceGxmTexture *t = LineTexture(stream.arena + c.arena);
+                SceGxmTexture *t = depthFrame ? cmdTex[texUsed++] : LineTexture(stream.arena + c.arena);
                 if (t)
                     sLineTex = t;
                 else
@@ -1888,7 +2000,7 @@ bool GpuRender::Render(const GpuFrame::Stream &stream)
                 break;
             }
             case CMD_PALETTE: {
-                SceGxmTexture *t = PaletteTexture((const uint16(*)[256])(stream.arena + c.arena));
+                SceGxmTexture *t = depthFrame ? cmdTex[texUsed++] : PaletteTexture((const uint16(*)[256])(stream.arena + c.arena));
                 if (t)
                     sPalTex = t;
                 else
@@ -1918,6 +2030,8 @@ bool GpuRender::Render(const GpuFrame::Stream &stream)
     }
     FlushBatch();
     Gxm::EndScene();
+    sDepth       = 0.5f;
+    sSpanMode    = 0;
     sStats.quads = sVertUsed / 4;
     if (sOutOfMemory) {
         sReason     = REASON_QUAD_LIMIT;
