@@ -1082,7 +1082,7 @@ enum { GRID_COLS = 3, ACH_COLS = 2, PICK_COLS = 3 };
 int32 ColsOf(int32 tab) { return tab == TAB_DEBUG ? 4 : GRID_COLS; }
 
 const char *const kFpsName[5]   = { "OFF", "TOP LEFT", "TOP RIGHT", "BOTTOM LEFT", "BOTTOM RIGHT" };
-const char *const kScaleName[3] = { "SHARP", "SMOOTH", "PIXEL" };
+const char *const kScaleName[Port::SCALE_COUNT] = { "SHARP", "SMOOTH", "PIXEL", "PIXEL PERFECT", "PIXEL PERFECT X2" };
 
 struct CellText {
     const char *name, *help;
@@ -1113,10 +1113,12 @@ void RowText(int32 tab, int32 row, CellText *t)
                 case 1:
                     t->name = "SCALING";
                     snprintf(t->value, cap, "%s", kScaleName[Port::scale]);
-                    t->index = Port::scale, t->count = 3;
+                    t->index = Port::scale, t->count = Port::SCALE_COUNT;
                     t->help  = Port::scale == 0   ? "Even pixels with soft edges: the 424x240 picture is 2.26 times larger."
                                : Port::scale == 1 ? "Bilinear: the softest picture."
-                                                  : "Nearest pixel: hard edges, some pixels wider than others.";
+                               : Port::scale == 2 ? "Nearest pixel: hard edges, some pixels wider than others."
+                               : Port::scale == 3 ? "One game pixel a screen pixel: a 960x240 view, more of the stage on the sides."
+                                                  : "Every game pixel 2x2: a 480x240 view, a little more of the stage on the sides.";
                     break;
                 case 2:
                     t->name = "CAMERA";
@@ -1199,7 +1201,7 @@ void ActivateRow(int32 tab, int32 row)
         case TAB_OPTIONS:
             switch (row) {
                 case 0: Port::fps = (Port::fps + 1) % 5; break;
-                case 1: Port::scale = (Port::scale + 1) % 3; break;
+                case 1: Port::scale = (Port::scale + 1) % Port::SCALE_COUNT; break;
                 case 2: Port::cameraAhead = !Port::cameraAhead; break;
                 case 3: Port::plus = !Port::plus; break;
                 case 4: Port::SetExtras(!Port::extras); break;

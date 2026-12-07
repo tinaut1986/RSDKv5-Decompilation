@@ -15,6 +15,7 @@ using namespace RSDK;
 
 int Port::fps          = 0;
 int Port::scale        = 0;
+int Port::GameWidth() { return scale == SCALE_PERFECT ? 960 : scale == SCALE_PERFECT2 ? 480 : 424; }
 bool Port::plus        = false;
 bool Port::plusAsked   = false;
 bool Port::extras      = false;
@@ -36,7 +37,7 @@ void Port::Load()
             if (!strcmp(key, "fps"))
                 fps = v < 0 || v > 4 ? 0 : v;
             else if (!strcmp(key, "scale"))
-                scale = v < 0 || v > 2 ? 0 : v;
+                scale = v < 0 || v >= SCALE_COUNT ? 0 : v;
             else if (!strcmp(key, "plus"))
                 plus = v != 0;
             else if (!strcmp(key, "plusasked"))

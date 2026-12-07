@@ -20,7 +20,8 @@ unsigned long long RenderDevice::prevTicks  = 0;
 namespace
 {
 
-// The game's picture: as wide as the screen's aspect asks at 240 lines (960x544 -> 424x240), as the SDL2 device chose.
+// The game's picture: as wide as the screen's aspect asks at 240 lines (960x544 -> 424x240), as the SDL2 device chose;
+// the pixel-perfect scalings make it wider (Port::GameWidth: 960 shown 1:1, 480 shown 2x) and leave bands above and below.
 const int32 kGameW = 424;
 const int32 kGameH = SCREEN_YSIZE;
 
@@ -36,6 +37,8 @@ const char *const kPresentV = "void main(float2 aPos, float2 aUv, out float4 oPo
 const char *const kPresentF = "float4 main(float2 vUv : TEXCOORD0, uniform sampler2D tex : TEXUNIT0, uniform float4 uSize, uniform float4 uSharp,\n"
                               "            uniform float4 uMul) : COLOR\n"
                               "{\n"
+                              "    if (any(vUv < 0.0f) || any(vUv > 1.0f))\n"
+                              "        return float4(0.0f, 0.0f, 0.0f, 1.0f);\n"
                               "    float2 t = vUv * uSize.xy - 0.5f;\n"
                               "    float2 i = floor(t);\n"
                               "    float2 f = clamp((t - i - 0.5f) * uSharp.xy + 0.5f, 0.0f, 1.0f);\n"
@@ -157,10 +160,20 @@ void PresentTexture(SceGxmTexture *tex, int32 w, int32 h, bool sharp, float dim,
     PresentVertex *v   = (PresentVertex *)Gxm::FrameAlloc(4 * sizeof(PresentVertex) + 4 * sizeof(uint16));
     if (!v)
         return;
-    v[0] = { -1.f, 1.f, 0.f, 0.f };
-    v[1] = { 1.f, 1.f, 1.f, 0.f };
-    v[2] = { -1.f, -1.f, 0.f, 1.f };
-    v[3] = { 1.f, -1.f, 1.f, 1.f };
+    // the pixel-perfect scalings: the picture at 1x or 2x in the middle, black around it (the texture coordinates go past
+    // the picture there; the program paints them black)
+    float u0 = 0.f, v0 = 0.f, u1 = 1.f, v1 = 1.f;
+    const int32 k = !sharp ? 0 : Port::scale == Port::SCALE_PERFECT ? 1 : Port::scale == Port::SCALE_PERFECT2 ? 2 : 0;
+    if (k) {
+        const float dw = (float)(w * k), dh = (float)(h * k);
+        const float x0 = (float)((Gxm::DISPLAY_W - w * k) / 2), y0 = (float)((Gxm::DISPLAY_H - h * k) / 2);
+        u0 = -x0 / dw, u1 = (Gxm::DISPLAY_W - x0) / dw;
+        v0 = -y0 / dh, v1 = (Gxm::DISPLAY_H - y0) / dh;
+    }
+    v[0] = { -1.f, 1.f, u0, v0 };
+    v[1] = { 1.f, 1.f, u1, v0 };
+    v[2] = { -1.f, -1.f, u0, v1 };
+    v[3] = { 1.f, -1.f, u1, v1 };
     uint16 *idx = (uint16 *)(v + 4);
     for (uint16 i = 0; i < 4; ++i) idx[i] = i;
 
@@ -201,8 +214,8 @@ void PresentTexture(SceGxmTexture *tex, int32 w, int32 h, bool sharp, float dim,
     float sx = 1.0f, sy = 1.0f;
     if (sharp && Port::scale == 0)
         sx = (float)Gxm::DISPLAY_W / w, sy = (float)Gxm::DISPLAY_H / h;
-    else if (sharp && Port::scale == 2)
-        sx = sy = 64.0f;
+    else if (sharp && Port::scale >= 2)
+        sx = sy = 64.0f; // nearest (the pixel-perfect ones land on whole pixels anyway)
     const float sharpness[4] = { sx, sy, 0, 0 };
     const float mul[4]   = { dim, dim, dim, 1.0f };
     sceGxmSetUniformDataF(buffer, sPresentSize, 0, 4, size);
@@ -388,7 +401,7 @@ bool RenderDevice::Init()
     videoSettings.shaderSupport = false;
 
     // One entry per line, and per column for vertical-scroll layers (as wide as the screen).
-    const int32 scanlineCount = kGameW > SCREEN_YSIZE ? kGameW : SCREEN_YSIZE;
+    const int32 scanlineCount = SCREEN_XMAX; // (any game width)
     scanlines                 = (ScanlineInfo *)malloc(scanlineCount * sizeof(ScanlineInfo));
     if (!scanlines)
         return false;
@@ -397,7 +410,7 @@ bool RenderDevice::Init()
     for (int32 s = 0; s < SCREEN_COUNT; ++s) {
         screens[s].size.y = kGameH;
         memset(&screens[s].frameBuffer, 0, sizeof(screens[s].frameBuffer));
-        SetScreenSize(s, kGameW, kGameH);
+        SetScreenSize(s, Port::GameWidth(), kGameH);
     }
     pixelSize.x = screens[0].size.x;
     pixelSize.y = screens[0].size.y;
@@ -540,15 +553,22 @@ void RenderDevice::FlipScreen()
         if (drawnByGpu) {
             static uint16 *pic;
             if (!pic)
-                pic = (uint16 *)malloc(kGameW * kGameH * 2);
+                pic = (uint16 *)malloc(SCREEN_XMAX * kGameH * 2);
             if (pic) {
                 Gxm::Finish();
-                GpuRender::VitaReadPicture(pic, kGameW);
-                VitaDev::WriteShot(pic, screens[0].size.x, SCREEN_YSIZE, kGameW);
+                GpuRender::VitaReadPicture(pic, screens[0].size.x);
+                VitaDev::WriteShot(pic, screens[0].size.x, SCREEN_YSIZE, screens[0].size.x);
             }
         }
         else
             VitaDev::WriteShot(screens[0].frameBuffer, screens[0].size.x, SCREEN_YSIZE, screens[0].pitch);
+    }
+
+    // OPTIONS > SCALING changed the game's width: from the next frame on (the game reads the screen size every frame)
+    if (screens[0].size.x != Port::GameWidth()) {
+        for (int32 s = 0; s < SCREEN_COUNT; ++s) SetScreenSize(s, Port::GameWidth(), kGameH);
+        pixelSize.x = screens[0].size.x;
+        DEV_LOG("render device: game picture %dx%d", screens[0].size.x, kGameH);
     }
 }
 

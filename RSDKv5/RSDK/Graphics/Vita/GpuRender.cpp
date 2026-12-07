@@ -127,6 +127,19 @@ SceGxmColorSurface sPictureSurface;
 SceGxmTexture sPictureTex;
 int32 sPictureW, sPictureStride;
 const int32 kPictureH = SCREEN_YSIZE;
+const int32 kPictureMaxW = 960; // OPTIONS > SCALING > PIXEL PERFECT
+
+// The picture's surface and texture for a game `w` pixels wide (the same memory, any width up to kPictureMaxW).
+bool SetPictureWidth(int32 w)
+{
+    if (w < 1 || w > kPictureMaxW)
+        return false;
+    sPictureW = w;
+    sceGxmColorSurfaceInit(&sPictureSurface, SCE_GXM_COLOR_FORMAT_A8B8G8R8, SCE_GXM_COLOR_SURFACE_LINEAR, SCE_GXM_COLOR_SURFACE_SCALE_NONE,
+                           SCE_GXM_OUTPUT_REGISTER_SIZE_32BIT, sPictureW, kPictureH, sPictureStride, sPictureMem.cpu);
+    sceGxmTextureInitLinearStrided(&sPictureTex, sPictureMem.cpu, SCE_GXM_TEXTURE_FORMAT_U8U8U8U8_ABGR, sPictureW, kPictureH, sPictureStride * 4);
+    return Gxm::RenderTarget(sPictureW, kPictureH) != NULL;
+}
 
 // ---------------------------------------------------------------- textures
 
@@ -1675,18 +1688,15 @@ bool GpuRender::VitaInit()
     s3Ready = InitScene3D();
     DEV_LOG("gpurender: 3D scenes %s", s3Ready ? "on the GPU" : "in software (no program)");
 
-    // the picture: as wide as the screens, a 32-pixel aligned stride
+    // the picture: as wide as the screens (up to the widest scaling's 960), a 32-pixel aligned stride
     sPictureW      = screens[0].size.x;
-    sPictureStride = (sPictureW + 31) & ~31;
+    sPictureStride = (kPictureMaxW + 31) & ~31;
     sPictureMem    = Gxm::Alloc(Gxm::POOL_CDRAM, (size_t)sPictureStride * kPictureH * 4, SCE_GXM_MEMORY_ATTRIB_READ | SCE_GXM_MEMORY_ATTRIB_WRITE,
                                 "mania_picture");
     if (!sPictureMem.cpu)
         return false;
     memset(sPictureMem.cpu, 0, (size_t)sPictureStride * kPictureH * 4);
-    sceGxmColorSurfaceInit(&sPictureSurface, SCE_GXM_COLOR_FORMAT_A8B8G8R8, SCE_GXM_COLOR_SURFACE_LINEAR, SCE_GXM_COLOR_SURFACE_SCALE_NONE,
-                           SCE_GXM_OUTPUT_REGISTER_SIZE_32BIT, sPictureW, kPictureH, sPictureStride, sPictureMem.cpu);
-    sceGxmTextureInitLinearStrided(&sPictureTex, sPictureMem.cpu, SCE_GXM_TEXTURE_FORMAT_U8U8U8U8_ABGR, sPictureW, kPictureH, sPictureStride * 4);
-    if (!Gxm::RenderTarget(sPictureW, kPictureH))
+    if (!SetPictureWidth(sPictureW))
         return false;
 
     for (int32 c = 0; c < 2; ++c) {
@@ -1730,6 +1740,11 @@ bool GpuRender::Render(const GpuFrame::Stream &stream)
     if (!sReady) {
         sReason     = REASON_NO_GPU;
         sReasonName = "NO GPU";
+        return false;
+    }
+    if (screens[0].size.x != sPictureW && !SetPictureWidth(screens[0].size.x)) {
+        sReason     = REASON_NO_GPU;
+        sReasonName = "PICTURE SIZE";
         return false;
     }
     // (before Supported: it makes the 3D models of the new content)
