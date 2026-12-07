@@ -355,7 +355,7 @@ int32 RSDK::PlayStream(const char *filename, uint32 slot, uint32 startPos, uint3
 
 void RSDK::LoadSfxToSlot(char *filename, uint8 slot, uint8 plays, uint8 scope)
 {
-#if RETRO_PLATFORM == RETRO_3DS
+#if RETRO_PLATFORM == RETRO_3DS || RETRO_PLATFORM == RETRO_VITA
     TicksTo timed(readerStats.sfxTicks);
     ++readerStats.sfxs;
 #endif
@@ -368,7 +368,15 @@ void RSDK::LoadSfxToSlot(char *filename, uint8 slot, uint8 plays, uint8 scope)
     RETRO_HASH_MD5(hash);
     GEN_HASH_MD5(filename, hash);
 
+#if RETRO_PLATFORM == RETRO_VITA
+    unsigned long long tOpen = VitaNowUs();
+    const bool opened        = LoadFile(&info, fullFilePath, FMODE_RB);
+    readerStats.sfxOpenTicks += VitaNowUs() - tOpen;
+    TicksTo timedConv(readerStats.sfxConvTicks);
+    if (opened) {
+#else
     if (LoadFile(&info, fullFilePath, FMODE_RB)) {
+#endif
         HASH_COPY_MD5(sfxList[slot].hash, hash);
         sfxList[slot].scope              = scope;
         sfxList[slot].maxConcurrentPlays = plays;
@@ -455,6 +463,24 @@ void RSDK::LoadSfxToSlot(char *filename, uint8 slot, uint8 plays, uint8 scope)
                         memcpy(buffer, info.fileBuffer, (size_t)have * 2);
                     if (have < length)
                         memset(buffer + (have > 0 ? have : 0), 0, (size_t)(length - (have > 0 ? have : 0)) * 2);
+                }
+#elif RETRO_PLATFORM == RETRO_VITA && SAMPLE_USE_FLOAT
+                else if (info.usingFileBuffer && !info.encrypted) {
+                    // As the 3DS: the samples converted straight from the file in memory (read whole and decrypted when it
+                    // was opened), not a ReadInt16 call and a division each. sample / 0x8000 * 0.75 and sample * (0.75 /
+                    // 0x8000) are the same float (powers of two and one rounding). Past the end, as ReadInt16: a last
+                    // single byte as the low one, then zeros.
+                    const int32 rem  = info.fileSize - info.readPos;
+                    const int32 have = MIN(length, rem > 0 ? rem / 2 : 0);
+                    const uint8 *src = info.fileBuffer;
+                    const float k    = 0.75f / (float)0x8000;
+                    int32 s          = 0;
+                    for (; s < have; ++s) buffer[s] = (float)(int16)(src[2 * s] | (src[2 * s + 1] << 8)) * k;
+                    if (s < length && rem > 0 && (rem & 1)) {
+                        buffer[s] = (float)src[2 * s] * k;
+                        ++s;
+                    }
+                    for (; s < length; ++s) buffer[s] = 0;
                 }
 #endif
                 else {

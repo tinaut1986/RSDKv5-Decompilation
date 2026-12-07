@@ -146,6 +146,8 @@ const RenderVertex rsdkVertexBuffer[24] =
 #include "EGL/EGLRenderDevice.cpp"
 #elif RETRO_RENDERDEVICE_CTR
 #include "CTR/CTRRenderDevice.cpp"
+#elif RETRO_RENDERDEVICE_VITA
+#include "Vita/VitaRenderDevice.cpp"
 #endif
 
 RenderDevice::WindowInfo RenderDevice::displayInfo;
@@ -4352,7 +4354,7 @@ void RSDK::DrawAniTile(uint16 sheetID, uint16 tileIndex, uint16 srcX, uint16 src
                 tilePixels += (TILE_SIZE * 2);
             }
         }
-#if RETRO_PLATFORM == RETRO_3DS
+#if RETRO_GPUFRAME
         GpuFrame::TilesChanged(tileIndex, (unsigned)cnt);
 #endif
     }

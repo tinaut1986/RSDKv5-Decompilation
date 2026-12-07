@@ -1,0 +1,52 @@
+#ifndef VITA_DEV_HPP
+#define VITA_DEV_HPP
+
+// The Vita build's developer switches and log. Files in the data folder (ux0:data/SonicMania/), polled twice a second
+// by the render device, drive it from a PC over FTP or in Vita3K (see docs/vita.md):
+//   debug/gpu.txt     "gpu 0|1", "record 0|1", "gpu3d 0|1", "whole 0|1", "gifcheck 0|1", "vthread 0|1" lines: the renderer switches (the file is deleted once read)
+//   debug/scene.txt   "category index": load that scene
+//   debug/shot.req    the next presented picture to debug/shot.raw (u16 w, u16 h, RGB565) and debug/state.txt
+// The log is debug/gpu-log.txt (DEV_LOG).
+
+#if RETRO_PLATFORM == RETRO_VITA
+
+namespace RSDK
+{
+namespace VitaDev
+{
+
+extern bool gpu;    // frames drawn by the GPU renderer (GpuRender); off: replayed by the software renderer
+extern bool record; // frames recorded at all (GpuFrame); off: the software renderer draws immediately, as before
+extern bool gpu3d;  // 3D scenes as model instances (GpuScene3D); off: the engine's own faces (drawn by the GPU anyway)
+// A pack's file read whole with one read when it is opened and decrypted there at once (Reader.cpp, as the 3DS); off:
+// the engine's way, a FILE read a few bytes at a time and decrypted byte by byte as it is read
+extern bool wholeFiles;
+extern bool stencilView; // debug: the masked inks' stencil painted red each time it is made ("stencilview 0|1")
+extern bool videoThread; // Video.cpp: Theora decoded on a thread of its own (off: one frame a main-loop pass)
+
+void Log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+
+// Where the engine's time goes (the perf line): microseconds summed since the last line.
+enum Stage { STAGE_UPDATE, STAGE_DRAW, STAGE_ADDMODEL, STAGE_SCENE3D, STAGE_SORT3D, STAGE_COUNT };
+extern unsigned long long stageUs[STAGE_COUNT];
+extern unsigned long long faces3D, scenes3D, modes3D; // faces drawn, Draw3DScene calls, draw modes seen (bit per mode)
+unsigned long long NowUs();
+struct StageScope {
+    Stage stage;
+    unsigned long long t0;
+    explicit StageScope(Stage s) : stage(s), t0(NowUs()) {}
+    ~StageScope() { stageUs[stage] += NowUs() - t0; }
+};
+
+// Once a frame (the render device's FlipScreen): every 30 calls the files above are looked at. True when a screenshot
+// was asked for: the caller writes it (WriteShot) from what it presents.
+bool Poll();
+// The screenshot (RGB565 rows, `pitch` pixels apart) and the state line.
+void WriteShot(const uint16 *pixels, int32 width, int32 height, int32 pitch);
+
+} // namespace VitaDev
+} // namespace RSDK
+
+#endif
+
+#endif

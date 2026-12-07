@@ -423,7 +423,7 @@ void RSDK::InitObjects()
 void RSDK::ProcessObjects()
 {
     DEV_STAGE(STAGE_UPDATE);
-#if RETRO_PLATFORM == RETRO_3DS
+#if RETRO_PLATFORM == RETRO_3DS || RETRO_PLATFORM == RETRO_VITA
     PortGame_Tick();
 #endif
     for (int32 i = 0; i < DRAWGROUP_COUNT; ++i) drawGroups[i].entityCount = 0;
@@ -829,7 +829,7 @@ void RSDK::ProcessObjectDrawLists()
 #endif
 
     if (sceneInfo.state != ENGINESTATE_LOAD && sceneInfo.state != (ENGINESTATE_LOAD | ENGINESTATE_STEPOVER)) {
-#if RETRO_PLATFORM == RETRO_3DS
+#if RETRO_GPUFRAME
         currentScreen = &screens[0];
         GpuFrame::Begin();
 #endif
@@ -1125,7 +1125,7 @@ void RSDK::ProcessObjectDrawLists()
             currentScreen++;
             sceneInfo.currentScreenID++;
         }
-#if RETRO_PLATFORM == RETRO_3DS
+#if RETRO_GPUFRAME
         GpuFrame::End();
 #endif
     }

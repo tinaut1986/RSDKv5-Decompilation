@@ -173,6 +173,13 @@ struct StageScope {
 #define DEV_LOG(...)     RSDK::DevTools::Log(__VA_ARGS__)
 #define DEV_NOTE_FRAME(why) RSDK::DevTools::NoteFrame(why)
 
+#elif RETRO_PLATFORM == RETRO_VITA
+
+#include "RSDK/Graphics/Vita/VitaDev.hpp"
+#define DEV_STAGE(stage)
+#define DEV_LOG(...)     RSDK::VitaDev::Log(__VA_ARGS__)
+#define DEV_NOTE_FRAME(why) ((void)0)
+
 #else
 
 #define DEV_STAGE(stage)
@@ -211,6 +218,22 @@ struct StageScope {
 #define DEV_SW_LOCK30    RSDK::Port::lock30
 #define DEV_SW_FORCE3D   false
 #define DEV_HIDE_CLASS(id) RSDK::Port::HideHud(id)
+#define DEV_COUNT_SKIP() ((void)0)
+#elif RETRO_PLATFORM == RETRO_VITA
+// The Vita's renderer switches (Graphics/Vita/VitaDev.hpp: debug/gpu.txt in the data folder sets them).
+#define DEV_SW_FRAMESKIP false
+#define DEV_SW_MAXSKIP   2
+#define DEV_SW_DRAW      true
+#define DEV_SW_FLIPCOPY  true
+#define DEV_SW_GPUPRESENT RSDK::VitaDev::gpu
+#define DEV_SW_RECORD    RSDK::VitaDev::record
+#define DEV_SW_GPURENDER RSDK::VitaDev::gpu
+#define DEV_SW_GPU3D     RSDK::VitaDev::gpu3d
+#define DEV_SW_SYNCDRAW  true
+#define DEV_SW_VBLANK    true
+#define DEV_SW_LOCK30    false
+#define DEV_SW_FORCE3D   false
+#define DEV_HIDE_CLASS(id) false
 #define DEV_COUNT_SKIP() ((void)0)
 #else
 #define DEV_SW_FRAMESKIP true

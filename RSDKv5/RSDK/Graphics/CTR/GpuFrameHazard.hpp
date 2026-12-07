@@ -3,7 +3,7 @@
 
 // The few declarations the palette code needs without pulling in the whole engine header (see GpuFrame.hpp).
 
-#if RETRO_PLATFORM == RETRO_3DS
+#if RETRO_GPUFRAME
 
 namespace RSDK
 {

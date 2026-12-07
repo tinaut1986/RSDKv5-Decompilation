@@ -6,6 +6,12 @@
 #include <errno.h>
 #include "RSDK/Graphics/CTR/VideoFrame.hpp"
 #endif
+#if RETRO_PLATFORM == RETRO_VITA
+#include "RSDK/Dev/CTR/DevTools.hpp"
+#include <psp2/kernel/processmgr.h>
+#include <psp2/kernel/threadmgr.h>
+#include "RSDK/Graphics/Vita/VitaDev.hpp"
+#endif
 
 using namespace RSDK;
 
@@ -787,10 +793,226 @@ void RSDK::ProcessVideo()
         FinishVideo();
 }
 #else
+#if RETRO_PLATFORM == RETRO_VITA
+// The Vita decodes Theora on a core of its own: one frame of the intro (1024x512) takes 13-39 ms against 41.7 ms a
+// frame, which on the main thread stalled the 60 Hz loop and left the picture behind the music. LoadVideo's first
+// frame is still decoded on the main thread; then a thread reads and decodes ahead into a few slots (the cropped
+// YUV420 planes and the frame's end time), and ProcessVideo shows the newest slot that is due (older ones are
+// dropped) and ends the video once the stream is over and the slots are empty. Other pixel formats keep the
+// one-frame-a-pass path.
+namespace
+{
+struct VitaVideoThread {
+    enum { SLOTS = 12 }; // half a second of the intro ahead (a busy stretch decodes slower than real time for a while)
+    uint8 *slot[SLOTS];
+    double endTime[SLOTS];
+    int32 w, h, cw, ch;
+    double frameTime;
+    SceUID thread, freeSema;
+    int mainCores; // the main thread's cores before the video (it stays on core 0 while the decoder has the others)
+    volatile int32 written, read; // slots filled by the thread / taken by ProcessVideo (count = written - read)
+    volatile bool32 stop, ended, running;
+    // stats (the thread writes them, the main thread logs them)
+    volatile uint32 decoded, dupes, undecoded;
+    uint32 recentUs[24]; // the last second's decode times (logged when a jump starts)
+    SceInt64 lastOut;    // when the previous frame left the decoder
+    ogg_int64_t frame; // the frame the next packet holds (to set the decoder's granule after a jump to a keyframe)
+    bool32 skipping;   // far behind the music: packets dropped undecoded up to the next keyframe
+    volatile SceInt64 decodeUs, maxDecodeUs;
+    uint32 shown, dropped, logged;
+    double maxLate;
+};
+VitaVideoThread vvt;
+
+int VitaVideoDecode(SceSize, void *)
+{
+    while (!vvt.stop) {
+        bool32 eof = false;
+        while (ogg_stream_packetout(&VideoManager::to, &VideoManager::op) <= 0) {
+            // the pack's FILE reads on past the video's end: stop at its size
+            const int32 left = (int32)VideoManager::file.fileSize - VideoManager::file.readPos;
+            char *buffer     = ogg_sync_buffer(&VideoManager::oy, 0x4000);
+            const size_t bytes = left > 0 ? ReadBytes(&VideoManager::file, buffer, left < 0x4000 ? left : 0x4000) : 0;
+            if (!bytes) {
+                eof = true;
+                break;
+            }
+            ogg_sync_wrote(&VideoManager::oy, (long)bytes);
+            while (ogg_sync_pageout(&VideoManager::oy, &VideoManager::og) > 0) ogg_stream_pagein(&VideoManager::to, &VideoManager::og);
+        }
+        if (eof)
+            break;
+
+        // Far behind the music (the decoder cannot keep up in a busy scene): drop packets undecoded up to the next
+        // keyframe, which decodes on its own; the decoder is told which frame it is.
+        const ogg_int64_t frame = vvt.frame++;
+        const bool32 key        = th_packet_iskeyframe(&VideoManager::op) > 0;
+        const double behind     = (engine.displayTime - engine.videoStartDelay) - th_granule_time(VideoManager::td, VideoManager::granulePos);
+        if (!key && (vvt.skipping || behind > 1.0)) {
+            if (!vvt.skipping) {
+                uint32 sum = 0, max = 0;
+                for (int32 i = 0; i < 24; ++i) sum += vvt.recentUs[i], max = vvt.recentUs[i] > max ? vvt.recentUs[i] : max;
+                DEV_LOG("video: %.2f s behind at %.2f s: jump to the next keyframe (last second: decode avg %.1f ms, max %.1f; frames out every %.1f ms)",
+                        behind, th_granule_time(VideoManager::td, VideoManager::granulePos), sum / 24000.0, max / 1000.0,
+                        (sceKernelGetProcessTimeWide() - vvt.lastOut) / 1000.0);
+            }
+            vvt.skipping = true;
+            ++vvt.undecoded;
+            continue;
+        }
+        if (key && vvt.skipping) {
+            ogg_int64_t gp = (frame - 1) << VideoManager::ti.keyframe_granule_shift;
+            th_decode_ctl(VideoManager::td, TH_DECCTL_SET_GRANPOS, &gp, sizeof(gp));
+            vvt.skipping = false;
+        }
+
+        const SceInt64 t0 = sceKernelGetProcessTimeWide();
+        const int ret     = th_decode_packetin(VideoManager::td, &VideoManager::op, &VideoManager::granulePos);
+        if (ret == TH_DUPFRAME) {
+            ++vvt.dupes;
+            continue;
+        }
+        if (ret != 0)
+            continue;
+        th_ycbcr_buffer yuv;
+        th_decode_ycbcr_out(VideoManager::td, yuv);
+        const SceInt64 us = sceKernelGetProcessTimeWide() - t0;
+        vvt.decodeUs += us;
+        vvt.recentUs[vvt.decoded % 24] = (uint32)us;
+        if (us > vvt.maxDecodeUs)
+            vvt.maxDecodeUs = us;
+        ++vvt.decoded;
+
+        // a free slot (ProcessVideo gives them back); the stop signals the semaphore too
+        sceKernelWaitSema(vvt.freeSema, 1, NULL);
+        if (vvt.stop)
+            break;
+        uint8 *dst                  = vvt.slot[vvt.written % VitaVideoThread::SLOTS];
+        const th_info &ti           = VideoManager::ti;
+        const uint8 *Y              = yuv[0].data + (ti.pic_x & ~1u) + (ti.pic_y & ~1u) * yuv[0].stride;
+        const uint8 *U              = yuv[1].data + yuv[1].stride * (ti.pic_y >> 1) + (ti.pic_x >> 1);
+        const uint8 *V              = yuv[2].data + yuv[2].stride * (ti.pic_y >> 1) + (ti.pic_x >> 1);
+        for (int32 y = 0; y < vvt.h; ++y) memcpy(dst + y * vvt.w, Y + y * yuv[0].stride, vvt.w);
+        uint8 *du = dst + vvt.w * vvt.h, *dv = du + vvt.cw * vvt.ch;
+        for (int32 y = 0; y < vvt.ch; ++y) {
+            memcpy(du + y * vvt.cw, U + y * yuv[1].stride, vvt.cw);
+            memcpy(dv + y * vvt.cw, V + y * yuv[2].stride, vvt.cw);
+        }
+        vvt.lastOut = sceKernelGetProcessTimeWide();
+        vvt.endTime[vvt.written % VitaVideoThread::SLOTS] = th_granule_time(VideoManager::td, VideoManager::granulePos);
+        __atomic_add_fetch(&vvt.written, 1, __ATOMIC_RELEASE);
+    }
+    vvt.ended = true;
+    return sceKernelExitDeleteThread(0);
+}
+
+void StopVitaVideoThread()
+{
+    if (!vvt.running)
+        return;
+    vvt.stop = true;
+    sceKernelSignalSema(vvt.freeSema, VitaVideoThread::SLOTS);
+    sceKernelChangeThreadCpuAffinityMask(sceKernelGetThreadId(), vvt.mainCores);
+    sceKernelWaitThreadEnd(vvt.thread, NULL, NULL);
+    sceKernelDeleteSema(vvt.freeSema);
+    for (int32 i = 0; i < VitaVideoThread::SLOTS; ++i) free(vvt.slot[i]);
+    DEV_LOG("video: thread done: %u decoded (%u repeats, %u dropped undecoded), decode avg %.1f ms max %.1f; %u shown, %u dropped, latest %.0f ms late",
+            vvt.decoded, vvt.dupes, vvt.undecoded, vvt.decoded ? vvt.decodeUs / 1000.0 / vvt.decoded : 0.0, vvt.maxDecodeUs / 1000.0, vvt.shown,
+            vvt.dropped, vvt.maxLate * 1000.0);
+    vvt.running = false;
+}
+
+bool32 StartVitaVideoThread(int32 w, int32 h)
+{
+    memset(&vvt, 0, sizeof(vvt));
+    vvt.w = w, vvt.h = h, vvt.cw = (w + 1) >> 1, vvt.ch = (h + 1) >> 1;
+    vvt.frame     = th_granule_frame(VideoManager::td, VideoManager::granulePos) + 1;
+    vvt.frameTime = VideoManager::ti.fps_numerator ? (double)VideoManager::ti.fps_denominator / VideoManager::ti.fps_numerator : 1.0 / 30;
+    const size_t size = (size_t)w * h + 2 * (size_t)vvt.cw * vvt.ch;
+    for (int32 i = 0; i < VitaVideoThread::SLOTS; ++i) {
+        vvt.slot[i] = (uint8 *)malloc(size);
+        if (!vvt.slot[i]) {
+            for (int32 j = 0; j < i; ++j) free(vvt.slot[j]);
+            return false;
+        }
+    }
+    vvt.freeSema = sceKernelCreateSema("video_slots", 0, VitaVideoThread::SLOTS, VitaVideoThread::SLOTS, NULL);
+    vvt.thread   = sceKernelCreateThread("video_decode", VitaVideoDecode, 0x10000100, 256 * 1024, 0, SCE_KERNEL_CPU_MASK_USER_1 | SCE_KERNEL_CPU_MASK_USER_2, NULL);
+    if (vvt.freeSema < 0 || vvt.thread < 0 || sceKernelStartThread(vvt.thread, 0, NULL) < 0) {
+        DEV_LOG("video: no decoder thread (sema %08X, thread %08X): one frame a pass", vvt.freeSema, vvt.thread);
+        if (vvt.thread >= 0)
+            sceKernelDeleteThread(vvt.thread);
+        if (vvt.freeSema >= 0)
+            sceKernelDeleteSema(vvt.freeSema);
+        for (int32 i = 0; i < VitaVideoThread::SLOTS; ++i) free(vvt.slot[i]);
+        return false;
+    }
+    vvt.running   = true;
+    vvt.mainCores = sceKernelGetThreadCpuAffinityMask(sceKernelGetThreadId());
+    sceKernelChangeThreadCpuAffinityMask(sceKernelGetThreadId(), SCE_KERNEL_CPU_MASK_USER_0);
+    DEV_LOG("video: decoder thread on, %dx%d, keyframes at most every %d frames", w, h, 1 << VideoManager::ti.keyframe_granule_shift);
+    return true;
+}
+
+// ProcessVideo while the thread runs: true when the video is over (or skipped)
+bool32 VitaVideoPass()
+{
+    double streamPos = GetVideoStreamPos();
+    if (streamPos <= -1.0)
+        engine.displayTime += (1.0 / 60.0);
+    else
+        engine.displayTime = streamPos;
+
+#if RETRO_USE_MOD_LOADER
+    RunModCallbacks(MODCB_ONVIDEOSKIPCB, (void *)engine.skipCallback);
+#endif
+    if (engine.skipCallback && engine.skipCallback())
+        return true;
+
+    // a frame is due once the one before it has ended: its own end time less a frame
+    const double now = engine.displayTime - engine.videoStartDelay;
+    int32 due = -1;
+    // drop every frame whose successor is due too, then show the one left if it is due
+    while (__atomic_load_n(&vvt.written, __ATOMIC_ACQUIRE) - vvt.read >= 2
+           && now >= vvt.endTime[(vvt.read + 1) % VitaVideoThread::SLOTS] - vvt.frameTime) {
+        ++vvt.dropped;
+        ++vvt.read;
+        sceKernelSignalSema(vvt.freeSema, 1);
+    }
+    if (__atomic_load_n(&vvt.written, __ATOMIC_ACQUIRE) - vvt.read >= 1
+        && now >= vvt.endTime[vvt.read % VitaVideoThread::SLOTS] - vvt.frameTime)
+        due = vvt.read % VitaVideoThread::SLOTS;
+    if (due >= 0) {
+        const double late = now - (vvt.endTime[due] - vvt.frameTime);
+        if (late > vvt.maxLate)
+            vvt.maxLate = late;
+        const uint8 *y = vvt.slot[due], *u = y + vvt.w * vvt.h, *v = u + vvt.cw * vvt.ch;
+        RenderDevice::SetupVideoTexture_YUV420(vvt.w, vvt.h, (uint8 *)y, (uint8 *)u, (uint8 *)v, vvt.w, vvt.cw, vvt.cw);
+        ++vvt.shown;
+        ++vvt.read;
+        sceKernelSignalSema(vvt.freeSema, 1);
+        if (vvt.shown - vvt.logged >= 120) {
+            vvt.logged = vvt.shown;
+            DEV_LOG("video: at %.2f s (audio %.2f), decode avg %.1f ms, %u shown, %u dropped, %u undecoded, %d queued", vvt.endTime[due], now,
+                    vvt.decoded ? vvt.decodeUs / 1000.0 / vvt.decoded : 0.0, vvt.shown, vvt.dropped, vvt.undecoded,
+                    __atomic_load_n(&vvt.written, __ATOMIC_ACQUIRE) - vvt.read);
+        }
+    }
+    return vvt.ended && vvt.read == __atomic_load_n(&vvt.written, __ATOMIC_ACQUIRE);
+}
+} // namespace
+#endif
+
 void RSDK::ProcessVideo()
 {
     bool32 finished = false;
     double curTime  = 0;
+#if RETRO_PLATFORM == RETRO_VITA
+    const bool32 firstFrame = VideoManager::initializing;
+    if (vvt.running && !firstFrame)
+        finished = VitaVideoPass();
+    else
+#endif
     if (!VideoManager::initializing) {
         double streamPos = GetVideoStreamPos();
 
@@ -809,7 +1031,11 @@ void RSDK::ProcessVideo()
         }
     }
 
+#if RETRO_PLATFORM == RETRO_VITA
+    if (!finished && (!vvt.running || firstFrame) && (VideoManager::initializing || engine.displayTime >= engine.videoStartDelay + curTime)) {
+#else
     if (!finished && (VideoManager::initializing || engine.displayTime >= engine.videoStartDelay + curTime)) {
+#endif
         while (ogg_stream_packetout(&VideoManager::to, &VideoManager::op) <= 0) {
             char *buffer = ogg_sync_buffer(&VideoManager::oy, 0x1000);
             // if we're playing and reached the end of file
@@ -823,9 +1049,40 @@ void RSDK::ProcessVideo()
             while (ogg_sync_pageout(&VideoManager::oy, &VideoManager::og) > 0) ogg_stream_pagein(&VideoManager::to, &VideoManager::og);
         }
 
+#if RETRO_PLATFORM == RETRO_VITA
+        const SceInt64 decodeStart = sceKernelGetProcessTimeWide();
+#endif
         if (!finished && !th_decode_packetin(VideoManager::td, &VideoManager::op, &VideoManager::granulePos)) {
             th_ycbcr_buffer yuv;
             th_decode_ycbcr_out(VideoManager::td, yuv);
+#if RETRO_PLATFORM == RETRO_VITA
+            const SceInt64 decodeEnd = sceKernelGetProcessTimeWide();
+            static SceInt64 sumDecode, sumConvert;
+            static int ppLevel = -1;
+            if (ppLevel < 0) {
+                int maxPp = 0;
+                th_decode_ctl(VideoManager::td, TH_DECCTL_GET_PPLEVEL_MAX, &maxPp, sizeof(maxPp));
+                ppLevel = 0;
+                th_decode_ctl(VideoManager::td, TH_DECCTL_SET_PPLEVEL, &ppLevel, sizeof(ppLevel));
+                DEV_LOG("video: post-processing levels 0..%d, set 0", maxPp);
+            }
+            static int32 frames;
+            struct ConvertTimer {
+                SceInt64 start, decodeEnd;
+                int32 w, h;
+                ~ConvertTimer()
+                {
+                    sumDecode += decodeEnd - start;
+                    sumConvert += sceKernelGetProcessTimeWide() - decodeEnd;
+                    if (++frames == 60) {
+                        DEV_LOG("video: %dx%d %.2f fps (pp %d), ms a frame: decode %.1f, convert+show %.1f; at %.2f s, audio %.2f s", w, h,
+                                VideoManager::ti.fps_denominator ? (double)VideoManager::ti.fps_numerator / VideoManager::ti.fps_denominator : 0.0, ppLevel,
+                                sumDecode / 60000.0, sumConvert / 60000.0, th_granule_time(VideoManager::td, VideoManager::granulePos), GetVideoStreamPos());
+                        frames = 0, sumDecode = sumConvert = 0;
+                    }
+                }
+            } timer = { decodeStart, decodeEnd, (int32)yuv[0].width, (int32)yuv[0].height };
+#endif
 
             int32 dataPos = (VideoManager::ti.pic_x & 0xFFFFFFFE) + (VideoManager::ti.pic_y & 0xFFFFFFFE) * yuv[0].stride;
             switch (VideoManager::pixelFormat) {
@@ -854,9 +1111,16 @@ void RSDK::ProcessVideo()
         }
 
         VideoManager::initializing = false;
+#if RETRO_PLATFORM == RETRO_VITA
+        if (firstFrame && !finished && VideoManager::pixelFormat == TH_PF_420 && VitaDev::videoThread)
+            StartVitaVideoThread(VideoManager::ti.pic_width, VideoManager::ti.pic_height);
+#endif
     }
 
     if (finished) {
+#if RETRO_PLATFORM == RETRO_VITA
+        StopVitaVideoThread();
+#endif
         CloseFile(&VideoManager::file);
 
         // Flush everything out

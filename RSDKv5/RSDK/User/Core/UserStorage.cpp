@@ -1168,6 +1168,10 @@ void RSDK::SKU::InitUserDirectory()
     // TODO: don't hardcode this directory
     SKU::SetUserFileCallbacks("/3ds/Sonic Mania 3DS/", NULL, NULL);
 
+#elif RETRO_PLATFORM == RETRO_VITA
+
+    SKU::SetUserFileCallbacks(BASE_PATH, NULL, NULL);
+
 #else
 
     SKU::SetUserFileCallbacks("", NULL, NULL);

@@ -1,7 +1,7 @@
 #include "RSDK/Core/RetroEngine.hpp"
 #include "RSDK/Graphics/CTR/GpuScene3D.hpp"
 
-#if RETRO_PLATFORM == RETRO_3DS
+#if RETRO_GPUFRAME
 
 #include <string.h>
 

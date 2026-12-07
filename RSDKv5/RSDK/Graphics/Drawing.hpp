@@ -256,6 +256,8 @@ private:
 #include "EGL/EGLRenderDevice.hpp"
 #elif RETRO_RENDERDEVICE_CTR
 #include "CTR/CTRRenderDevice.hpp"
+#elif RETRO_RENDERDEVICE_VITA
+#include "Vita/VitaRenderDevice.hpp"
 #endif
 
 extern DrawList drawGroups[DRAWGROUP_COUNT];

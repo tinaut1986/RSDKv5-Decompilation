@@ -47,6 +47,31 @@ int TimedSeek(FILE *file, long offset, int whence);
 #define fSeek(file, offset, whence)                    TimedSeek(file, offset, whence)
 #endif
 
+#if RETRO_PLATFORM == RETRO_VITA
+// Where a load's time goes (VitaUi's load log): the pack's files read whole and the time reading and decrypting them,
+// and the files left to the engine's FILE (VitaDev::wholeFiles off, too big, or a video)
+struct ReaderStats {
+    unsigned long long readUs, decryptUs, inflateTicks;
+    unsigned long wholeFiles, wholeKB, streamed;
+    // Inside the phases, as the 3DS (in microseconds here): sprite sheets (GIF) and their decoding, animation files,
+    // sound effects
+    unsigned long long gifTicks, animTicks, sfxTicks, gifDecodeTicks;
+    unsigned long gifs, gifKB, anims, sfxs;
+    unsigned long gifFast, gifSlow, gifMismatch; // DecodeGifFast taken / left to the engine's decoder / differing (gifcheck)
+    unsigned long long sfxOpenTicks, sfxConvTicks, defragTicks; // a sound effect's file opened, its samples converted; storage defrags
+    unsigned long defrags;
+};
+extern ReaderStats readerStats;
+unsigned long long VitaNowUs();
+// Adds the time from here to the end of the scope to `acc`
+struct TicksTo {
+    unsigned long long &acc;
+    unsigned long long t0;
+    explicit TicksTo(unsigned long long &a) : acc(a), t0(VitaNowUs()) {}
+    ~TicksTo() { acc += VitaNowUs() - t0; }
+};
+#endif
+
 #if RETRO_PLATFORM == RETRO_ANDROID
 #undef fOpen
 FileIO *fOpen(const char *path, const char *mode);
@@ -461,6 +486,8 @@ inline int32 Uncompress(uint8 **cBuffer, int32 cSize, uint8 **buffer, int32 size
 
 #if RETRO_PLATFORM == RETRO_3DS
     const u64 tInflate = svcGetSystemTick();
+#elif RETRO_PLATFORM == RETRO_VITA
+    TicksTo timedInflate(readerStats.inflateTicks);
 #endif
     int32 result = uncompress(*buffer, &destLen, *cBuffer, cLen);
     (void)result;

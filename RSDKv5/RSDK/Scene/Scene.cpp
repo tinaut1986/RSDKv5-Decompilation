@@ -13,6 +13,9 @@ uint8 RSDK::tilesetPixels[TILESET_SIZE * 4];
 
 ScanlineInfo *RSDK::scanlines = NULL;
 TileLayer RSDK::tileLayers[LAYER_COUNT];
+#if RETRO_GPUFRAME
+int32 RSDK::layoutDirtyLo[LAYER_COUNT], RSDK::layoutDirtyHi[LAYER_COUNT];
+#endif
 CollisionMask RSDK::collisionMasks[CPATH_COUNT][TILE_COUNT * 4];
 TileInfo RSDK::tileInfo[CPATH_COUNT][TILE_COUNT * 4];
 
@@ -1300,6 +1303,10 @@ void RSDK::CopyTileLayer(uint16 dstLayerID, int32 dstStartX, int32 dstStartY, ui
                         dstLayer->layout[(x + dstStartX) + ((y + dstStartY) << dstLayer->widthShift)] = tile;
                     }
                 }
+#if RETRO_GPUFRAME
+                if (countY > 0)
+                    LayoutRowsChanged((int32)(dstLayer - tileLayers), dstStartY, dstStartY + countY);
+#endif
             }
         }
     }

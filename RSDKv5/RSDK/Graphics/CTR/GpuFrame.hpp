@@ -13,7 +13,7 @@
 
 #include "RSDK/Core/RetroEngine.hpp"
 
-#if RETRO_PLATFORM == RETRO_3DS
+#if RETRO_GPUFRAME
 
 namespace RSDK
 {

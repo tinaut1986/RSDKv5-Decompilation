@@ -1,6 +1,14 @@
 #include "RSDK/Core/RetroEngine.hpp"
 #include "main.hpp"
 
+#if RETRO_PLATFORM == RETRO_VITA
+// newlib's heap (malloc): the engine's storage pools and the game. What is left of the ~365 MB user memory stays
+// for the GPU (SDL2's textures) and the threads.
+extern "C" {
+int _newlib_heap_size_user = 256 * 1024 * 1024;
+}
+#endif
+
 #if RETRO_PLATFORM == RETRO_3DS 
 // The heaps, sized from what the process may commit (as ../legend-of-doom-3ds memory.cpp): the application heap gets
 // all of it but 5 MB of linear heap (the screens, the GPU presentation, the bottom-screen UI), up to 92 MB: its address

@@ -41,6 +41,24 @@ void RSDK::SKU::InputDeviceSDL::UpdateInput()
             this->buttonMasks |= keyMasks[i];
     }
 
+#if RETRO_PLATFORM == RETRO_VITA
+    // Dev remote: debug/input.txt in the data folder holds a hex KEYMASK_* mask that stays held while the file exists
+    // (1 up, 2 down, 4 left, 8 right, 10 start, 1000 A, 2000 B). Read four times a second.
+    static int32 devPoll = 0, devMask = 0;
+    if (++devPoll >= 15) {
+        devPoll = 0;
+        devMask = 0;
+        char path[0x100];
+        sprintf_s(path, sizeof(path), "%sdebug/input.txt", SKU::userFileDir);
+        if (FILE *f = fopen(path, "r")) {
+            if (fscanf(f, "%x", &devMask) != 1)
+                devMask = 0;
+            fclose(f);
+        }
+    }
+    this->buttonMasks |= devMask;
+#endif
+
     int32 delta = SDL_GameControllerGetAxis(controllerPtr, SDL_CONTROLLER_AXIS_LEFTX);
     if (delta < 0)
         hDelta_L = -NORMALIZE(-delta, 1, 32768);

@@ -1,0 +1,148 @@
+#include "RSDK/Core/RetroEngine.hpp"
+#include "RSDK/Dev/CTR/DevTools.hpp"
+#include "RSDK/Graphics/CTR/GpuFrame.hpp"
+
+#if RETRO_PLATFORM == RETRO_VITA
+
+#include <psp2/io/stat.h>
+#include <psp2/kernel/processmgr.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <string.h>
+
+using namespace RSDK;
+
+extern bool gifCheck; // Sprite.cpp: every sprite sheet decoded by both GIF decoders and compared (the log says where not)
+
+bool VitaDev::gpu    = true;
+bool VitaDev::record = true;
+bool VitaDev::gpu3d  = true;
+bool VitaDev::wholeFiles = true;
+bool VitaDev::videoThread = true;
+unsigned long long VitaDev::stageUs[VitaDev::STAGE_COUNT];
+unsigned long long VitaDev::faces3D, VitaDev::scenes3D, VitaDev::modes3D;
+unsigned long long VitaDev::NowUs() { return sceKernelGetProcessTimeWide(); }
+bool VitaDev::stencilView = false;
+
+namespace
+{
+
+FILE *sLog;
+
+void DataPath(char *out, size_t size, const char *name) { snprintf(out, size, "%s%s", SKU::userFileDir, name); }
+
+// "name 0|1" lines
+void ReadSwitches()
+{
+    char path[0x100];
+    DataPath(path, sizeof(path), "debug/gpu.txt");
+    FILE *f = fopen(path, "r");
+    if (!f)
+        return;
+    char name[32];
+    int value;
+    while (fscanf(f, "%31s %d", name, &value) == 2) {
+        bool *sw = !strcmp(name, "gpu") ? &VitaDev::gpu : !strcmp(name, "record") ? &VitaDev::record : !strcmp(name, "gpu3d") ? &VitaDev::gpu3d
+                   : !strcmp(name, "whole") ? &VitaDev::wholeFiles
+                   : !strcmp(name, "gifcheck") ? &gifCheck
+                   : !strcmp(name, "vthread") ? &VitaDev::videoThread
+                   : !strcmp(name, "stencilview") ? &VitaDev::stencilView
+                                            : NULL;
+        if (sw) {
+            *sw = value != 0;
+            VitaDev::Log("switch %s %d", name, value);
+        }
+    }
+    fclose(f);
+    remove(path);
+}
+
+void ReadSceneJump()
+{
+    char path[0x100];
+    DataPath(path, sizeof(path), "debug/scene.txt");
+    FILE *f = fopen(path, "r");
+    if (!f)
+        return;
+    int32 cat = -1, pos = -1;
+    const int32 got = fscanf(f, "%d %d", &cat, &pos);
+    fclose(f);
+    remove(path);
+    if (got == 2 && cat >= 0 && cat < sceneInfo.categoryCount) {
+        sceneInfo.activeCategory = cat;
+        sceneInfo.listPos        = sceneInfo.listCategory[cat].sceneOffsetStart + pos;
+        sceneInfo.state          = ENGINESTATE_LOAD;
+    }
+}
+
+} // namespace
+
+void VitaDev::Log(const char *fmt, ...)
+{
+    if (!sLog) {
+        char path[0x100];
+        DataPath(path, sizeof(path), "debug");
+        sceIoMkdir(path, 0777); // a fresh install has no debug folder
+        DataPath(path, sizeof(path), "debug/gpu-log.txt");
+        sLog = fopen(path, "w");
+        if (!sLog)
+            return;
+    }
+    va_list args;
+    va_start(args, fmt);
+    vfprintf(sLog, fmt, args);
+    va_end(args);
+    fputc('\n', sLog);
+    fflush(sLog);
+}
+
+bool VitaDev::Poll()
+{
+    static int32 poll = 0;
+    if (++poll < 30)
+        return false;
+    poll = 0;
+    ReadSwitches();
+    ReadSceneJump();
+    char path[0x100];
+    // debug/cmds.req: the next recorded frame's command list to debug/cmds.txt
+    DataPath(path, sizeof(path), "debug/cmds.req");
+    if (FILE *req = fopen(path, "rb")) {
+        fclose(req);
+        remove(path);
+        static char out[0x100];
+        DataPath(out, sizeof(out), "debug/cmds.txt");
+        GpuFrame::dumpPath    = out;
+        GpuFrame::dumpRequest = true;
+    }
+    DataPath(path, sizeof(path), "debug/shot.req");
+    FILE *f = fopen(path, "rb");
+    if (!f)
+        return false;
+    fclose(f);
+    remove(path);
+    return true;
+}
+
+void VitaDev::WriteShot(const uint16 *pixels, int32 width, int32 height, int32 pitch)
+{
+    char path[0x100];
+    DataPath(path, sizeof(path), "debug/shot.raw");
+    FILE *o = fopen(path, "wb");
+    if (o) {
+        const uint16 size[2] = { (uint16)width, (uint16)height };
+        fwrite(size, sizeof(size), 1, o);
+        for (int32 y = 0; y < height; ++y) fwrite(pixels + y * pitch, sizeof(uint16), width, o);
+        fclose(o);
+    }
+    DataPath(path, sizeof(path), "debug/state.txt");
+    o = fopen(path, "w");
+    if (o) {
+        SceneListEntry *entry = sceneInfo.listData ? &sceneInfo.listData[sceneInfo.listPos] : NULL;
+        fprintf(o, "scene %d %d %s state %d timer %d\n", sceneInfo.activeCategory, sceneInfo.listPos, entry ? entry->name : "-", sceneInfo.state,
+                sceneInfo.timeCounter);
+        fclose(o);
+    }
+}
+
+#endif
