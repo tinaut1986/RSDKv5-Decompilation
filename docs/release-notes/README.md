@@ -22,7 +22,8 @@ A general release's notes are read on both consoles: say which platform a line i
 ("- Vita: ...").
 
 3DS builds up to v0.4.13 only know `vX.Y.Z` tags (they skip the others) and look for `sonic-mania-3ds-vX.Y.Z.cia`:
-v0.4.14, the first release with the Vita, is a general one, so they hear of it.
+the Vita's first beta took `vita-v0.4.14`, so the next 3DS release must be a general tag (`v0.4.15`) for them to hear
+of it.
 
 - 3 to 6 short lines, each starting with `- `. Plain text for the player, in English, under ~2.5 KB. The updater
   draws it in a 42-column text view: no tables, links or images.

@@ -127,26 +127,22 @@ jobs:
     if: needs.vars.outputs.buildvita == 'true'
     runs-on: ubuntu-latest
     container:
-      image: vitasdk/vitasdk:latest
+      # Ubuntu, root, every VitaSDK package (sdl2, ogg/vorbis, theora, curl over OpenSSL, zstd, zlib) already in;
+      # the series is pinned so a new one cannot change a release build behind our back.
+      image: vitasdk/vitasdk:2026.08
 
     steps:
-      - name: Install build tools
-        # the image is Alpine (apk); apt-get in case it moves to Debian
-        run: |
-          if command -v apk > /dev/null; then apk add --no-cache bash git cmake make python3 curl tar xz pkgconf
-          else apt-get update -qq && apt-get install -y -qq git cmake make python3 curl xz-utils pkg-config > /dev/null; fi
-
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
           submodules: recursive
 
-      # VitaSDK's packages; libtheora's decoder with its NEON code and jansson without -fPIC are built from source
-      # (tools/vita/*.sh, into .deps/vita, as on the owner's PC).
-      - name: Install libraries
+      # libtheora's decoder with its NEON code and jansson without -fPIC, from source (tools/vita/*.sh, into
+      # .deps/vita, as on the owner's PC); the rest is in the image.
+      - name: Build libraries
+        shell: bash
         run: |
-          for p in sdl2 libogg libvorbis libtheora curl openssl zstd zlib; do yes | vdpm "$p" > /dev/null || exit 1; done
           bash tools/vita/build-libtheora.sh
           bash tools/vita/build-jansson.sh
 
