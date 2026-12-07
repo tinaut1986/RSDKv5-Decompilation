@@ -16,7 +16,7 @@ using namespace RSDK;
 Model RSDK::modelList[MODEL_COUNT];
 Scene3D RSDK::scene3DList[SCENE3D_COUNT];
 
-ScanEdge RSDK::scanEdgeBuffer[SCREEN_YSIZE * 2];
+ScanEdge RSDK::scanEdgeBuffer[SCREEN_YMAX * 2];
 
 enum ModelFlags {
     MODEL_NOFLAGS     = 0,

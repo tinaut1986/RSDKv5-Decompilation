@@ -1069,7 +1069,7 @@ void NextTab(int32 dir)
 int32 RowCount(int32 tab)
 {
     switch (tab) {
-        case TAB_OPTIONS: return 6;
+        case TAB_OPTIONS: return 7;
         case TAB_ACH: return AchCount();
         case TAB_EXTRAS: return 3;
         case TAB_DEBUG: return 4;
@@ -1117,8 +1117,8 @@ void RowText(int32 tab, int32 row, CellText *t)
                     t->help  = Port::scale == 0   ? "Even pixels with soft edges: the 424x240 picture is 2.26 times larger."
                                : Port::scale == 1 ? "Bilinear: the softest picture."
                                : Port::scale == 2 ? "Nearest pixel: hard edges, some pixels wider than others."
-                               : Port::scale == 3 ? "One game pixel a screen pixel: a 960x240 view, more of the stage on the sides."
-                                                  : "Every game pixel 2x2: a 480x240 view, a little more of the stage on the sides.";
+                               : Port::scale == 3 ? "One game pixel a screen pixel: stages fill the screen at 960x544, far more around. Heavy: FRAME SKIP helps. Menus stay 424x240."
+                                                  : "Every game pixel 2x2: stages fill the screen at 480x272, a little more around. Menus stay 424x240.";
                     break;
                 case 2:
                     t->name = "CAMERA";
@@ -1142,6 +1142,11 @@ void RowText(int32 tab, int32 row, CellText *t)
                     t->count = 0;
                     snprintf(t->value, cap, "PLAY");
                     t->help = "The opening video, as the title screen plays it.";
+                    break;
+                case 6:
+                    t->name = "FRAME SKIP";
+                    onOff(Port::frameSkip);
+                    t->help = "When a frame cannot be drawn in time, skip drawing it: the game keeps its full speed, the picture drops to 30 or 20 fps.";
                     break;
             }
             break;
@@ -1205,6 +1210,7 @@ void ActivateRow(int32 tab, int32 row)
                 case 2: Port::cameraAhead = !Port::cameraAhead; break;
                 case 3: Port::plus = !Port::plus; break;
                 case 4: Port::SetExtras(!Port::extras); break;
+                case 6: Port::frameSkip = !Port::frameSkip; break;
                 case 5:
                     if (sceneInfo.listData) {
                         sPending = PENDING_INTRO;

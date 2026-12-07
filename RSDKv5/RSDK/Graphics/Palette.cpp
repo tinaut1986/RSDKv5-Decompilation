@@ -18,7 +18,7 @@ uint16 RSDK::stagePalette[PALETTE_BANK_COUNT][PALETTE_BANK_SIZE];
 
 uint16 RSDK::fullPalette[PALETTE_BANK_COUNT][PALETTE_BANK_SIZE];
 
-uint8 RSDK::gfxLineBuffer[SCREEN_YSIZE];
+uint8 RSDK::gfxLineBuffer[SCREEN_YMAX];
 
 int32 RSDK::maskColor = 0;
 #if RETRO_REV02

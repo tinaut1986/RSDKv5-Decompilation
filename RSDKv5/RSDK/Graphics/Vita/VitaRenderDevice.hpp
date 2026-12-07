@@ -36,10 +36,12 @@ public:
                                          int32 strideV);
 
     static bool ProcessEvents();
+    static void SceneLoading(); // a scene starts loading: the screen size for it (OPTIONS > SCALING)
 
     static void InitFPSCap();
     static bool CheckFPSCap();
     static void UpdateFPSCap();
+    static bool CheckForFrameSkip(); // OPTIONS > FRAME SKIP: this pass is not drawn
 
     static void GetWindowSize(int32 *width, int32 *height);
 

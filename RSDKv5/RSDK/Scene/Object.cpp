@@ -6,6 +6,20 @@
 
 using namespace RSDK;
 
+// Vita (OPTIONS > SCALING, PIXEL PERFECT): a view wider than 424 sees farther, so the objects active within a radius (the
+// special stages' rings, spheres, boxes...) stay active out to the same share of the screen, not popping in mid-screen.
+static inline int32 RBoundsLimit(int32 limit)
+{
+#if RETRO_PLATFORM == RETRO_VITA
+    const long long w = screens[0].size.x;
+    if (w > 424) {
+        const long long l = (long long)limit * w * w / (424 * 424);
+        return l > 0x7FFFFFFF ? 0x7FFFFFFF : (int32)l;
+    }
+#endif
+    return limit;
+}
+
 #if RETRO_REV0U
 #include "Legacy/ObjectLegacy.cpp"
 #endif
@@ -530,7 +544,7 @@ void RSDK::ProcessObjects()
                         int32 sx = FROM_FIXED(abs(sceneInfo.entity->position.x - cameras[s].position.x));
                         int32 sy = FROM_FIXED(abs(sceneInfo.entity->position.y - cameras[s].position.y));
 
-                        if (sx * sx + sy * sy <= sceneInfo.entity->updateRange.x + cameras[s].offset.x) {
+                        if (sx * sx + sy * sy <= RBoundsLimit(sceneInfo.entity->updateRange.x + cameras[s].offset.x)) {
                             sceneInfo.entity->inRange = true;
                             break;
                         }
@@ -758,7 +772,7 @@ void RSDK::ProcessFrozenObjects()
                         int32 sx = FROM_FIXED(abs(sceneInfo.entity->position.x - cameras[s].position.x));
                         int32 sy = FROM_FIXED(abs(sceneInfo.entity->position.y - cameras[s].position.y));
 
-                        if (sx * sx + sy * sy <= sceneInfo.entity->updateRange.x + cameras[s].offset.x) {
+                        if (sx * sx + sy * sy <= RBoundsLimit(sceneInfo.entity->updateRange.x + cameras[s].offset.x)) {
                             sceneInfo.entity->inRange = true;
                             break;
                         }
@@ -826,6 +840,9 @@ void RSDK::ProcessObjectDrawLists()
 #if RETRO_PLATFORM == RETRO_3DS
     if (RenderDevice::CheckForFrameSkip() || !DEV_SW_DRAW)
       return;
+#elif RETRO_PLATFORM == RETRO_VITA
+    if (RenderDevice::CheckForFrameSkip()) // OPTIONS > FRAME SKIP: a late pass is not drawn
+        return;
 #endif
 
     if (sceneInfo.state != ENGINESTATE_LOAD && sceneInfo.state != (ENGINESTATE_LOAD | ENGINESTATE_STEPOVER)) {

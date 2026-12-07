@@ -45,7 +45,7 @@ const char *const kVertex = "void main(float2 aPos, float2 aUv, float4 aBounds, 
 // The palette of the fragment's screen line: `lines` holds each line's bank (0-7), `pal` the 8 banks of 256 colours.
 // The vertex colour's rgb is white (the colour as it is) or black (its complement: INK_SUB, see SubColours).
 #define PALETTE_LOOKUP                                                                                                                               \
-    "    float bank = tex2D(lines, float2(vY * (1.0f / 256.0f), 0.5f)).x;\n"                                                                       \
+    "    float bank = tex2D(lines, float2(vY * (1.0f / 1024.0f), 0.5f)).x;\n"                                                                  \
     "    float4 c = tex2D(pal, float2(idx * (255.0f / 256.0f) + 0.5f / 256.0f, bank * (255.0f / 8.0f) + 0.5f / 8.0f));\n"                           \
     "    return float4(abs((1.0f - vColor.rgb) - c.rgb), vColor.a);\n"
 
@@ -126,19 +126,20 @@ Gxm::Block sPictureMem;
 SceGxmColorSurface sPictureSurface;
 SceGxmTexture sPictureTex;
 int32 sPictureW, sPictureStride;
-const int32 kPictureH = SCREEN_YSIZE;
-const int32 kPictureMaxW = 960; // OPTIONS > SCALING > PIXEL PERFECT
+int32 sPictureH = SCREEN_YSIZE;
+const int32 kPictureMaxW = 960, kPictureMaxH = 544; // OPTIONS > SCALING > PIXEL PERFECT
+const int32 kLinesW = 1024; // the line-bank textures: one texel a screen line (up to kPictureMaxH)
 
-// The picture's surface and texture for a game `w` pixels wide (the same memory, any width up to kPictureMaxW).
-bool SetPictureWidth(int32 w)
+// The picture's surface and texture for a game of w x h (the same memory, any size up to kPictureMaxW x kPictureMaxH).
+bool SetPictureSize(int32 w, int32 h)
 {
-    if (w < 1 || w > kPictureMaxW)
+    if (w < 1 || w > kPictureMaxW || h < 1 || h > kPictureMaxH)
         return false;
-    sPictureW = w;
+    sPictureW = w, sPictureH = h;
     sceGxmColorSurfaceInit(&sPictureSurface, SCE_GXM_COLOR_FORMAT_A8B8G8R8, SCE_GXM_COLOR_SURFACE_LINEAR, SCE_GXM_COLOR_SURFACE_SCALE_NONE,
-                           SCE_GXM_OUTPUT_REGISTER_SIZE_32BIT, sPictureW, kPictureH, sPictureStride, sPictureMem.cpu);
-    sceGxmTextureInitLinearStrided(&sPictureTex, sPictureMem.cpu, SCE_GXM_TEXTURE_FORMAT_U8U8U8U8_ABGR, sPictureW, kPictureH, sPictureStride * 4);
-    return Gxm::RenderTarget(sPictureW, kPictureH) != NULL;
+                           SCE_GXM_OUTPUT_REGISTER_SIZE_32BIT, sPictureW, sPictureH, sPictureStride, sPictureMem.cpu);
+    sceGxmTextureInitLinearStrided(&sPictureTex, sPictureMem.cpu, SCE_GXM_TEXTURE_FORMAT_U8U8U8U8_ABGR, sPictureW, sPictureH, sPictureStride * 4);
+    return Gxm::RenderTarget(sPictureW, sPictureH) != NULL;
 }
 
 // ---------------------------------------------------------------- textures
@@ -199,14 +200,17 @@ void InitIndexTexture(SceGxmTexture *tex, void *data, SceGxmTextureFormat format
     sceGxmTextureSetVAddrMode(tex, SCE_GXM_TEXTURE_ADDR_CLAMP);
 }
 
-// Tile t's four flip variants into the copy (64 tiles a row of 16x16 in a 1024-wide texture).
+// Tile t's four flip variants into the copy (64 tiles a row of 16x16 in a 1024-wide texture). The texture is GXM's
+// tiled layout (32x32 blocks, each stored row by row, the blocks row by row): a 16x16 tile is then 16 rows 32 bytes
+// apart instead of 1024, which the texture cache takes far better at 960x544 (four tiles to a block).
 void CopyTile(uint8 *dst, unsigned t)
 {
     for (unsigned v = 0; v < 4; ++v) {
         const unsigned tile = t + v * TILE_COUNT;
         const uint8 *src    = &tilesetPixels[tile * TILE_DATASIZE];
-        uint8 *out          = dst + (tile >> 6) * 16 * 1024 + (tile & 63) * 16;
-        for (int32 y = 0; y < 16; ++y) memcpy(out + y * 1024, src + y * 16, 16);
+        const unsigned tx = (tile & 63) * 16, ty = (tile >> 6) * 16;
+        uint8 *out        = dst + ((ty >> 5) * 32 + (tx >> 5)) * 1024 + (ty & 31) * 32 + (tx & 31);
+        for (int32 y = 0; y < 16; ++y) memcpy(out + y * 32, src + y * 16, 16);
     }
 }
 
@@ -363,7 +367,7 @@ void DrawBatch(SceGxmContext *ctx, Gxm::Program *program, Gxm::Blend blend, unsi
     sceGxmSetFragmentProgram(ctx, fragment);
     void *buffer = NULL;
     sceGxmReserveVertexDefaultUniformBuffer(ctx, &buffer);
-    const float screen[4] = { 2.0f / sPictureW, -2.0f / kPictureH, -1.0f, 1.0f };
+    const float screen[4] = { 2.0f / sPictureW, -2.0f / sPictureH, -1.0f, 1.0f };
     sceGxmSetUniformDataF(buffer, p.screen, 0, 4, screen);
     if (p.a || p.b || p.mask) {
         sceGxmReserveFragmentDefaultUniformBuffer(ctx, &buffer);
@@ -564,7 +568,7 @@ void Polygon(const Batch &b, const float (*pts)[2], const uint8 (*colors)[4], in
     if (n < 3 || n > 64)
         return;
     // inside the clip (or the clip is the whole picture, which the GPU clips to): no clipping on the CPU
-    bool inside = clip[0] <= 0 && clip[1] <= 0 && clip[2] >= sPictureW && clip[3] >= kPictureH;
+    bool inside = clip[0] <= 0 && clip[1] <= 0 && clip[2] >= sPictureW && clip[3] >= sPictureH;
     if (!inside) {
         inside = true;
         for (int32 i = 0; i < n && inside; ++i)
@@ -1261,8 +1265,8 @@ void BeginPictureScene(const Gxm::Target &target)
 {
     Gxm::BeginScene(target);
     SceGxmContext *ctx = Gxm::Context();
-    Gxm::SetViewport(0, 0, (float)sPictureW, (float)kPictureH);
-    sceGxmSetRegionClip(ctx, SCE_GXM_REGION_CLIP_OUTSIDE, 0, 0, sPictureW - 1, kPictureH - 1);
+    Gxm::SetViewport(0, 0, (float)sPictureW, (float)sPictureH);
+    sceGxmSetRegionClip(ctx, SCE_GXM_REGION_CLIP_OUTSIDE, 0, 0, sPictureW - 1, sPictureH - 1);
     sceGxmSetCullMode(ctx, SCE_GXM_CULL_NONE);
     sceGxmSetFrontDepthFunc(ctx, SCE_GXM_DEPTH_FUNC_ALWAYS);
     sceGxmSetFrontDepthWriteEnable(ctx, SCE_GXM_DEPTH_WRITE_DISABLED);
@@ -1287,18 +1291,18 @@ void MakeStencil(const Gxm::Target &target)
     sceGxmTextureSetMagFilter(&cmpTex, SCE_GXM_TEXTURE_FILTER_POINT);
     b.tex[0]            = &cmpTex;
     b.uniA[0]           = 1.0f / sPictureW;
-    b.uniA[1]           = 1.0f / kPictureH;
+    b.uniA[1]           = 1.0f / sPictureH;
     b.stencil           = 3;
-    const int16 full[4] = { 0, 0, (int16)sPictureW, (int16)kPictureH };
+    const int16 full[4] = { 0, 0, (int16)sPictureW, (int16)sPictureH };
     const float one[2] = { 1, 0 }, down[2] = { 0, 1 };
-    Box(b, 0, 0, (float)sPictureW, (float)kPictureH, full, 0, 0, kZero2, one, down, kNoBounds, kOpaque);
+    Box(b, 0, 0, (float)sPictureW, (float)sPictureH, full, 0, 0, kZero2, one, down, kNoBounds, kOpaque);
     FlushBatch();
     if (VitaDev::stencilView) {
         // debug: red where the stencil was set (the masked draws are skipped: Ink)
         static const uint8 red[4] = { 255, 0, 0, 255 };
         Batch r = ColorBatch(Gxm::BLEND_OPAQUE);
         r.stencil = 4;
-        Box(r, 0, 0, (float)sPictureW, (float)kPictureH, full, 0, 0, kZero2, kZero2, kZero2, kNoBounds, red);
+        Box(r, 0, 0, (float)sPictureW, (float)sPictureH, full, 0, 0, kZero2, kZero2, kZero2, kNoBounds, red);
         FlushBatch();
     }
     sStencilStale = false;
@@ -1474,7 +1478,7 @@ void EmitScene3D(const Cmd &c, const uint8 *arena)
     float band[4]     = { 2.0f * (lo - slope * zmin) - 1.0f, 2.0f * slope, zmin, zmax };
 
     const float alpha = h->ink == INK_NONE ? 1.0f : h->ink == INK_BLEND ? 0.5f : (h->alpha > 0xFF ? 0xFF : h->alpha < 0 ? 0 : h->alpha) / 255.0f;
-    float screen[4]   = { 2.0f / sPictureW, -2.0f / kPictureH, -1.0f, 1.0f };
+    float screen[4]   = { 2.0f / sPictureW, -2.0f / sPictureH, -1.0f, 1.0f };
     float scr[4], orth[4], lit[4], dif[4], difs[4], spcs[4];
     if (ortho) {
         scr[0] = scr[1] = 1.0f / 256, scr[2] = -(float)h->posX, scr[3] = -(float)h->posY;
@@ -1511,8 +1515,8 @@ void EmitScene3D(const Cmd &c, const uint8 *arena)
     sceGxmSetFrontStencilFunc(ctx, SCE_GXM_STENCIL_FUNC_ALWAYS, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, 0xFF, 0xFF);
     // the scene's clip (DrawFace clips to it in software)
     const int32 x0 = c.clip[0] < 0 ? 0 : c.clip[0], y0 = c.clip[1] < 0 ? 0 : c.clip[1];
-    const int32 x1 = c.clip[2] > sPictureW ? sPictureW : c.clip[2], y1 = c.clip[3] > kPictureH ? kPictureH : c.clip[3];
-    const bool clipped = x0 > 0 || y0 > 0 || x1 < sPictureW || y1 < kPictureH;
+    const int32 x1 = c.clip[2] > sPictureW ? sPictureW : c.clip[2], y1 = c.clip[3] > sPictureH ? sPictureH : c.clip[3];
+    const bool clipped = x0 > 0 || y0 > 0 || x1 < sPictureW || y1 < sPictureH;
     if (x1 <= x0 || y1 <= y0)
         goto restore;
     if (clipped)
@@ -1553,7 +1557,7 @@ void EmitScene3D(const Cmd &c, const uint8 *arena)
         sStats.faces += g.idxCount / 3;
     }
     if (clipped)
-        sceGxmSetRegionClip(ctx, SCE_GXM_REGION_CLIP_OUTSIDE, 0, 0, sPictureW - 1, kPictureH - 1);
+        sceGxmSetRegionClip(ctx, SCE_GXM_REGION_CLIP_OUTSIDE, 0, 0, sPictureW - 1, sPictureH - 1);
 restore:
     sceGxmSetFrontDepthFunc(ctx, SCE_GXM_DEPTH_FUNC_ALWAYS);
     sceGxmSetFrontDepthWriteEnable(ctx, SCE_GXM_DEPTH_WRITE_DISABLED);
@@ -1632,13 +1636,13 @@ SceGxmTexture *PaletteTexture(const uint16 (*pal)[256])
 
 SceGxmTexture *LineTexture(const uint8 *banks)
 {
-    uint8 *data        = (uint8 *)Gxm::FrameAlloc(256, 128);
+    uint8 *data        = (uint8 *)Gxm::FrameAlloc(kLinesW, 128);
     SceGxmTexture *tex = (SceGxmTexture *)Gxm::FrameAlloc(sizeof(SceGxmTexture));
     if (!data || !tex)
         return NULL;
-    memset(data, 0, 256);
-    for (int32 i = 0; i < SCREEN_YSIZE; ++i) data[i] = banks[i] & 7;
-    InitIndexTexture(tex, data, SCE_GXM_TEXTURE_FORMAT_U8_111R, 256, 1, 256);
+    memset(data, 0, kLinesW);
+    for (int32 i = 0; i < SCREEN_YMAX; ++i) data[i] = banks[i] & 7;
+    InitIndexTexture(tex, data, SCE_GXM_TEXTURE_FORMAT_U8_111R, kLinesW, 1, kLinesW);
     return tex;
 }
 
@@ -1690,13 +1694,14 @@ bool GpuRender::VitaInit()
 
     // the picture: as wide as the screens (up to the widest scaling's 960), a 32-pixel aligned stride
     sPictureW      = screens[0].size.x;
+    sPictureH      = screens[0].size.y;
     sPictureStride = (kPictureMaxW + 31) & ~31;
-    sPictureMem    = Gxm::Alloc(Gxm::POOL_CDRAM, (size_t)sPictureStride * kPictureH * 4, SCE_GXM_MEMORY_ATTRIB_READ | SCE_GXM_MEMORY_ATTRIB_WRITE,
+    sPictureMem    = Gxm::Alloc(Gxm::POOL_CDRAM, (size_t)sPictureStride * kPictureMaxH * 4, SCE_GXM_MEMORY_ATTRIB_READ | SCE_GXM_MEMORY_ATTRIB_WRITE,
                                 "mania_picture");
     if (!sPictureMem.cpu)
         return false;
-    memset(sPictureMem.cpu, 0, (size_t)sPictureStride * kPictureH * 4);
-    if (!SetPictureWidth(sPictureW))
+    memset(sPictureMem.cpu, 0, (size_t)sPictureStride * kPictureMaxH * 4);
+    if (!SetPictureSize(sPictureW, sPictureH))
         return false;
 
     for (int32 c = 0; c < 2; ++c) {
@@ -1704,20 +1709,25 @@ bool GpuRender::VitaInit()
         if (!sTiles[c].block.cpu)
             return false;
         memset(sTiles[c].block.cpu, 0, 1024 * 1024);
-        InitIndexTexture(&sTiles[c].tex, sTiles[c].block.cpu, SCE_GXM_TEXTURE_FORMAT_U8_111R, 1024, 1024, 1024);
+        SceGxmTexture *tex = &sTiles[c].tex;
+        sceGxmTextureInitTiled(tex, sTiles[c].block.cpu, SCE_GXM_TEXTURE_FORMAT_U8_111R, 1024, 1024, 1);
+        sceGxmTextureSetMinFilter(tex, SCE_GXM_TEXTURE_FILTER_POINT);
+        sceGxmTextureSetMagFilter(tex, SCE_GXM_TEXTURE_FILTER_POINT);
+        sceGxmTextureSetUAddrMode(tex, SCE_GXM_TEXTURE_ADDR_CLAMP);
+        sceGxmTextureSetVAddrMode(tex, SCE_GXM_TEXTURE_ADDR_CLAMP);
         memset(sTiles[c].dirty, 0xFF, sizeof(sTiles[c].dirty));
     }
 
-    sConstLines = Gxm::Alloc(Gxm::POOL_LPDDR, 256 * PALETTE_BANK_COUNT, SCE_GXM_MEMORY_ATTRIB_READ, "mania_lines");
+    sConstLines = Gxm::Alloc(Gxm::POOL_LPDDR, kLinesW * PALETTE_BANK_COUNT, SCE_GXM_MEMORY_ATTRIB_READ, "mania_lines");
     if (!sConstLines.cpu)
         return false;
     for (int32 b = 0; b < PALETTE_BANK_COUNT; ++b) {
-        uint8 *row = (uint8 *)sConstLines.cpu + b * 256;
-        memset(row, b, 256);
-        InitIndexTexture(&sConstLineTex[b], row, SCE_GXM_TEXTURE_FORMAT_U8_111R, 256, 1, 256);
+        uint8 *row = (uint8 *)sConstLines.cpu + b * kLinesW;
+        memset(row, b, kLinesW);
+        InitIndexTexture(&sConstLineTex[b], row, SCE_GXM_TEXTURE_FORMAT_U8_111R, kLinesW, 1, kLinesW);
     }
     sReady = true;
-    DEV_LOG("gpurender: ready, picture %dx%d", sPictureW, kPictureH);
+    DEV_LOG("gpurender: ready, picture %dx%d", sPictureW, sPictureH);
     return true;
 }
 
@@ -1726,7 +1736,7 @@ SceGxmTexture *GpuRender::VitaPicture() { return &sPictureTex; }
 void GpuRender::VitaReadPicture(uint16 *out, int32 pitch)
 {
     const uint32 *src = (const uint32 *)sPictureMem.cpu;
-    for (int32 y = 0; y < kPictureH; ++y)
+    for (int32 y = 0; y < sPictureH; ++y)
         for (int32 x = 0; x < sPictureW; ++x) {
             const uint32 c   = src[y * sPictureStride + x];
             out[y * pitch + x] = (uint16)(((c & 0xF8) << 8) | ((c >> 5) & 0x7E0) | ((c >> 19) & 0x1F));
@@ -1742,7 +1752,7 @@ bool GpuRender::Render(const GpuFrame::Stream &stream)
         sReasonName = "NO GPU";
         return false;
     }
-    if (screens[0].size.x != sPictureW && !SetPictureWidth(screens[0].size.x)) {
+    if ((screens[0].size.x != sPictureW || screens[0].size.y != sPictureH) && !SetPictureSize(screens[0].size.x, screens[0].size.y)) {
         sReason     = REASON_NO_GPU;
         sReasonName = "PICTURE SIZE";
         return false;
@@ -1797,7 +1807,7 @@ bool GpuRender::Render(const GpuFrame::Stream &stream)
     target.color  = &sPictureSurface;
     target.depth  = Gxm::DepthSurface(); // the stencil of mask frames; cleared at every scene start
     target.width  = sPictureW;
-    target.height = kPictureH;
+    target.height = sPictureH;
     BeginPictureScene(target);
     sStencilStale = true;
 

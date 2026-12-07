@@ -15,7 +15,14 @@ using namespace RSDK;
 
 int Port::fps          = 0;
 int Port::scale        = 0;
-int Port::GameWidth() { return scale == SCALE_PERFECT ? 960 : scale == SCALE_PERFECT2 ? 480 : 424; }
+bool Port::stageView    = false;
+bool Port::frameSkip    = false;
+void Port::GameSize(int32 *w, int32 *h)
+{
+    const bool perfect = stageView && (scale == SCALE_PERFECT || scale == SCALE_PERFECT2);
+    *w                 = !perfect ? 424 : scale == SCALE_PERFECT ? 960 : 480;
+    *h                 = !perfect ? 240 : scale == SCALE_PERFECT ? 544 : 272;
+}
 bool Port::plus        = false;
 bool Port::plusAsked   = false;
 bool Port::extras      = false;
@@ -38,6 +45,8 @@ void Port::Load()
                 fps = v < 0 || v > 4 ? 0 : v;
             else if (!strcmp(key, "scale"))
                 scale = v < 0 || v >= SCALE_COUNT ? 0 : v;
+            else if (!strcmp(key, "frameskip"))
+                frameSkip = v != 0;
             else if (!strcmp(key, "plus"))
                 plus = v != 0;
             else if (!strcmp(key, "plusasked"))
@@ -64,8 +73,8 @@ void Port::Save()
     FILE *f = fopen(path, "w");
     if (!f)
         return;
-    fprintf(f, "fps=%d\nscale=%d\nplus=%d\nplusasked=%d\nextras=%d\nimmortal=%d\nairjump=%d\ncamera=%d\n", fps, scale, (int)plus, (int)plusAsked,
-            (int)extras, (int)(extras && immortal), (int)(extras && airJump), (int)cameraAhead);
+    fprintf(f, "fps=%d\nscale=%d\nplus=%d\nplusasked=%d\nextras=%d\nimmortal=%d\nairjump=%d\ncamera=%d\nframeskip=%d\n", fps, scale, (int)plus, (int)plusAsked,
+            (int)extras, (int)(extras && immortal), (int)(extras && airJump), (int)cameraAhead, (int)frameSkip);
     fclose(f);
 }
 

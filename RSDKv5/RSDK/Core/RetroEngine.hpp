@@ -169,6 +169,12 @@ enum GameRegions {
 
 #define SCREEN_CENTERY (SCREEN_YSIZE / 2)
 
+// The tallest screen a platform may set (SetScreenSize); SCREEN_YSIZE stays the game's design height. The Vita's
+// pixel-perfect scalings draw the stages 544 lines tall (platforms/Vita.cmake).
+#ifndef SCREEN_YMAX
+#define SCREEN_YMAX (SCREEN_YSIZE)
+#endif
+
 // ============================
 // RENDER DEVICE BACKENDS
 // ============================

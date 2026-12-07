@@ -15,13 +15,16 @@
 
 unsigned long long RenderDevice::targetFreq = 0;
 unsigned long long RenderDevice::curTicks   = 0;
-unsigned long long RenderDevice::prevTicks  = 0;
+unsigned long long RenderDevice::prevTicks  = 0; // the next pass's time (UpdateFPSCap)
+static bool sSkipThisPass;
+static int32 sSkipRun;
+static unsigned sSkipped; // passes not drawn in the perf line's window
 
 namespace
 {
 
 // The game's picture: as wide as the screen's aspect asks at 240 lines (960x544 -> 424x240), as the SDL2 device chose;
-// the pixel-perfect scalings make it wider (Port::GameWidth: 960 shown 1:1, 480 shown 2x) and leave bands above and below.
+// the pixel-perfect scalings make the stages larger (Port::GameSize: 960x544 shown 1:1, 480x272 shown 2x).
 const int32 kGameW = 424;
 const int32 kGameH = SCREEN_YSIZE;
 
@@ -163,7 +166,7 @@ void PresentTexture(SceGxmTexture *tex, int32 w, int32 h, bool sharp, float dim,
     // the pixel-perfect scalings: the picture at 1x or 2x in the middle, black around it (the texture coordinates go past
     // the picture there; the program paints them black)
     float u0 = 0.f, v0 = 0.f, u1 = 1.f, v1 = 1.f;
-    const int32 k = !sharp ? 0 : Port::scale == Port::SCALE_PERFECT ? 1 : Port::scale == Port::SCALE_PERFECT2 ? 2 : 0;
+    const int32 k = !sharp ? 0 : w * 1 == Gxm::DISPLAY_W && h * 1 == Gxm::DISPLAY_H ? 1 : w * 2 == Gxm::DISPLAY_W && h * 2 == Gxm::DISPLAY_H ? 2 : 0;
     if (k) {
         const float dw = (float)(w * k), dh = (float)(h * k);
         const float x0 = (float)((Gxm::DISPLAY_W - w * k) / 2), y0 = (float)((Gxm::DISPLAY_H - h * k) / 2);
@@ -212,10 +215,11 @@ void PresentTexture(SceGxmTexture *tex, int32 w, int32 h, bool sharp, float dim,
     // texels per screen pixel inverted: screen pixels per texel (a big value = hard edges; 1 = plain bilinear).
     // OPTIONS > SCALING picks it for the game's picture: SHARP, SMOOTH (bilinear) or PIXEL (nearest, hard edges).
     float sx = 1.0f, sy = 1.0f;
-    if (sharp && Port::scale == 0)
+    // (the pixel-perfect scalings: whole pixels on a stage, SHARP on the other scenes)
+    if (sharp && (Port::scale == 0 || (Port::scale >= Port::SCALE_PERFECT && !k)))
         sx = (float)Gxm::DISPLAY_W / w, sy = (float)Gxm::DISPLAY_H / h;
     else if (sharp && Port::scale >= 2)
-        sx = sy = 64.0f; // nearest (the pixel-perfect ones land on whole pixels anyway)
+        sx = sy = 64.0f; // nearest
     const float sharpness[4] = { sx, sy, 0, 0 };
     const float mul[4]   = { dim, dim, dim, 1.0f };
     sceGxmSetUniformDataF(buffer, sPresentSize, 0, 4, size);
@@ -230,7 +234,7 @@ void PresentTexture(SceGxmTexture *tex, int32 w, int32 h, bool sharp, float dim,
 bool SoftwareTexture(SceGxmTexture *tex)
 {
     using namespace RSDK;
-    const int32 w = screens[0].size.x, h = SCREEN_YSIZE;
+    const int32 w = screens[0].size.x, h = screens[0].size.y;
     const int32 stride = (w + 7) & ~7;
     uint16 *data       = (uint16 *)Gxm::FrameAlloc((size_t)stride * h * 2, 128);
     if (!data)
@@ -280,9 +284,9 @@ void PresentGame(bool drawnByGpu, float dim)
             PresentPicture(sPic[sPicShown], dim);
     }
     else if (drawnByGpu)
-        PresentTexture(GpuRender::VitaPicture(), screens[0].size.x, SCREEN_YSIZE, true, dim);
+        PresentTexture(GpuRender::VitaPicture(), screens[0].size.x, screens[0].size.y, true, dim);
     else if (SoftwareTexture(&tex))
-        PresentTexture(&tex, screens[0].size.x, SCREEN_YSIZE, true, dim);
+        PresentTexture(&tex, screens[0].size.x, screens[0].size.y, true, dim);
     PresentOverlay();
 }
 
@@ -384,6 +388,27 @@ void RSDK::VitaPresentHold(float dim)
     VitaUi::FrameShown();
 }
 
+// Every screen at the size the scaling and the scene ask for (Port::GameSize), when it is not that already.
+static void ApplyGameSize()
+{
+    int32 w, h;
+    Port::GameSize(&w, &h);
+    if (screens[0].size.x == w && screens[0].size.y == h)
+        return;
+    const int32 oldX = screens[0].center.x, oldY = screens[0].center.y;
+    for (int32 s = 0; s < SCREEN_COUNT; ++s) SetScreenSize(s, (uint16)w, (uint16)h);
+    // The cameras the game added with the screen's centre as their range (Player.c) take the new one; the game's own
+    // camera entities are moved in TallScreen.c.
+    for (int32 c = 0; c < cameraCount; ++c)
+        if (cameras[c].offset.x == oldX << 16 && cameras[c].offset.y == oldY << 16) {
+            cameras[c].offset.x = screens[0].center.x << 16;
+            cameras[c].offset.y = screens[0].center.y << 16;
+        }
+    RenderDevice::pixelSize.x = (float)w;
+    RenderDevice::pixelSize.y = (float)h;
+    DEV_LOG("render device: game picture %dx%d", w, h);
+}
+
 bool RenderDevice::Init()
 {
     // The rear touchpad would press things by accident while holding the console.
@@ -410,8 +435,8 @@ bool RenderDevice::Init()
     for (int32 s = 0; s < SCREEN_COUNT; ++s) {
         screens[s].size.y = kGameH;
         memset(&screens[s].frameBuffer, 0, sizeof(screens[s].frameBuffer));
-        SetScreenSize(s, Port::GameWidth(), kGameH);
     }
+    ApplyGameSize();
     pixelSize.x = screens[0].size.x;
     pixelSize.y = screens[0].size.y;
 
@@ -450,6 +475,13 @@ void RenderDevice::FlipScreen()
         PresentGame(sLastGpu, 0.45f * videoSettings.dimMax * videoSettings.dimPercent);
         Gxm::EndDisplayScene();
         VitaUi::FrameShown();
+        return;
+    }
+    if (sSkipThisPass) {
+        // OPTIONS > FRAME SKIP: the pass drew nothing (ProcessObjectDrawLists); the last picture stays on screen
+        GpuFrame::Present();
+        ApplyGameSize();
+        ++sSkipped;
         return;
     }
     const bool shot      = VitaDev::Poll();
@@ -498,9 +530,9 @@ void RenderDevice::FlipScreen()
             char line[512];
             const unsigned long long *st = VitaDev::stageUs;
             snprintf(line, sizeof(line),
-                     "%.1f fps, %u of %u frames on the GPU (refused: %s), scene %s; ms a frame: game %.2f (update %.2f, draw %.2f: 3D models %.2f, "
+                     "%.1f fps (+%.1f not drawn), %u of %u frames on the GPU (refused: %s), scene %s; ms a frame: game %.2f (update %.2f, draw %.2f: 3D models %.2f, "
                      "3D scenes %.2f, sort %.2f; %llu faces in %llu scenes, modes %llx), present %.2f, gpu wait+flip %.2f",
-                     frames * 1e6 / (double)(now - since), gpuFrames, frames, refused, entry ? entry->name : "-", sumGame / 1000.0 / frames,
+                     frames * 1e6 / (double)(now - since), sSkipped * 1e6 / (double)(now - since), gpuFrames, frames, refused, entry ? entry->name : "-", sumGame / 1000.0 / frames,
                      st[VitaDev::STAGE_UPDATE] / 1000.0 / frames, st[VitaDev::STAGE_DRAW] / 1000.0 / frames, st[VitaDev::STAGE_ADDMODEL] / 1000.0 / frames,
                      st[VitaDev::STAGE_SCENE3D] / 1000.0 / frames, st[VitaDev::STAGE_SORT3D] / 1000.0 / frames, VitaDev::faces3D / frames, VitaDev::scenes3D / frames, VitaDev::modes3D, sumPresent / 1000.0 / frames, sumEnd / 1000.0 / frames);
             memset(VitaDev::stageUs, 0, sizeof(VitaDev::stageUs));
@@ -510,6 +542,7 @@ void RenderDevice::FlipScreen()
             memset(whys, 0, sizeof(whys));
             memset(whyCount, 0, sizeof(whyCount));
             sumGame = sumPresent = sumEnd = 0;
+            sSkipped = 0;
             since  = now;
             frames = gpuFrames = 0;
         }
@@ -533,9 +566,9 @@ void RenderDevice::FlipScreen()
             }
         }
         else
-            CpuPresent565(screens[0].frameBuffer, screens[0].size.x, SCREEN_YSIZE, screens[0].pitch, dim);
+            CpuPresent565(screens[0].frameBuffer, screens[0].size.x, screens[0].size.y, screens[0].pitch, dim);
         if (shot)
-            VitaDev::WriteShot(screens[0].frameBuffer, screens[0].size.x, SCREEN_YSIZE, screens[0].pitch);
+            VitaDev::WriteShot(screens[0].frameBuffer, screens[0].size.x, screens[0].size.y, screens[0].pitch);
         lastFlipEnd = sceKernelGetProcessTimeWide();
         return;
     }
@@ -553,23 +586,27 @@ void RenderDevice::FlipScreen()
         if (drawnByGpu) {
             static uint16 *pic;
             if (!pic)
-                pic = (uint16 *)malloc(SCREEN_XMAX * kGameH * 2);
+                pic = (uint16 *)malloc(Gxm::DISPLAY_W * Gxm::DISPLAY_H * 2);
             if (pic) {
                 Gxm::Finish();
                 GpuRender::VitaReadPicture(pic, screens[0].size.x);
-                VitaDev::WriteShot(pic, screens[0].size.x, SCREEN_YSIZE, screens[0].size.x);
+                VitaDev::WriteShot(pic, screens[0].size.x, screens[0].size.y, screens[0].size.x);
             }
         }
         else
-            VitaDev::WriteShot(screens[0].frameBuffer, screens[0].size.x, SCREEN_YSIZE, screens[0].pitch);
+            VitaDev::WriteShot(screens[0].frameBuffer, screens[0].size.x, screens[0].size.y, screens[0].pitch);
     }
 
-    // OPTIONS > SCALING changed the game's width: from the next frame on (the game reads the screen size every frame)
-    if (screens[0].size.x != Port::GameWidth()) {
-        for (int32 s = 0; s < SCREEN_COUNT; ++s) SetScreenSize(s, Port::GameWidth(), kGameH);
-        pixelSize.x = screens[0].size.x;
-        DEV_LOG("render device: game picture %dx%d", screens[0].size.x, kGameH);
-    }
+    // OPTIONS > SCALING changed the game's size: from the next frame on (the game reads the screen size every frame)
+    ApplyGameSize();
+}
+
+// A scene starts loading: its size, before its objects are made (they may read the screen size when they start).
+void RenderDevice::SceneLoading()
+{
+    const SceneListInfo *cat = sceneInfo.activeCategory < sceneInfo.categoryCount ? &sceneInfo.listCategory[sceneInfo.activeCategory] : NULL;
+    Port::stageView          = cat && strcmp(cat->name, "Presentation") != 0;
+    ApplyGameSize();
 }
 
 void RenderDevice::Release(bool32 isRefresh)
@@ -610,13 +647,31 @@ void RenderDevice::InitFPSCap()
     prevTicks  = 0;
 }
 
+// prevTicks is the next pass's time. A pass on time (or any pass with FRAME SKIP off) puts the next one a tick after its
+// start, as the engine does. With FRAME SKIP on, a pass that starts over half a tick late (the GPU kept the last one past
+// a refresh) is not drawn, and the next one is due a tick after this one was: the logic catches up to 60 passes a second
+// while the picture drops to 30 or 20. At most two passes in a row are skipped; a long stall (a load) is not caught up.
 bool RenderDevice::CheckFPSCap()
 {
     curTicks = sceKernelGetProcessTimeWide();
-    return curTicks >= prevTicks + targetFreq;
+    return curTicks >= prevTicks;
 }
 
-void RenderDevice::UpdateFPSCap() { prevTicks = curTicks; }
+void RenderDevice::UpdateFPSCap()
+{
+    const unsigned long long late = curTicks > prevTicks ? curTicks - prevTicks : 0;
+    sSkipThisPass = Port::frameSkip && prevTicks && late > targetFreq / 2 && late < 4 * targetFreq && sSkipRun < 2;
+    if (sSkipThisPass) {
+        ++sSkipRun;
+        prevTicks += targetFreq;
+    }
+    else {
+        sSkipRun  = 0;
+        prevTicks = curTicks + targetFreq;
+    }
+}
+
+bool RenderDevice::CheckForFrameSkip() { return sSkipThisPass; }
 
 bool RenderDevice::ProcessEvents()
 {

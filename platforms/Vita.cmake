@@ -31,7 +31,8 @@ list(APPEND RETRO_FILES
 set(MANIA_DIR ${CMAKE_CURRENT_SOURCE_DIR}/dependencies/Sonic-Mania-Decompilation/SonicMania)
 # GameInfo.c (Dev/CTR) reads the run for the pause menu's GAME tab and runs the extras; it is built with the game.
 add_library(SonicMania STATIC ${MANIA_DIR}/Game.c ${MANIA_DIR}/Objects/All.c
-    ${CMAKE_CURRENT_SOURCE_DIR}/RSDKv5/RSDK/Dev/CTR/GameInfo.c)
+    ${CMAKE_CURRENT_SOURCE_DIR}/RSDKv5/RSDK/Dev/CTR/GameInfo.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/RSDKv5/RSDK/Dev/Vita/TallScreen.c)
 target_include_directories(SonicMania PRIVATE ${MANIA_DIR} ${MANIA_DIR}/Objects ${CMAKE_CURRENT_SOURCE_DIR}/RSDKv5/RSDK/Dev/CTR)
 target_compile_definitions(SonicMania PRIVATE
     RETRO_REVISION=${RETRO_REVISION}
@@ -41,6 +42,8 @@ target_compile_definitions(SonicMania PRIVATE
     MANIA_PREPLUS=0
     MANIA_FIRST_RELEASE=0
     GAME_VERSION=6
+    SCREEN_XMAX=2176
+    PORT_TALL_SCREEN=1
 )
 target_compile_options(SonicMania PRIVATE -O3 -fsigned-char -Wno-everything)
 
@@ -48,6 +51,10 @@ add_executable(RetroEngine ${RETRO_FILES})
 target_include_directories(RetroEngine PRIVATE ${MANIA_DIR} "$ENV{VITASDK}/arm-vita-eabi/include/SDL2")
 target_compile_options(RetroEngine PRIVATE -O3 -fsigned-char)
 target_compile_definitions(RetroEngine PRIVATE BASE_PATH="ux0:data/SonicMania/")
+# The pixel-perfect scalings draw the stages up to 960x544 (OPTIONS > SCALING). The game shares the engine's screen
+# structure, whose frame buffer is SCREEN_XMAX x SCREEN_YSIZE (240): a SCREEN_XMAX of 2176 makes room for 960x544 and
+# keeps the structure the same on both sides without touching the game's code (both targets get it).
+target_compile_definitions(RetroEngine PRIVATE SCREEN_XMAX=2176 SCREEN_YMAX=544)
 
 # libtheora's decoder with its NEON assembly (tools/vita/build-libtheora.sh) when built; VitaSDK's has C code only
 set(VITA_THEORADEC theoradec)

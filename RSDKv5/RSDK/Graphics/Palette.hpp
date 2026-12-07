@@ -25,7 +25,7 @@ extern uint16 stagePalette[PALETTE_BANK_COUNT][PALETTE_BANK_SIZE];
 
 extern uint16 fullPalette[PALETTE_BANK_COUNT][PALETTE_BANK_SIZE];
 
-extern uint8 gfxLineBuffer[SCREEN_YSIZE]; // Pointers to active palette
+extern uint8 gfxLineBuffer[SCREEN_YMAX]; // Pointers to active palette
 
 extern int32 maskColor;
 
@@ -46,7 +46,7 @@ void LoadPalette(uint8 bankID, const char *filePath, uint16 disabledRows);
 inline void SetActivePalette(uint8 newActiveBank, int32 startLine, int32 endLine)
 {
     if (newActiveBank < PALETTE_BANK_COUNT)
-        for (int32 l = startLine; l < endLine && l < SCREEN_YSIZE; l++) gfxLineBuffer[l] = newActiveBank;
+        for (int32 l = startLine; l < endLine && l < SCREEN_YMAX; l++) gfxLineBuffer[l] = newActiveBank;
     GPUFRAME_LINEBUF_CHANGED();
 }
 
