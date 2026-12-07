@@ -31,6 +31,9 @@ extern bool gpuTime;
 extern bool showPicture, showOverlay;
 // Measurement: the GPU renderer's tile layers / sprites left out ("layers 0", "sprites 0"), to see what they cost.
 extern bool drawLayers, drawSprites;
+// HSCROLL and BASIC layers drawn only over their non-empty tiles (GpuRender's LayerSpans); "layerspans 0": a
+// screen-wide box per run of lines, as before (compare).
+extern bool layerSpans;
 
 void Log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 
