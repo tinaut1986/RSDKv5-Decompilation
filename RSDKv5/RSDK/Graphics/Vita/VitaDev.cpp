@@ -2,6 +2,8 @@
 #include "RSDK/Dev/CTR/DevTools.hpp"
 #include "RSDK/Graphics/CTR/GpuFrame.hpp"
 #include "RSDK/Dev/Vita/VitaPort.hpp"
+#include "RSDK/Dev/CTR/Updater.hpp"
+#include "VitaVersion.h" // PORT_IS_BETA, PORT_IS_RELEASE (platforms/Vita.cmake)
 
 #if RETRO_PLATFORM == RETRO_VITA
 
@@ -28,6 +30,7 @@ bool VitaDev::drawLayers  = true;
 bool VitaDev::drawSprites = true;
 bool VitaDev::layerSpans  = true;
 bool VitaDev::layerDepth  = true;
+int32 VitaDev::skipLayerKinds = 0;
 unsigned long long VitaDev::stageUs[VitaDev::STAGE_COUNT];
 unsigned long long VitaDev::faces3D, VitaDev::scenes3D, VitaDev::modes3D;
 unsigned long long VitaDev::NowUs() { return sceKernelGetProcessTimeWide(); }
@@ -66,6 +69,11 @@ void ReadSwitches()
         if (!strcmp(name, "fps")) {
             Port::fps = value;
             VitaDev::Log("switch fps %d", value);
+            continue;
+        }
+        if (!strcmp(name, "skiplayers")) {
+            VitaDev::skipLayerKinds = value;
+            VitaDev::Log("switch skiplayers %d", value);
             continue;
         }
         if (!strcmp(name, "frameskip")) {
@@ -134,12 +142,29 @@ void VitaDev::Log(const char *fmt, ...)
     fflush(sLog);
 }
 
+// Local builds (neither beta nor release) keep the console reachable while it is measured with nobody at it: the
+// auto-suspend put it to sleep after a few minutes without input, game open or not, and the Wi-Fi went with it (the
+// dev plugin and VSA's web then stopped answering). The power tick holds the suspend off; SceNet up keeps the Wi-Fi
+// in use. Betas and releases suspend as any game does.
+static void KeepAwake()
+{
+#if !PORT_IS_BETA && !PORT_IS_RELEASE
+    static bool net;
+    if (!net) {
+        net = true;
+        VitaDev::Log("keep awake: net %s", Updater_NetUp() ? "up" : "failed");
+    }
+    sceKernelPowerTick(SCE_KERNEL_POWER_TICK_DISABLE_AUTO_SUSPEND);
+#endif
+}
+
 bool VitaDev::Poll()
 {
     static int32 poll = 0;
     if (++poll < 30)
         return false;
     poll = 0;
+    KeepAwake();
     ReadSwitches();
     ReadSceneJump();
     char path[0x100];

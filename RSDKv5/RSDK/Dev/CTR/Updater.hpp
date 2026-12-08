@@ -40,4 +40,6 @@ void Updater_AutoAnswer(bool yes);
 unsigned Updater_GetNotes(char *out, unsigned capacity);
 #if defined(__vita__)
 void Updater_Restart(void);
+// SceNet and SceNetCtl up (once; the updater's own start). False when they cannot be.
+bool Updater_NetUp(void);
 #endif

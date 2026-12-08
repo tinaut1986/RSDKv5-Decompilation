@@ -128,6 +128,8 @@ static bool NetUp()
     return true;
 }
 
+bool Updater_NetUp(void) { return NetUp(); }
+
 static bool WifiConnected()
 {
     int state = 0;
