@@ -107,6 +107,21 @@ const char *const kLayerOpaqueF = "half4 main(float2 vUv : TEXCOORD0, half4 vCol
                                   "    float2 tp = float2(tile - tileRow * 64.0f, tileRow) * 16.0f + s + 0.5f;\n"
                                   "    float idx = tex2D(tiles, tp * (1.0f / 1024.0f)).x;\n" PALETTE_LOOKUP "}\n";
 
+// Tile quads (LayerSpans): one quad a tile, whose source coordinate is already the tile's pixel in the tileset, so
+// a pixel reads the tileset, its line's bank and the palette (the layer program also reads the layout, and works out
+// the wrap and the tile's place). The opaque variant has no discard, for the depth frames' first pass.
+const char *const kTileF = "half4 main(float2 vUv : TEXCOORD0, half4 vColor : TEXCOORD2, float vY : TEXCOORD3,\n"
+                           "            uniform sampler2D tiles : TEXUNIT0, uniform sampler2D pal : TEXUNIT1, uniform sampler2D lines : TEXUNIT2) : COLOR\n"
+                           "{\n"
+                           "    float idx = tex2D(tiles, vUv * (1.0f / 1024.0f) + 0.5f / 1024.0f).x;\n"
+                           "    if (idx < 0.5f / 255.0f)\n"
+                           "        discard;\n" PALETTE_LOOKUP "}\n";
+
+const char *const kTileOpaqueF = "half4 main(float2 vUv : TEXCOORD0, half4 vColor : TEXCOORD2, float vY : TEXCOORD3,\n"
+                                 "            uniform sampler2D tiles : TEXUNIT0, uniform sampler2D pal : TEXUNIT1, uniform sampler2D lines : TEXUNIT2) : COLOR\n"
+                                 "{\n"
+                                 "    float idx = tex2D(tiles, vUv * (1.0f / 1024.0f) + 0.5f / 1024.0f).x;\n" PALETTE_LOOKUP "}\n";
+
 const char *const kColorF = "half4 main(half4 vColor : TEXCOORD2) : COLOR\n"
                             "{\n"
                             "    return vColor;\n"
@@ -144,10 +159,11 @@ const char *const kPictureTintF = "half4 main(float2 vUv : TEXCOORD0, uniform sa
                                   "    return half4(o.rgb, 1.0f);\n"
                                   "}\n";
 
-Gxm::Program sSheet, sLayer, sColor, sPictureCmp, sLayerOpaque, sPictureTint;
+Gxm::Program sSheet, sLayer, sColor, sPictureCmp, sLayerOpaque, sPictureTint, sTile, sTileOpaqueProg;
 struct Params {
     const SceGxmProgramParameter *screen, *a, *b, *mask;
-} sSheetP, sLayerP, sColorP, sPictureCmpP, sLayerOpaqueP, sPictureTintP;
+} sSheetP, sLayerP, sColorP, sPictureCmpP, sLayerOpaqueP, sPictureTintP, sTileP, sTileOpaqueProgP;
+bool sTileReady; // both tile programs compiled (else the layers draw as layer boxes)
 bool sTintReady;      // the tint program compiled (else tint frames go to the software renderer)
 bool sPictureStale;   // something was drawn since the picture was last in memory (a tint draw must close the scene)
 SceGxmTexture *sTintTable; // this frame's copy of the tint table (made at its first tint draw)
@@ -163,6 +179,8 @@ const Params &ParamsOf(const Gxm::Program *program)
            : program == &sLayerOpaque ? sLayerOpaqueP
            : program == &sPictureCmp  ? sPictureCmpP
            : program == &sPictureTint ? sPictureTintP
+           : program == &sTile        ? sTileP
+           : program == &sTileOpaqueProg ? sTileOpaqueProgP
                                       : sColorP;
 }
 
@@ -998,6 +1016,18 @@ void LayerSpans(const Batch &b, const TileLayer *layer, int32 wrapW, int32 wrapH
         Box(b, (float)x0, (float)y0, (float)x1, (float)y1, clip, (float)x0, (float)y0, a0, one, down, kNoBounds, kOpaque);
         return;
     }
+    // Tile quads: the same tiles, a quad each, reading the tileset directly (kTileF). Only for tile rows at least
+    // tileQuadMin lines high: a layer scrolled line by line would make a quad per tile and line.
+    Batch tb;
+    const bool quads = sTileReady && VitaDev::tileQuadMin > 0;
+    if (quads) {
+        memset(&tb, 0, sizeof(tb));
+        tb.program = sSpanMode == 1 ? &sTileOpaqueProg : &sTile;
+        tb.blend   = b.blend;
+        tb.tex[0]  = sTilesTex;
+        tb.tex[1]  = b.tex[1];
+        tb.tex[2]  = b.tex[2];
+    }
     const int32 cols = 1 << layer->widthShift;
     for (int32 y = y0; y < y1;) {
         int32 srcY = (sy + y - y0) % wrapH;
@@ -1011,6 +1041,7 @@ void LayerSpans(const Batch &b, const TileLayer *layer, int32 wrapW, int32 wrapH
         int32 srcX          = (sx) % wrapW;
         if (srcX < 0)
             srcX += wrapW;
+        const bool rowQuads = quads && rowEnd - y >= VitaDev::tileQuadMin;
         int32 spanStart = -1;
         for (int32 x = x0; x < x1;) {
             int32 colEnd = x + TILE_SIZE - (srcX & (TILE_SIZE - 1));
@@ -1019,6 +1050,22 @@ void LayerSpans(const Batch &b, const TileLayer *layer, int32 wrapW, int32 wrapH
             const int32 tileCol = srcX / TILE_SIZE;
             const uint16 e      = row && tileCol < cols ? row[tileCol] : 0xFFFF;
             const bool empty    = e == 0xFFFF || (sSpanMode && (sTileOpaque[e & 0x3FF] != 0) != (sSpanMode == 1));
+            if (rowQuads) {
+                if (!empty) {
+                    // the tile pixel of the quad's first pixel (Box gives a pixel centre its integer position; the program adds the
+                    // half texel): its place in the tileset (the flips are copies of their own)
+                    const unsigned t      = e & 0xFFF;
+                    const float at[2]     = { (float)((t & 63) * TILE_SIZE + (srcX & (TILE_SIZE - 1))),
+                                              (float)((t >> 6) * TILE_SIZE + (srcY & (TILE_SIZE - 1))) };
+                    const int16 clip[4]   = { (int16)x, (int16)y, (int16)colEnd, (int16)rowEnd };
+                    Box(tb, (float)x, (float)y, (float)colEnd, (float)rowEnd, clip, (float)x, (float)y, at, one, down, kNoBounds, kOpaque);
+                }
+                srcX += colEnd - x;
+                if (srcX >= wrapW)
+                    srcX -= wrapW;
+                x = colEnd;
+                continue;
+            }
             if (!empty && spanStart < 0)
                 spanStart = x;
             else if (empty && spanStart >= 0) {
@@ -1875,6 +1922,9 @@ bool GpuRender::VitaInit()
         sLayerOpaqueReady = sLayerOpaqueP.a && sLayerOpaqueP.b;
     }
     memset(sOpaqueDirty, 0xFF, sizeof(sOpaqueDirty));
+    // the tile quads' programs: optional (without them the layers draw as layer boxes)
+    sTileReady = ProgramFor("tile", sTile, sTileP, kTileF) && ProgramFor("tileopaque", sTileOpaqueProg, sTileOpaqueProgP, kTileOpaqueF);
+    DEV_LOG("gpurender: tile quads %s", sTileReady ? "ready" : "off (no program)");
     // the masked inks' compare program: optional (without it masked frames go to the software renderer)
     if (ProgramFor("picturecmp", sPictureCmp, sPictureCmpP, kPictureCmpF)) {
         sPictureCmpP.a    = Gxm::FragmentParam(sPictureCmp, "uInv");
@@ -1979,8 +2029,8 @@ bool GpuRender::Render(const GpuFrame::Stream &stream)
     }
 
     // this frame's vertex and index memory
-    sVertCap  = 24000;
-    sIndexCap = 36000;
+    sVertCap  = 64000; // (tile quads: up to ~2000 a screen-filling layer at 960x544)
+    sIndexCap = 96000;
     sVerts    = (Vertex *)Gxm::FrameAlloc(sVertCap * sizeof(Vertex), 64);
     sIndices  = (uint16 *)Gxm::FrameAlloc(sIndexCap * sizeof(uint16), 64);
     if (!sVerts || !sIndices) {
