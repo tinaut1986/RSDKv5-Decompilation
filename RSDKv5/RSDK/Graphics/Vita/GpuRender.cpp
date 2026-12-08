@@ -126,10 +126,31 @@ const char *const kPictureCmpF = "float4 main(float2 vUv : TEXCOORD0, uniform sa
                                  "    return c;\n"
                                  "}\n";
 
-Gxm::Program sSheet, sLayer, sColor, sPictureCmp, sLayerOpaque;
+// INK_TINT (DrawRect, DrawCircle, DrawCircleOutline): the software replaces every covered pixel by the tint table's
+// entry for it (tintLookupTable: 65536 RGB565 colours, any mapping: the pause menu's grey, FXRuby's inversion). Before a
+// tint draw (when anything was drawn since the picture was last in memory) the scene is closed, as for the stencil, and
+// the tint's pixels read the picture there, round it to RGB565 and look the table up (a 256x256 RGB565 texture: the
+// colour's high byte is the row, the low byte the column).
+const char *const kPictureTintF = "half4 main(float2 vUv : TEXCOORD0, uniform sampler2D picture : TEXUNIT0, uniform sampler2D table : TEXUNIT1,\n"
+                                  "            uniform float4 uInv) : COLOR\n"
+                                  "{\n"
+                                  "    float4 c = tex2D(picture, (floor(vUv + 1.0f / 128.0f) + 0.5f) * uInv.xy);\n"
+                                  "    float r = floor(c.r * 31.0f + 0.5f);\n"
+                                  "    float g = floor(c.g * 63.0f + 0.5f);\n"
+                                  "    float b = floor(c.b * 31.0f + 0.5f);\n"
+                                  "    float gh = floor(g * 0.125f);\n"
+                                  "    float2 t = float2((g - gh * 8.0f) * 32.0f + b, r * 8.0f + gh);\n"
+                                  "    half4 o = tex2D(table, (t + 0.5f) * (1.0f / 256.0f));\n"
+                                  "    return half4(o.rgb, 1.0f);\n"
+                                  "}\n";
+
+Gxm::Program sSheet, sLayer, sColor, sPictureCmp, sLayerOpaque, sPictureTint;
 struct Params {
     const SceGxmProgramParameter *screen, *a, *b, *mask;
-} sSheetP, sLayerP, sColorP, sPictureCmpP, sLayerOpaqueP;
+} sSheetP, sLayerP, sColorP, sPictureCmpP, sLayerOpaqueP, sPictureTintP;
+bool sTintReady;      // the tint program compiled (else tint frames go to the software renderer)
+bool sPictureStale;   // something was drawn since the picture was last in memory (a tint draw must close the scene)
+SceGxmTexture *sTintTable; // this frame's copy of the tint table (made at its first tint draw)
 bool sLayerOpaqueReady; // the opaque layer program compiled (else no depth frames)
 bool sMaskReady;   // the compare program compiled
 bool sStencilStale; // something was drawn since the stencil was made (or it was not made yet this frame)
@@ -141,6 +162,7 @@ const Params &ParamsOf(const Gxm::Program *program)
            : program == &sLayer       ? sLayerP
            : program == &sLayerOpaque ? sLayerOpaqueP
            : program == &sPictureCmp  ? sPictureCmpP
+           : program == &sPictureTint ? sPictureTintP
                                       : sColorP;
 }
 
@@ -505,6 +527,7 @@ Vertex *Reserve(const Batch &b, unsigned nv, unsigned ni, uint16 **indices, unsi
 
 // The masked ink of the command being emitted (Batch::stencil), set by Ink.
 int32 sInkMask;
+bool sInkTint; // the command is an INK_TINT draw (ColorBatch makes a tint batch)
 
 // The blend and alpha (0-255) of an ink, as the software functions resolve them. False: nothing is drawn (skip);
 // *refuse: an ink the GPU path does not do.
@@ -512,7 +535,18 @@ bool Ink(int32 ink, int32 alpha, Gxm::Blend *blend, uint8 *a, bool *refuse)
 {
     *refuse  = false;
     sInkMask = 0;
+    sInkTint = false;
     switch (ink) {
+        case INK_TINT:
+            if (!sTintReady) {
+                *refuse = true;
+                return false;
+            }
+            if (!tintLookupTable || !sTintTable)
+                return false;
+            sInkTint = true;
+            *blend   = Gxm::BLEND_OPAQUE, *a = 255;
+            return true;
         case INK_MASKED:
         case INK_UNMASKED:
             if (!sMaskReady) {
@@ -633,9 +667,10 @@ void Polygon(const Batch &b, const float (*pts)[2], const uint8 (*colors)[4], in
         Vertex *v = Reserve(b, n, (n - 2) * 3, &idx, &base);
         if (!v)
             return;
+        const float uv = b.program == &sPictureTint ? 1.0f : 0.0f; // a tint reads the picture at the pixel (Box's rule)
         for (int32 i = 0; i < n; ++i) {
             v[i].x = pts[i][0], v[i].y = pts[i][1];
-            v[i].u = v[i].v = 0;
+            v[i].u = (v[i].x - 0.5f) * uv, v[i].v = (v[i].y - 0.5f) * uv;
             memcpy(v[i].bounds, kNoBounds, sizeof(kNoBounds));
             memcpy(v[i].color, colors[i], 4);
         }
@@ -687,9 +722,10 @@ void Polygon(const Batch &b, const float (*pts)[2], const uint8 (*colors)[4], in
     Vertex *v = Reserve(b, count, (count - 2) * 3, &idx, &base);
     if (!v)
         return;
+    const float uv = b.program == &sPictureTint ? 1.0f : 0.0f;
     for (int32 i = 0; i < count; ++i) {
         v[i].x = in[i].x, v[i].y = in[i].y;
-        v[i].u = v[i].v = 0;
+        v[i].u = (v[i].x - 0.5f) * uv, v[i].v = (v[i].y - 0.5f) * uv;
         memcpy(v[i].bounds, kNoBounds, sizeof(kNoBounds));
         for (int32 k = 0; k < 4; ++k) v[i].color[k] = (uint8)(in[i].c[k] + 0.5f);
     }
@@ -701,6 +737,17 @@ void Polygon(const Batch &b, const float (*pts)[2], const uint8 (*colors)[4], in
     }
 }
 
+// The picture as a point-sampled texture (the presentation sets sPictureTex to bilinear for the scaling, and a bilinear
+// read missed mask pixels in lines at the 128-pixel macrotile edges). Valid for the frame.
+SceGxmTexture *PointPicture()
+{
+    static SceGxmTexture tex;
+    tex = sPictureTex;
+    sceGxmTextureSetMinFilter(&tex, SCE_GXM_TEXTURE_FILTER_POINT);
+    sceGxmTextureSetMagFilter(&tex, SCE_GXM_TEXTURE_FILTER_POINT);
+    return &tex;
+}
+
 Batch ColorBatch(Gxm::Blend blend)
 {
     Batch b;
@@ -708,6 +755,14 @@ Batch ColorBatch(Gxm::Blend blend)
     b.program = &sColor;
     b.blend   = blend;
     b.stencil = sInkMask;
+    if (sInkTint) {
+        b.program = &sPictureTint;
+        b.blend   = Gxm::BLEND_OPAQUE;
+        b.tex[0]  = PointPicture();
+        b.tex[1]  = sTintTable;
+        b.uniA[0] = 1.0f / sPictureW;
+        b.uniA[1] = 1.0f / sPictureH;
+    }
     return b;
 }
 
@@ -720,6 +775,11 @@ void ColorRect(Gxm::Blend blend, float x0, float y0, float x1, float y1, const i
         const int32 r = m >> 11, g = (m >> 5) & 63, bl = m & 31;
         if (color[0] == ((r << 3) | (r >> 2)) && color[1] == ((g << 2) | (g >> 4)) && color[2] == ((bl << 3) | (bl >> 2)))
             b.stencil = 4;
+    }
+    if (b.program == &sPictureTint) {
+        const float one[2] = { 1, 0 }, down[2] = { 0, 1 }; // the source is the picture's own pixel
+        Box(b, x0, y0, x1, y1, clip, 0, 0, kZero2, one, down, kNoBounds, color);
+        return;
     }
     Box(b, x0, y0, x1, y1, clip, x0, y0, kZero2, kZero2, kZero2, kNoBounds, color);
 }
@@ -1389,13 +1449,7 @@ void MakeStencil(const Gxm::Target &target)
     memset(&b, 0, sizeof(b));
     b.program           = &sPictureCmp;
     b.blend             = Gxm::BLEND_NONE;
-    // a copy of the picture's texture, point sampled: the presentation sets sPictureTex to bilinear for the scaling,
-    // and a bilinear read here missed mask pixels in lines (at the 128-pixel macrotile edges)
-    static SceGxmTexture cmpTex;
-    cmpTex = sPictureTex;
-    sceGxmTextureSetMinFilter(&cmpTex, SCE_GXM_TEXTURE_FILTER_POINT);
-    sceGxmTextureSetMagFilter(&cmpTex, SCE_GXM_TEXTURE_FILTER_POINT);
-    b.tex[0]            = &cmpTex;
+    b.tex[0]            = PointPicture();
     b.uniA[0]           = 1.0f / sPictureW;
     b.uniA[1]           = 1.0f / sPictureH;
     b.stencil           = 3;
@@ -1412,7 +1466,32 @@ void MakeStencil(const Gxm::Target &target)
         FlushBatch();
     }
     sStencilStale = false;
+    sPictureStale = false;
     ++sStencilCount;
+}
+
+// Before a tint draw: the picture so far to memory (the scene closed), a new scene on it, and this frame's copy of the
+// tint table. The new scene's stencil is clear: a later masked draw makes it again.
+void PrepareTint(const Gxm::Target &target)
+{
+    if (!sTintTable && tintLookupTable) {
+        void *data         = Gxm::FrameAlloc(256 * 256 * 2, 128);
+        SceGxmTexture *tex = (SceGxmTexture *)Gxm::FrameAlloc(sizeof(SceGxmTexture));
+        if (data && tex) {
+            memcpy(data, (const uint16 *)tintLookupTable, 256 * 256 * 2);
+            InitIndexTexture(tex, data, SCE_GXM_TEXTURE_FORMAT_U5U6U5_RGB, 256, 256, 256 * 2);
+            sTintTable = tex;
+        }
+        else
+            sOutOfMemory = true;
+    }
+    if (!sPictureStale)
+        return;
+    FlushBatch();
+    Gxm::EndScene();
+    BeginPictureScene(target);
+    sPictureStale = false;
+    sStencilStale = true;
 }
 
 // ---------------------------------------------------------------- 3D scenes (GpuScene3D: CMD_SCENE3D)
@@ -1714,7 +1793,8 @@ bool Supported(const Stream &s)
                 snprintf(sRefusal, sizeof(sRefusal), "#%u type %u", i, (unsigned)c.type);
                 return false;
         }
-        if (ink == INK_TINT || (!sMaskReady && (ink == INK_MASKED || ink == INK_UNMASKED))) {
+        const bool tintOk = sTintReady && (c.type == CMD_RECT || c.type == CMD_CIRCLE || c.type == CMD_CIRCLE_OUTLINE);
+        if ((ink == INK_TINT && !tintOk) || (!sMaskReady && (ink == INK_MASKED || ink == INK_UNMASKED))) {
             sReason     = GpuRender::REASON_INK;
             sReasonName = ink == INK_TINT ? "INK TINT" : ink == INK_MASKED ? "INK MASKED" : "INK UNMASKED";
             snprintf(sRefusal, sizeof(sRefusal), "#%u type %u ink %d", i, (unsigned)c.type, (int)ink);
@@ -1802,6 +1882,12 @@ bool GpuRender::VitaInit()
         sMaskReady        = sPictureCmpP.a && sPictureCmpP.mask;
     }
     DEV_LOG("gpurender: masked inks %s", sMaskReady ? "on the GPU" : "in software (no compare program)");
+    // the tint program: optional too
+    if (ProgramFor("picturetint", sPictureTint, sPictureTintP, kPictureTintF)) {
+        sPictureTintP.a = Gxm::FragmentParam(sPictureTint, "uInv");
+        sTintReady      = sPictureTintP.a != NULL;
+    }
+    DEV_LOG("gpurender: tint ink %s", sTintReady ? "on the GPU" : "in software (no tint program)");
     s3Ready = InitScene3D();
     DEV_LOG("gpurender: 3D scenes %s", s3Ready ? "on the GPU" : "in software (no program)");
 
@@ -1924,11 +2010,13 @@ bool GpuRender::Render(const GpuFrame::Stream &stream)
     target.height = sPictureH;
     BeginPictureScene(target);
     sStencilStale = true;
+    sPictureStale = true;
+    sTintTable    = NULL;
 
     // A depth frame. Opaque tiles were most of the layers' pixels and every layer pixel runs the layer program (four
     // texture reads): with depth the GPU shades only the nearest opaque one, and drops the farther tiles and sprites.
-    // Only the commands before the first masked ink or 3D scene take part (depthEnd); the layers after it draw all their
-    // tiles, with no depth test. A masked ink closes the scene to read the picture, which must then hold just what was
+    // Only the commands before the first masked or tint ink or 3D scene take part (depthEnd); the layers after it draw all
+    // their tiles, with no depth test. A masked or tint ink closes the scene to read the picture, which must then hold just what was
     // drawn before it, and the new scene has no depth (Studiopolis' screens come after all its layers). The 3D scenes
     // keep depths 0 .. 0.998 (EmitScene3D); the commands' depths are above, so the first scene draws over all of them,
     // and EmitScene3D leaves the depth test off (the Special Stage's sky and clouds come before its models).
@@ -1938,7 +2026,7 @@ bool GpuRender::Render(const GpuFrame::Stream &stream)
     for (unsigned i = 0; i < stream.count && depthFrame; ++i) {
         const Cmd &c    = stream.cmds[i];
         const int32 ink = CmdInk(c);
-        if ((c.type == CMD_SCENE3D || ink == INK_MASKED || ink == INK_UNMASKED) && depthEnd == stream.count)
+        if ((c.type == CMD_SCENE3D || ink == INK_MASKED || ink == INK_UNMASKED || ink == INK_TINT) && depthEnd == stream.count)
             depthEnd = i;
         else if ((c.type == CMD_LINEBUF || c.type == CMD_PALETTE) && ++texCount > 256)
             depthFrame = false;
@@ -1991,8 +2079,8 @@ bool GpuRender::Render(const GpuFrame::Stream &stream)
             if (i == depthEnd)
                 sSpanMode = 0; // (MakeStencil's new scene and EmitScene3D turn the depth test off)
         }
+        const int32 ink = CmdInk(c);
         if (sMaskReady) {
-            const int32 ink = CmdInk(c);
             if (ink == INK_MASKED || ink == INK_UNMASKED) {
                 if (sStencilStale)
                     MakeStencil(target);
@@ -2000,6 +2088,10 @@ bool GpuRender::Render(const GpuFrame::Stream &stream)
             else if (c.type != CMD_LINEBUF && c.type != CMD_PALETTE)
                 sStencilStale = true;
         }
+        if (ink == INK_TINT && sTintReady)
+            PrepareTint(target);
+        if (c.type != CMD_LINEBUF && c.type != CMD_PALETTE)
+            sPictureStale = true;
         switch (c.type) {
             case CMD_LINEBUF: {
                 SceGxmTexture *t = depthFrame ? cmdTex[texUsed++] : LineTexture(stream.arena + c.arena);
