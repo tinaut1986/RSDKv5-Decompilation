@@ -1066,22 +1066,42 @@ struct TallLayerFill {
     int16 bottom, bottomCount; // rows from `bottom` on repeat the bottomCount rows before it
     int16 rampRow, rampFactor; // rampRow >= 0: the rows past `bottom` scroll sideways at rampFactor + 1 per row past
                                // rampRow, up to the camera's speed (the water's perspective goes on)
+    bool low;                  // the 240 lines at the bottom of the screen (more sky above) instead of around the player
 };
 
 static const TallLayerFill tallLayerFills[] = {
-    { "GHZ", 512, 24, 109, 0, 64, 272, 64, 271, 230 }, // act 1: clouds above, the lake below
-    { "GHZ", 32, 18, 66, 0, 16, 288, 64, 287, 158 },   // act 2 (cave): its top rows above, the water below
-    { "GHZ", 32, 18, 6, 0, 16, 288, 32, -1, 0 },       // act 2's rocks in front: the ceiling's rock above, nothing below
-    { "MSZ", 48, 32, 27, 0, 48, 512, 128, -1, 0 },     // sky with clouds above, the pillars below (128 rows)
-    { "MSZ", 48, 48, 27, 0, 48, 768, 128, -1, 0 },     // Knuckles' act 1
-    { "MSZ", 48, 32, 1, 0, 16, 512, 16, -1, 0 },       // the mesas in front: empty rows both ways
-    { "FBZ", 32, 16, 7, 0, 32, 256, 32, -1, 0 },       // sky above, the cloud floor below
+    { "GHZ", 512, 24, 109, 0, 64, 272, 64, 271, 230, false }, // act 1: clouds above, the lake below
+    { "GHZ", 32, 18, 66, 0, 16, 288, 64, 287, 158, false },   // act 2 (cave): its top rows above, the water below
+    { "GHZ", 32, 18, 6, 0, 16, 288, 32, -1, 0, false },       // act 2's rocks in front: the ceiling's rock above
+    { "MSZ", 48, 32, 27, 0, 48, 512, 128, -1, 0, false },     // sky with clouds above, the pillars below (128 rows)
+    { "MSZ", 48, 48, 27, 0, 48, 768, 128, -1, 0, false },     // Knuckles' act 1
+    { "MSZ", 48, 32, 1, 0, 16, 512, 16, -1, 0, false },       // the mesas in front: empty rows both ways
+    { "FBZ", 32, 16, 7, 0, 128, 256, 32, -1, 0, true },       // low: the sky's cloud bands above, the cloud floor below
 };
 
 static inline int32 PositiveMod(int32 a, int32 b)
 {
     a %= b;
     return a < 0 ? a + b : a;
+}
+
+// The line the 240-line picture starts at on a taller screen, for a layer at parallax factor 0 (see GameInfo.h).
+static int32 TallAnchor(const TallLayerFill &f)
+{
+    const int32 extra = currentScreen->size.y - SCREEN_YSIZE;
+    return f.low ? extra : extra / 2;
+}
+
+extern "C" int Port_TallBackgroundAnchor(void)
+{
+    if (currentScreen->size.y <= SCREEN_YSIZE || !VitaDev::tallBackgrounds)
+        return -1;
+    const char *folder = sceneInfo.listData[sceneInfo.listPos].folder;
+    for (const TallLayerFill &f : tallLayerFills) {
+        if (!strcmp(folder, f.folder))
+            return TallAnchor(f);
+    }
+    return -1;
 }
 
 static const TallLayerFill *FindTallLayerFill(const TileLayer *layer)
@@ -1134,7 +1154,7 @@ void RSDK::ProcessParallax(TileLayer *layer)
                 // The lines are placed as the camera would see them: the player, in the middle of the screen, has the
                 // same row behind him as on a 240-line screen, and the rows above and below move at the layer's own
                 // parallax. Past the art's ends the rows of tallLayerFills are repeated.
-                const int32 shift = (currentScreen->size.y - SCREEN_YSIZE) * (0x100 - layer->parallaxFactor) / 0x200;
+                const int32 shift = TallAnchor(*fill) - (currentScreen->size.y - SCREEN_YSIZE) * layer->parallaxFactor / 0x200;
                 for (int32 i = 0; i < currentScreen->size.y; ++i) {
                     int32 row  = scrollPos + i - shift;
                     int32 ramp = -1, shiftX = 0;

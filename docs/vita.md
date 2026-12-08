@@ -115,9 +115,11 @@ PIXEL PERFECT draws a stage 544 lines tall. Some backgrounds are a band made for
 Green Hill 1 showed its sky again under the lake, behind the player. `tallLayerFills` in `Scene.cpp` (2026-12-09) lists,
 per zone folder and layer (size and number of scroll infos), the rows that go on above the art and below it, and for
 water a sideways speed that keeps growing a line at a time (the perspective). Those layers are placed so the player,
-in the middle of the screen, has the same row behind him as on 240 lines. Done: Green Hill 1 and 2, Mirage Saloon
-(both acts and Knuckles' act 1), Flying Battery. The other zones' backgrounds are tall enough. Not done: objects drawn
-as part of a background (ParallaxSprite and the like) do not follow the shift. Each copy of the top band is moved sideways by its own (hashed) amount, so the
+in the middle of the screen, has the same row behind him as on 240 lines, or (`low`, Flying Battery) at the bottom
+of the screen with more sky above. Done: Green Hill 1 and 2, Mirage Saloon (both acts and Knuckles' act 1), Flying
+Battery. The other zones' backgrounds are tall enough. ParallaxSprite (Mirage Saloon's cacti, Flying Battery's
+clouds) is drawn by `Tall_ParallaxSprite_Draw` (Dev/Vita/TallScreen.c), moved down as much as its layer
+(`Port_TallBackgroundAnchor`). Each copy of the top band is moved sideways by its own (hashed) amount, so the
 repeated clouds do not stand in columns. Found from `cmdstats` dumps of every act.
 
 ## Shaders in the VPK
