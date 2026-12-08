@@ -3,3 +3,4 @@
 - Pixel perfect only applies to the stages: Blue Spheres, Puyo Puyo, D.A. Garden, Try Again and the pinball stay 424x240 (they showed their backgrounds repeated).
 - An icon and a LiveArea made from the title screen. After the update the game installs itself again once to show them (about 30 seconds; your saves and settings stay).
 - With no Data.rsdk of its own, the game reads the one of the other Vita port (ux0:data/Mania/) and offers to copy its saves.
+- From v0.5.0 the in-game update fails at the install (it cannot replace the running game): install this VPK by hand once, with VitaShell or VSA.
