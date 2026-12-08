@@ -41,9 +41,14 @@ the owner's console with less overhead.
   quad per run of lines that continue each other, vertical-scroll ones per run of columns, rotozoom layers (the
   Special Stage floor) per run of lines with the same deform, rotozoom sprites one box from DrawSpriteRotozoom's own
   arithmetic, faces a fan clipped on the CPU.
-- **Inks**: NONE, BLEND, ALPHA, ADD, SUB as fixed blending; FillScreen as a multiply pass plus an add pass. A frame
-  with TINT / MASKED / UNMASKED, lines, circles or a 3D scene as instances (`gpu3d`, off on the Vita) is refused and
-  the software replays it (`debug/gpu-log.txt` says why).
+- **Inks**: NONE, BLEND, ALPHA, ADD, SUB as fixed blending; FillScreen as a multiply pass plus an add pass; MASKED /
+  UNMASKED with the stencil (the scene closed to compare the picture with the mask colour); TINT in rects and circles
+  (the pause menu's grey, the Phantom Ruby's inversion in Lava Reef 3 and Egg Reverie): the scene is closed and the
+  covered pixels read the picture, rounded to RGB565, through the game's 65536-colour table (a 256x256 RGB565 texture
+  copied once a frame). Paused in Lava Reef 3, PIXEL PERFECT: 20.1 ms of GPU time against 15.8 playing. A frame the
+  GPU path cannot draw (a tinted line, a rotozoom flipped in Y) is refused and the software replays it
+  (`debug/gpu-log.txt` says why): on the console that frame shows black, so every refusal is a bug to fix. Lava Reef 3
+  was black until TINT (the Ruby's circle, radius 0, is drawn in every frame).
 - Picture: 424x240 RGBA8, scaled to 960x544 with a sharp-bilinear shader.
 - Precision: colours are `half` (FP16) in the programs, positions and texel addresses `float` (they need FP32).
 - GPU time (`gputime 1`, 2026-12-07, FP32, the player standing at the start): Green Hill 1 5.6 ms a frame at 424x240,
