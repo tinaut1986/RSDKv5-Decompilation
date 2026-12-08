@@ -1,4 +1,8 @@
-/* Sonic Mania Updater (SMNU00001): installs Sonic Mania again, from scratch, so the system takes its new LiveArea.
+/* Sonic Mania Updater (SMNU00001): installs Sonic Mania from scratch while the game is closed. Two uses:
+ * - an update: the in-game updater unpacks the new version into ux0:data/SonicMania/update/pkg, writes
+ *   update/install.txt, installs this app and opens it (the system does not let a running game replace its own
+ *   eboot.bin: 0x8001000D). See update_thread.
+ * - the LiveArea, below.
  *
  * The system copies an app's LiveArea (icon, background, gate) to ur0:appmeta/<TITLE_ID>/ only at a fresh install:
  * an install over the app refreshes the icon at most, and an app cannot uninstall itself while it runs. So when the
@@ -30,7 +34,9 @@
 #define GAME_ID  "SMNA00001"
 #define APP_DIR  "ux0:app/" GAME_ID
 #define STAGE    "ux0:temp/app"
-#define LOG_PATH "ux0:data/SonicMania/livearea-log.txt"
+#define LOG_PATH    "ux0:data/SonicMania/livearea-log.txt"
+#define UPDATE_PKG  "ux0:data/SonicMania/update/pkg"
+#define UPDATE_MARK "ux0:data/SonicMania/update/install.txt"
 
 #define C_BG     RGBA8(255, 150, 0, 255)
 #define C_CARD   RGBA8(20, 40, 120, 255)
@@ -82,8 +88,53 @@ static void take_pictures(void)
     }
 }
 
+/* An update: the game unpacked the new version into UPDATE_PKG and wrote UPDATE_MARK. The old game is moved aside
+ * (STAGE), deleted from the system, the new one installed from scratch (its LiveArea too); on a failure the old one is
+ * installed again from STAGE. */
+static int updating;
+static int update_thread(void)
+{
+    char title[16];
+    if (pkg_title_id(UPDATE_PKG, title, sizeof(title)) < 0 || strcmp(title, GAME_ID) != 0 || !exists(UPDATE_PKG "/eboot.bin")) {
+        log_line("update: nothing staged in " UPDATE_PKG);
+        return -1;
+    }
+    int ret = pkg_make_head_bin(UPDATE_PKG, APP_DIR "/sce_sys/package/head.bin");
+    log_line("update: head.bin 0x%08X", ret);
+    if (ret < 0)
+        return ret;
+    sceIoRemove(APP_DIR "/sce_sys/package/work.bin");
+    pkg_remove_tree(STAGE);
+    ret = sceIoRename(APP_DIR, STAGE);
+    log_line("update: old game to " STAGE ": 0x%08X", ret);
+    if (ret < 0)
+        return ret;
+    log_line("update: delete " GAME_ID ": 0x%08X", pkg_uninstall(GAME_ID));
+    ret = pkg_promote(UPDATE_PKG);
+    if (ret < 0) {
+        ret = pkg_promote(UPDATE_PKG); /* once more */
+        log_line("update: install again: 0x%08X", ret);
+    }
+    if (ret >= 0) {
+        pkg_remove_tree(STAGE); /* the old game */
+        pkg_remove_tree(UPDATE_PKG);
+        return ret;
+    }
+    /* the old game back */
+    int back = pkg_promote(STAGE);
+    log_line("update: old game installed again: 0x%08X", back);
+    if (back < 0 && !exists(APP_DIR))
+        log_line("update: old folder back to " APP_DIR ": 0x%08X", sceIoRename(STAGE, APP_DIR));
+    return ret;
+}
+
 static int reinstall_thread(SceSize args, void *argp)
 {
+    if (updating) {
+        failed = update_thread() < 0;
+        done   = 1;
+        return sceKernelExitDeleteThread(0);
+    }
     if (!exists(APP_DIR "/eboot.bin") || !exists(APP_DIR "/sce_sys/package/head.bin")) {
         log_line("no game to install again in " APP_DIR);
         failed = 1, done = 1;
@@ -145,7 +196,9 @@ static void frame(const char *title, const char *line, unsigned int line_color, 
 
 int main(void)
 {
-    log_line("Sonic Mania Updater: the LiveArea");
+    updating = exists(UPDATE_MARK);
+    sceIoRemove(UPDATE_MARK); /* once: no loop */
+    log_line("Sonic Mania Updater: %s", updating ? "an update" : "the LiveArea");
     int ret = sceAppMgrDestroyOtherApp(); /* the game closes itself after opening us; make sure it is gone */
     log_line("close the game: 0x%08X", ret);
 
@@ -161,7 +214,8 @@ int main(void)
     spanish = lang == SCE_SYSTEM_PARAM_LANG_SPANISH;
     pgf = vita2d_load_default_pgf();
 
-    const char *title = L("Updating the LiveArea...", "Actualizando el LiveArea...");
+    const char *title = updating ? L("Updating Sonic Mania...", "Actualizando Sonic Mania...")
+                                 : L("Updating the LiveArea...", "Actualizando el LiveArea...");
     for (int i = 0; i < 20; i++) /* ~0.3 s for the game to finish closing */
         frame(title, L("Closing the game", "Cerrando el juego"), C_MUTED, 1);
     SceUID th = sceKernelCreateThread("mania_reinstall", reinstall_thread, 0x10000100, 0x10000, 0, 0, NULL);
@@ -170,13 +224,19 @@ int main(void)
     else
         failed = 1, done = 1;
     while (!done)
-        frame(title, L("Installing the game again (your saves stay)", "Instalando de nuevo el juego (tus partidas se quedan)"), C_MUTED, 1);
+        frame(title,
+              updating ? L("Installing the new version (your saves stay)", "Instalando la nueva versión (tus partidas se quedan)")
+                       : L("Installing the game again (your saves stay)", "Instalando de nuevo el juego (tus partidas se quedan)"),
+              C_MUTED, 1);
 
-    const char *msg = failed ? L("Could not do it: try VitaShell's Refresh LiveArea", "No se pudo: prueba Refresh LiveArea de VitaShell")
-                             : L("Done. Opening Sonic Mania...", "Hecho. Abriendo Sonic Mania...");
+    const char *msg = !failed  ? L("Done. Opening Sonic Mania...", "Hecho. Abriendo Sonic Mania...")
+                      : updating ? L("Not installed: the old version stays (see livearea-log.txt)",
+                                     "No se instaló: se queda la versión anterior (mira livearea-log.txt)")
+                                 : L("Could not do it: try VitaShell's Refresh LiveArea", "No se pudo: prueba Refresh LiveArea de VitaShell");
+    const char *head = updating ? (failed ? L("Update failed", "Error al actualizar") : L("Sonic Mania updated", "Sonic Mania actualizado"))
+                                : (failed ? L("LiveArea not updated", "LiveArea sin actualizar") : L("LiveArea updated", "LiveArea actualizado"));
     for (int i = 0; i < (failed ? 300 : 40); i++) /* 5 s to read an error, else ~0.7 s */
-        frame(failed ? L("LiveArea not updated", "LiveArea sin actualizar") : L("LiveArea updated", "LiveArea actualizado"), msg,
-              failed ? C_BAD : C_TEXT, 0);
+        frame(head, msg, failed ? C_BAD : C_TEXT, 0);
 
     vita2d_wait_rendering_done();
     vita2d_free_pgf(pgf);

@@ -135,10 +135,16 @@ their `sonic-mania-vita-vX.Y.Z.vpk` asset, checked against the release's SHA-256
   releases between this build and the newest. AUTO CHECK (on by default) looks at boot and shows a notice for 6 s;
   nothing installs by itself. `autoupdate` and `betas` in `port-settings.ini`.
 - Install: the VPK goes to `ux0:data/SonicMania/update/` (`update.part`, then unpacked to `pkg/` by its own zip
-  reader on miniz), must hold `eboot.bin` and a `sce_sys/param.sfo` naming `SMNA00001`, and every file but `sce_sys/`
-  is moved over `ux0:app/SMNA00001/` (each old file renamed to `.old` first, put back if a move fails). Two seconds
-  after UPDATE_DONE the game saves its options and starts again into the new eboot (`sceAppMgrLoadExec`). The
-  LiveArea (sce_sys) and the title's version in the system are not updated: VitaShell's install of a VPK does that.
+  reader on miniz) and must hold `eboot.bin` and a `sce_sys/param.sfo` naming `SMNA00001`. The running game cannot
+  replace its own `eboot.bin` (`sceIoRename` gives 0x8001000D on the console; Vita3K allows it): the v0.5.0 and
+  v0.5.1 updaters, which moved the files over `ux0:app/SMNA00001/`, fail there (INSTALLATION FAILED, nothing changed),
+  and their players install v0.5.2 by hand. Since v0.5.2 the package stays in `pkg/`, `update/install.txt` is
+  written and the helper (the new package's `helper/`, else `app0:helper/`) is installed; RESTART saves the options
+  and opens the helper (`Updater_Restart`), which makes the package's `head.bin` from the installed game's, moves the
+  old game to `ux0:temp/app`, deletes it from the system, installs `pkg/` from scratch (its LiveArea and the title's
+  version too) and opens the new game; on a failure it installs the old one again from `ux0:temp/app`. The game
+  removes the helper at its next start. Measured 2026-12-08 on the PCH-1000: download 2 s, helper 7 s, the helper's
+  work 15 s (uninstall 2.5 s, install 9 s).
 - **Test from the PC** (not in release builds): `ux0:data/SonicMania/debug/update-list.txt` holds a URL of a release
   list in GitHub's format (http allowed); the asset is fetched from that URL's folder, by its name. Build a VPK with a
   higher version (`MANIA3DS_VERSION=0.4.99 MANIA3DS_CHANNEL=release ./build_vita.sh` in WSL), write a `releases.json`
@@ -148,6 +154,8 @@ their `sonic-mania-vita-vX.Y.Z.vpk` asset, checked against the release's SHA-256
   The pause menu reads the buttons itself (`debug/input.txt` reaches only the game): `debug/ui-keys.txt` holds
   SCE_CTRL masks in hex, pressed one every 15 frames (`1 200 200 200 20 4000`: SELECT, R three times, RIGHT, CROSS:
   UPDATES > UPDATE). Every state change is in `debug/gpu-log.txt` (`updater: state N ...`).
+- Checked 2026-12-08 on the console, from 0.5.1 to a 0.5.9 served from the PC: list, download, SHA-256, the helper,
+  the new version open, nothing left behind (`update/`, `ux0:temp/app` and the helper gone).
 - Checked 2026-12-07: in Vita3K the whole update ran (list, download, SHA-256, install, `sceAppMgrLoadExec` into the
   new eboot, nothing left behind); the 3DS in Azahar up to the install, which Azahar cannot do
   (`AM_StartCiaInstallOverwrite` is not implemented: it stops). Vita3K cannot check GitHub itself: its
