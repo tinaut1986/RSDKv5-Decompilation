@@ -28,6 +28,8 @@ list(APPEND RETRO_FILES
     RSDKv5/RSDK/Dev/Vita/VitaPort.cpp
     RSDKv5/RSDK/Dev/Vita/VitaUi.cpp
     RSDKv5/RSDK/Dev/Vita/VitaUpdater.cpp
+    RSDKv5/RSDK/Dev/Vita/Pkg/pkg.c
+    RSDKv5/RSDK/Dev/Vita/Pkg/sha1.c
     RSDKv5/RSDK/Dev/Vita/VitaSdlGlStubs.cpp
     RSDKv5/RSDK/Dev/CTR/UpdateManifest.cpp
     RSDKv5/RSDK/Dev/CTR/Upstream.cpp
@@ -133,6 +135,7 @@ target_link_libraries(RetroEngine
     SceShaccCg_stub_weak
     SceCommonDialog_stub
     SceAppUtil_stub
+    ScePromoterUtil_stub
     SceTouch_stub
     SceRtc_stub
     ScePvf_stub
@@ -166,11 +169,50 @@ endforeach()
 set(VITA_LIVEAREA_FILES)
 foreach(f icon0.png pic0.png livearea/contents/bg0.png livearea/contents/startup.png livearea/contents/template.xml)
     list(APPEND VITA_LIVEAREA_FILES FILE ${CMAKE_CURRENT_SOURCE_DIR}/vita/sce_sys/${f} sce_sys/${f})
+    # the same again as plain files: an update brings them, and the game hands them to the system (VitaUpdater.cpp)
+    list(APPEND VITA_LIVEAREA_FILES FILE ${CMAKE_CURRENT_SOURCE_DIR}/vita/sce_sys/${f} livearea/${f})
 endforeach()
+
+# The LiveArea's helper (Sonic Mania Updater, SMNU00001): installs the game again from scratch when its LiveArea
+# changed, as only a fresh install updates it (Dev/Vita/Helper/main.c; VitaUpdater.cpp, RefreshLiveArea). Shipped in
+# the VPK as app0:helper/; the game installs it when needed and removes it afterwards.
+add_executable(ManiaHelper
+    RSDKv5/RSDK/Dev/Vita/Helper/main.c
+    RSDKv5/RSDK/Dev/Vita/Pkg/pkg.c
+    RSDKv5/RSDK/Dev/Vita/Pkg/sha1.c
+)
+target_include_directories(ManiaHelper PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/RSDKv5/RSDK/Dev/Vita/Pkg)
+target_link_libraries(ManiaHelper
+    vita2d
+    SceDisplay_stub
+    SceGxm_stub
+    ScePgf_stub
+    ScePvf_stub
+    SceCommonDialog_stub
+    SceLibKernel_stub
+    SceKernelThreadMgr_stub
+    SceProcessmgr_stub
+    SceIofilemgr_stub
+    SceSysmodule_stub
+    SceAppMgr_stub
+    ScePromoterUtil_stub
+    SceAppUtil_stub
+    freetype png bz2 z m c
+)
+set(VITA_ELF_CREATE_FLAGS "") # vita_create_self is a macro: its flags leak between calls
+set(VITA_MAKE_FSELF_FLAGS "")
+vita_create_self(helper_eboot.bin ManiaHelper UNSAFE)
+add_custom_command(OUTPUT helper_param.sfo
+    COMMAND vita-mksfoex -s TITLE_ID=SMNU00001 -s APP_VER=01.00 "Sonic Mania Updater" helper_param.sfo
+    VERBATIM)
+add_custom_target(mania_helper_sfo DEPENDS helper_param.sfo)
 
 vita_create_vpk(SonicMania.vpk ${VITA_TITLE_ID} eboot.bin
     VERSION ${VITA_VERSION}
     NAME ${VITA_TITLE_NAME}
     ${VITA_LIVEAREA_FILES}
     ${VITA_SHADER_FILES}
+    FILE ${CMAKE_CURRENT_BINARY_DIR}/helper_eboot.bin helper/eboot.bin
+    FILE ${CMAKE_CURRENT_BINARY_DIR}/helper_param.sfo helper/param.sfo
 )
+add_dependencies(SonicMania.vpk-vpk helper_eboot.bin-self mania_helper_sfo)

@@ -1,5 +1,5 @@
 - Faster GPU drawing: hidden tiles are no longer drawn. Pixel perfect takes up to a third less GPU time (Green Hill, Studiopolis, the Special Stages).
 - Lava Reef 3 and the pause menu showed a black screen: their tint effect is now drawn by the GPU.
 - Pixel perfect only applies to the stages: Blue Spheres, Puyo Puyo, D.A. Garden, Try Again and the pinball stay 424x240 (they showed their backgrounds repeated).
-- An icon and a LiveArea made from the title screen (the LiveArea shows after a fresh install, not after an update).
+- An icon and a LiveArea made from the title screen. After the update the game installs itself again once to show them (about 30 seconds; your saves and settings stay).
 - With no Data.rsdk of its own, the game reads the one of the other Vita port (ux0:data/Mania/) and offers to copy its saves.
