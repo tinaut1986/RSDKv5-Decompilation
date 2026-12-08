@@ -52,8 +52,13 @@ extern bool cmdStats;
 extern int32 skipCmdTypes;
 // debug (switch freeze 1): the objects are not updated, the frame keeps being drawn (GPU timings of one picture)
 extern bool freeze;
+// switch tallbg 0: backgrounds on a screen taller than 240 lines drawn as the game draws them (wrapped past their end),
+// without the zone fills of Scene.cpp (tallLayerFills); 1 (default) with them
+extern int32 tallBackgrounds;
 
 void Log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+// Writes debug/layers.bin: palettes, tileset and every tile layer (layout, line scroll, scroll infos), for tools/vita/layers.py.
+void DumpLayers();
 
 // Where the engine's time goes (the perf line): microseconds summed since the last line.
 // STAGE_GPU: the game's picture scenes on the GPU, STAGE_GPUSHOW: the scene that puts it on the display (gpuTime only).

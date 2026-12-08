@@ -109,6 +109,17 @@ the owner's console with less overhead.
   box-a-line one in scattered single pixels (rounding at the pattern's edges), a little nearer the software's.
 - Dev switches: `debug/gpu.txt` with lines `gpu|record|gpu3d 0|1` (read and deleted).
 
+## Backgrounds on a tall screen
+
+PIXEL PERFECT draws a stage 544 lines tall. Some backgrounds are a band made for 240 lines and wrapped past their end:
+Green Hill 1 showed its sky again under the lake, behind the player. `tallLayerFills` in `Scene.cpp` (2026-12-09) lists,
+per zone folder and layer (size and number of scroll infos), the rows that go on above the art and below it, and for
+water a sideways speed that keeps growing a line at a time (the perspective). Those layers are placed so the player,
+in the middle of the screen, has the same row behind him as on 240 lines. Done: Green Hill 1 and 2, Mirage Saloon
+(both acts and Knuckles' act 1), Flying Battery. The other zones' backgrounds are tall enough. Not done: objects drawn
+as part of a background (ParallaxSprite and the like) do not follow the shift; the repeated sky is the same band each
+time. Found from `cmdstats` dumps of every act.
+
 ## Shaders in the VPK
 
 `vita/shaders/*.gxp` are the six programs compiled on the owner's Vita; `platforms/Vita.cmake` puts them in the VPK as
@@ -236,7 +247,9 @@ drawn as tile quads), `flatroto 0` (rotozoom layers without their flat windows),
 same picture is drawn every frame: GPU timings that do not drift as the stage moves), `cmdstats 1` (the next frame's
 commands by type, ink and layer kind, its stencils and tint breaks, to the log), `skipcmds N` (the commands of the
 types whose bit is set are not drawn, `GpuFrame::CmdType`: 128 sprites, 256 rotozoom sprites, 512 layers, 8192 3D
-scenes, 32768 deformed sprites; bit 30 draws the deformed sprites a box a line, bit 31 makes no stencil). Measure with
+scenes, 32768 deformed sprites; bit 30 draws the deformed sprites a box a line, bit 31 makes no stencil; `cmdstats` also writes `debug/layers.bin`, every tile layer with the palettes and tileset,
+which `tools/vita/layers.py layers.bin prefix` draws whole), `tallbg 0` (backgrounds on a tall screen as the game draws
+them, without the zone fills below). Measure with
 frame skip off and read the last `perf:` line after ~10 s.
 
 ## Lessons
