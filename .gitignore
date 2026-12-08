@@ -270,3 +270,4 @@ tools/memtrap/out/
 *.map
 RSDKv5/RSDK/Dev/CTR/PortVersion.h
 RSDKv5/RSDK/Dev/CTR/UpdateCa.inc
+__pycache__/

@@ -161,8 +161,16 @@ foreach(shader ${VITA_SHADERS})
     list(APPEND VITA_SHADER_FILES FILE ${CMAKE_CURRENT_SOURCE_DIR}/vita/shaders/${shader} shaders/${shader})
 endforeach()
 
+# The LiveArea: icon, the picture while the game starts, background and gate (vita/sce_sys, made from the title screen
+# by tools/vita/make-livearea.py).
+set(VITA_LIVEAREA_FILES)
+foreach(f icon0.png pic0.png livearea/contents/bg0.png livearea/contents/startup.png livearea/contents/template.xml)
+    list(APPEND VITA_LIVEAREA_FILES FILE ${CMAKE_CURRENT_SOURCE_DIR}/vita/sce_sys/${f} sce_sys/${f})
+endforeach()
+
 vita_create_vpk(SonicMania.vpk ${VITA_TITLE_ID} eboot.bin
     VERSION ${VITA_VERSION}
     NAME ${VITA_TITLE_NAME}
+    ${VITA_LIVEAREA_FILES}
     ${VITA_SHADER_FILES}
 )
