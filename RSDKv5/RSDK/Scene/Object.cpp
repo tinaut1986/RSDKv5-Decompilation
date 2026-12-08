@@ -20,6 +20,22 @@ static inline int32 RBoundsLimit(int32 limit)
     return limit;
 }
 
+// The same for the box-bounded objects (ACTIVE_BOUNDS, XBOUNDS, YBOUNDS) of a camera that is not the screen's size: the
+// special stages' camera (UFO_Player: 16 px) with their decorations and springboards (ranges of 1024 and 1280 px), which
+// popped in and out mid-screen. A stage camera (the screen's centre) already grows with the view.
+static inline int32 BoundsLimit(int32 limit, int32 cameraOffset) // cameraOffset: the camera's x offset, for both axes
+{
+#if RETRO_PLATFORM == RETRO_VITA
+    const long long w = screens[0].size.x;
+    if (w > 424 && cameraOffset < TO_FIXED(screens[0].center.x)) {
+        const long long l = (long long)limit * w / 424;
+        return l > 0x7FFFFFFF ? 0x7FFFFFFF : (int32)l;
+    }
+#endif
+    (void)cameraOffset;
+    return limit;
+}
+
 #if RETRO_REV0U
 #include "Legacy/ObjectLegacy.cpp"
 #endif
@@ -503,8 +519,8 @@ void RSDK::ProcessObjects()
                         int32 sx = abs(sceneInfo.entity->position.x - cameras[s].position.x);
                         int32 sy = abs(sceneInfo.entity->position.y - cameras[s].position.y);
 
-                        if (sx <= sceneInfo.entity->updateRange.x + cameras[s].offset.x
-                            && sy <= sceneInfo.entity->updateRange.y + cameras[s].offset.y) {
+                        if (sx <= BoundsLimit(sceneInfo.entity->updateRange.x + cameras[s].offset.x, cameras[s].offset.x)
+                            && sy <= BoundsLimit(sceneInfo.entity->updateRange.y + cameras[s].offset.y, cameras[s].offset.x)) {
                             sceneInfo.entity->inRange = true;
                             break;
                         }
@@ -517,7 +533,7 @@ void RSDK::ProcessObjects()
                     for (int32 s = 0; s < cameraCount; ++s) {
                         int32 sx = abs(sceneInfo.entity->position.x - cameras[s].position.x);
 
-                        if (sx <= sceneInfo.entity->updateRange.x + cameras[s].offset.x) {
+                        if (sx <= BoundsLimit(sceneInfo.entity->updateRange.x + cameras[s].offset.x, cameras[s].offset.x)) {
                             sceneInfo.entity->inRange = true;
                             break;
                         }
@@ -530,7 +546,7 @@ void RSDK::ProcessObjects()
                     for (int32 s = 0; s < cameraCount; ++s) {
                         int32 sy = abs(sceneInfo.entity->position.y - cameras[s].position.y);
 
-                        if (sy <= sceneInfo.entity->updateRange.y + cameras[s].offset.y) {
+                        if (sy <= BoundsLimit(sceneInfo.entity->updateRange.y + cameras[s].offset.y, cameras[s].offset.x)) {
                             sceneInfo.entity->inRange = true;
                             break;
                         }
@@ -731,8 +747,8 @@ void RSDK::ProcessFrozenObjects()
                         int32 sx = abs(sceneInfo.entity->position.x - cameras[s].position.x);
                         int32 sy = abs(sceneInfo.entity->position.y - cameras[s].position.y);
 
-                        if (sx <= sceneInfo.entity->updateRange.x + cameras[s].offset.x
-                            && sy <= sceneInfo.entity->updateRange.y + cameras[s].offset.y) {
+                        if (sx <= BoundsLimit(sceneInfo.entity->updateRange.x + cameras[s].offset.x, cameras[s].offset.x)
+                            && sy <= BoundsLimit(sceneInfo.entity->updateRange.y + cameras[s].offset.y, cameras[s].offset.x)) {
                             sceneInfo.entity->inRange = true;
                             break;
                         }
@@ -745,7 +761,7 @@ void RSDK::ProcessFrozenObjects()
                     for (int32 s = 0; s < cameraCount; ++s) {
                         int32 sx = abs(sceneInfo.entity->position.x - cameras[s].position.x);
 
-                        if (sx <= sceneInfo.entity->updateRange.x + cameras[s].offset.x) {
+                        if (sx <= BoundsLimit(sceneInfo.entity->updateRange.x + cameras[s].offset.x, cameras[s].offset.x)) {
                             sceneInfo.entity->inRange = true;
                             break;
                         }
@@ -758,7 +774,7 @@ void RSDK::ProcessFrozenObjects()
                     for (int32 s = 0; s < cameraCount; ++s) {
                         int32 sy = abs(sceneInfo.entity->position.y - cameras[s].position.y);
 
-                        if (sy <= sceneInfo.entity->updateRange.y + cameras[s].offset.y) {
+                        if (sy <= BoundsLimit(sceneInfo.entity->updateRange.y + cameras[s].offset.y, cameras[s].offset.x)) {
                             sceneInfo.entity->inRange = true;
                             break;
                         }
