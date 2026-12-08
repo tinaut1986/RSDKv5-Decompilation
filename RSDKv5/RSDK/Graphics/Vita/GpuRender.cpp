@@ -1925,27 +1925,27 @@ bool GpuRender::Render(const GpuFrame::Stream &stream)
     BeginPictureScene(target);
     sStencilStale = true;
 
-    // A depth frame: no 3D scenes (they have their own depths). Opaque tiles were most of the layers' pixels and every
-    // layer pixel runs the layer program (four texture reads): with depth the GPU shades only the nearest opaque one,
-    // and drops the farther tiles and sprites. Only the commands before the first masked ink take part (depthEnd): a
-    // masked ink closes the scene to read the picture, which must then hold just what was drawn before it, and the new
-    // scene has no depth (Studiopolis' screens come after all its layers); the layers after it draw all their tiles.
+    // A depth frame. Opaque tiles were most of the layers' pixels and every layer pixel runs the layer program (four
+    // texture reads): with depth the GPU shades only the nearest opaque one, and drops the farther tiles and sprites.
+    // Only the commands before the first masked ink or 3D scene take part (depthEnd); the layers after it draw all their
+    // tiles, with no depth test. A masked ink closes the scene to read the picture, which must then hold just what was
+    // drawn before it, and the new scene has no depth (Studiopolis' screens come after all its layers). The 3D scenes
+    // keep depths 0 .. 0.998 (EmitScene3D); the commands' depths are above, so the first scene draws over all of them,
+    // and EmitScene3D leaves the depth test off (the Special Stage's sky and clouds come before its models).
     SceGxmTexture *cmdTex[256]; // the line banks and palettes of the frame, made by the first pass
     unsigned texCount = 0, texUsed = 0, depthEnd = stream.count;
     bool depthFrame = VitaDev::layerDepth && VitaDev::layerSpans && VitaDev::drawLayers && sLayerOpaqueReady;
     for (unsigned i = 0; i < stream.count && depthFrame; ++i) {
         const Cmd &c    = stream.cmds[i];
         const int32 ink = CmdInk(c);
-        if (c.type == CMD_SCENE3D)
-            depthFrame = false;
-        else if ((ink == INK_MASKED || ink == INK_UNMASKED) && depthEnd == stream.count)
+        if ((c.type == CMD_SCENE3D || ink == INK_MASKED || ink == INK_UNMASKED) && depthEnd == stream.count)
             depthEnd = i;
         else if ((c.type == CMD_LINEBUF || c.type == CMD_PALETTE) && ++texCount > 256)
             depthFrame = false;
     }
     if (!depthEnd)
         depthFrame = false;
-    const float depthStep = 2.0f / (float)(stream.count + 1);
+    const float depthStep = 0.004f / (float)(stream.count + 1); // clip z 1 - 0.004 .. 1: depth 0.998 .. 1
     if (depthFrame) {
         SceGxmContext *ctx = Gxm::Context();
         sceGxmSetFrontDepthFunc(ctx, SCE_GXM_DEPTH_FUNC_LESS);
@@ -1989,7 +1989,7 @@ bool GpuRender::Render(const GpuFrame::Stream &stream)
         if (depthFrame) {
             sDepth = 1.0f - (float)(i + 1) * depthStep;
             if (i == depthEnd)
-                sSpanMode = 0; // (MakeStencil's new scene turns the depth test off)
+                sSpanMode = 0; // (MakeStencil's new scene and EmitScene3D turn the depth test off)
         }
         if (sMaskReady) {
             const int32 ink = CmdInk(c);
@@ -2026,7 +2026,7 @@ bool GpuRender::Render(const GpuFrame::Stream &stream)
             case CMD_ROTO: EmitRoto(c); break;
             case CMD_DEFORMED: EmitDeformed(c, stream.arena); break;
             case CMD_LAYER:
-                if (VitaDev::drawLayers)
+                if (VitaDev::drawLayers && !((VitaDev::skipLayerKinds >> c.kind) & 1))
                     EmitLayer(c, stream.arena);
                 break;
             case CMD_FACES: EmitFaces(c, stream.arena, false); break;

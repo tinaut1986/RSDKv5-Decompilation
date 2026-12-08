@@ -28,6 +28,7 @@ bool VitaDev::drawLayers  = true;
 bool VitaDev::drawSprites = true;
 bool VitaDev::layerSpans  = true;
 bool VitaDev::layerDepth  = true;
+int32 VitaDev::skipLayerKinds = 0;
 unsigned long long VitaDev::stageUs[VitaDev::STAGE_COUNT];
 unsigned long long VitaDev::faces3D, VitaDev::scenes3D, VitaDev::modes3D;
 unsigned long long VitaDev::NowUs() { return sceKernelGetProcessTimeWide(); }
@@ -66,6 +67,11 @@ void ReadSwitches()
         if (!strcmp(name, "fps")) {
             Port::fps = value;
             VitaDev::Log("switch fps %d", value);
+            continue;
+        }
+        if (!strcmp(name, "skiplayers")) {
+            VitaDev::skipLayerKinds = value;
+            VitaDev::Log("switch skiplayers %d", value);
             continue;
         }
         if (!strcmp(name, "frameskip")) {

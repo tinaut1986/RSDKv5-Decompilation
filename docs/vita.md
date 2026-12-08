@@ -64,10 +64,12 @@ the owner's console with less overhead.
   program without `discard` and with depth writes; then the frame in its order with the depth test (no writes) and the
   layers' other tiles. The GPU's hidden-surface removal shades only the nearest opaque tile and drops the farther
   layers and sprites under it. Blends stay right: whatever a blended draw lands on was drawn before it, or is an opaque
-  tile nearer than it, which hides it anyway. Frames with masked inks (they close the scene to read the picture) or 3D
-  scenes (their own depths) are drawn as before; with masked inks only the commands before the first one take part
-  (it closes the scene to read the picture; Studiopolis' screens come after its layers: 36.0 -> 23.6 ms). Green Hill 1 17.6 -> 13.5 ms, Chemical Plant 1 16.7 -> 11.7 ms
-  (PIXEL PERFECT, 222 MHz); Special Stage 1 unchanged (26.9 ms, not a depth frame). `layerdepth 0` to compare.
+  tile nearer than it, which hides it anyway. Only the commands before the first masked ink (it closes the scene to
+  read the picture) or 3D scene take part; the rest draw as before. The commands' depths sit at 0.998 .. 1, above the
+  3D scenes' slices, which turn the depth test off. Green Hill 1 17.6 -> 13.5 ms, Chemical Plant 1 16.7 -> 11.7 ms,
+  Studiopolis 1 36.0 -> 23.6 ms (its screens come after its layers), Special Stage 1 26.9 -> 23.6 ms (the sky and
+  clouds before the floor) (PIXEL PERFECT, 222 MHz). `layerdepth 0` to compare, `skiplayers N` to leave out the
+  layers of the kinds with their bit set (HSCROLL 1, VSCROLL 2, ROTOZOOM 4, BASIC 8).
 - Dev switches: `debug/gpu.txt` with lines `gpu|record|gpu3d 0|1` (read and deleted).
 
 ## Shaders in the VPK
