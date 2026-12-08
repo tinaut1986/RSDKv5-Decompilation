@@ -132,11 +132,45 @@ static void FixCameras(void)
     foreach_all(Camera, camera) { camera->centerY = ScreenInfo[camera->screenID].center.y - 16; }
 }
 
+// ---- The special stages' palm trees and pillars (UFO_Decoration.c): LateUpdate hides one whose projected x is 256 px or
+// more from the screen's centre, which fits a 424-wide screen (212 + 44 of margin). Wider, they vanished mid-screen as
+// they came closer and spread out. The same test, the limit grown with the width (256 again at 424).
+
+static void Wide_UFO_Decoration_LateUpdate(void)
+{
+    RSDK_THIS(UFO_Decoration);
+
+    int32 x = self->position.x;
+    int32 y = self->height;
+    int32 z = self->position.y;
+
+    Matrix *m = &UFO_Camera->matWorld;
+
+    self->zdepth = m->values[2][1] * (y >> 16) + m->values[2][2] * (z >> 16) + m->values[2][0] * (x >> 16) + m->values[2][3];
+
+    if (self->zdepth >= 0x4000) {
+        int32 depth = (int32)((m->values[0][3] << 8) + (m->values[0][2] * (z >> 8) & 0xFFFFFF00) + (m->values[0][0] * (x >> 8) & 0xFFFFFF00)
+                              + (m->values[0][1] * (y >> 8) & 0xFFFFFF00))
+                      / self->zdepth;
+        const int32 limit = ScreenInfo->size.x > 424 ? 0x100 * ScreenInfo->size.x / 424 : 0x100;
+        self->visible     = abs(depth) < limit;
+    }
+}
+
+void Port_SetLateUpdate(unsigned short classID, void (*lateUpdate)(void)); // Scene/Object.cpp
+
+static void FixDecorations(void)
+{
+    if (UFO_Decoration && UFO_Decoration->classID)
+        Port_SetLateUpdate(UFO_Decoration->classID, Wide_UFO_Decoration_LateUpdate);
+}
+
 // ----
 
 void PortGame_TallScreen(void)
 {
     FixCameras();
+    FixDecorations();
 
     static const struct {
         void (*from)(ScanlineInfo *);

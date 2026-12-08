@@ -62,6 +62,10 @@ void PortGame_HiddenDraw(unsigned short classID);
 // the boxes already open in it (reloaded from a checkpoint) are taken as known, not as news.
 int PortGame_PollItems(int *types, int max, int reset);
 
+// Engine side (Scene/Object.cpp): a class's LateUpdate replaced by the port's (Dev/Vita/TallScreen.c), for good
+// classID: the game's own (Object->classID).
+void Port_SetLateUpdate(unsigned short classID, void (*lateUpdate)(void));
+
 #ifdef __cplusplus
 }
 #endif

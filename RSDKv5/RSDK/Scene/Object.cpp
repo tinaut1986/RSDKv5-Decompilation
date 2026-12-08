@@ -43,6 +43,12 @@ static inline int32 BoundsLimit(int32 limit, int32 cameraOffset) // cameraOffset
 ObjectClass RSDK::objectClassList[OBJECT_COUNT];
 int32 RSDK::objectClassCount = 0;
 
+void Port_SetLateUpdate(unsigned short classID, void (*lateUpdate)(void))
+{
+    if (classID && classID < sceneInfo.classCount)
+        objectClassList[stageObjectIDs[classID]].lateUpdate = lateUpdate;
+}
+
 int32 RSDK::globalObjectCount = 0;
 int32 RSDK::globalObjectIDs[OBJECT_COUNT];
 int32 RSDK::stageObjectIDs[OBJECT_COUNT];
