@@ -144,8 +144,9 @@ void VitaDev::Log(const char *fmt, ...)
 
 // Local builds (neither beta nor release) keep the console reachable while it is measured with nobody at it: the
 // auto-suspend put it to sleep after a few minutes without input, game open or not, and the Wi-Fi went with it (the
-// dev plugin and VSA's web then stopped answering). The power tick holds the suspend off; SceNet up keeps the Wi-Fi
-// in use. Betas and releases suspend as any game does.
+// dev plugin and VSA's web then stopped answering). The power tick resets every timer (the default tick): holding off
+// only the suspend still let the screen go off and come back locked, the game running behind the lock screen. SceNet
+// up keeps the Wi-Fi in use. Betas and releases suspend as any game does.
 static void KeepAwake()
 {
 #if !PORT_IS_BETA && !PORT_IS_RELEASE
@@ -154,7 +155,7 @@ static void KeepAwake()
         net = true;
         VitaDev::Log("keep awake: net %s", Updater_NetUp() ? "up" : "failed");
     }
-    sceKernelPowerTick(SCE_KERNEL_POWER_TICK_DISABLE_AUTO_SUSPEND);
+    sceKernelPowerTick(SCE_KERNEL_POWER_TICK_DEFAULT);
 #endif
 }
 
