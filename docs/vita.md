@@ -99,6 +99,14 @@ the owner's console with less overhead.
   their map row or tile changes. Up to 2 layers (16 MB at most). PIXEL PERFECT, GPU time (`flatroto 0` -> 1): Special
   Stage 1 17.7 -> 11.7 ms, Special Stage 2 26.1 -> 14.4; the game's CPU time unchanged (2.1 ms). Without `gputime`:
   Special Stage 1 59.9 fps, Special Stage 2 59.8.
+- Deformed sprites in one box (`EmitDeformed`, 2026-12-08): the plasma of the Special Stages+ (`UFO_Plasma`, a
+  128x128 sheet through the floor's mask colour, every line its own position and step) was drawn as a 960x1 box a
+  line: 544 thin boxes cost the GPU 9.5 ms even with no pixel getting through the stencil. Now one box, the lines'
+  numbers in a 1024x4 float texture (`kDeformF`), and a sheet with no transparent pixel (`SheetTex::solid`) is drawn
+  without `discard` (`kDeformSolidF`): with a discard the GPU ran the program before the stencil test, on the whole
+  screen (5.3 ms), without one only where the mask lets it through (0.8 ms). Special Stage+ 1 frozen on one picture
+  (PIXEL PERFECT, 222 MHz, `freeze 1`): 24.2 -> 15.8 ms of GPU; playing it 40 -> 58-60 fps. The picture differs from the
+  box-a-line one in scattered single pixels (rounding at the pattern's edges), a little nearer the software's.
 - Dev switches: `debug/gpu.txt` with lines `gpu|record|gpu3d 0|1` (read and deleted).
 
 ## Shaders in the VPK
@@ -224,8 +232,12 @@ Y` is the GPU's own drawing time: the picture's scenes and the display pass; slo
 `frameskip 0|1`, `fps N` (the counter), `showpic 0` / `showui 0` (the display pass without the picture / the overlay)
 and `layers 0` / `sprites 0` (the GPU renderer leaves them out), `layerspans 0` / `layerdepth 0` (the layers'
 boxes and depth frames off), `tilequads N` (0: the layer boxes instead of tile quads; N: the shortest run of lines
-drawn as tile quads), `flatroto 0` (rotozoom layers without their flat windows). Measure with frame skip off and read the last `perf:`
-line after ~10 s.
+drawn as tile quads), `flatroto 0` (rotozoom layers without their flat windows), `freeze 1` (the objects stop, the
+same picture is drawn every frame: GPU timings that do not drift as the stage moves), `cmdstats 1` (the next frame's
+commands by type, ink and layer kind, its stencils and tint breaks, to the log), `skipcmds N` (the commands of the
+types whose bit is set are not drawn, `GpuFrame::CmdType`: 128 sprites, 256 rotozoom sprites, 512 layers, 8192 3D
+scenes, 32768 deformed sprites; bit 30 draws the deformed sprites a box a line, bit 31 makes no stencil). Measure with
+frame skip off and read the last `perf:` line after ~10 s.
 
 ## Lessons
 

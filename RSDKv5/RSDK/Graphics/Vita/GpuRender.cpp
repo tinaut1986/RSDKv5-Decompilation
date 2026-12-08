@@ -132,6 +132,29 @@ const char *const kFlatF = "half4 main(float2 vUv : TEXCOORD0, half4 vColor : TE
                            "    if (idx < 0.5f / 255.0f)\n"
                            "        discard;\n" PALETTE_LOOKUP "}\n";
 
+// Deformed sprites (DrawDeformedSprite: the special stages' plasma) as one box: each screen line's source position and
+// step (ScanlineInfo position and deform, in pixels) come from `scan`, four rows of one texel a line; vUv.x is the
+// screen x. A box a line cost the GPU 9.5 ms on the 960x544 plasma of the Special Stages+: one box 0.8 (docs/vita.md).
+#define DEFORM_SOURCE                                                                                                                                \
+    "half4 main(float2 vUv : TEXCOORD0, half4 vColor : TEXCOORD2, float vY : TEXCOORD3,\n"                                                         \
+    "            uniform sampler2D sheet : TEXUNIT0, uniform sampler2D pal : TEXUNIT1, uniform sampler2D lines : TEXUNIT2,\n"                      \
+    "            uniform sampler2D scan : TEXUNIT3, uniform float4 uSheet) : COLOR\n"                                                              \
+    "{\n"                                                                                                                                          \
+    "    float ty = vY * (1.0f / 1024.0f);\n"                                                                                                      \
+    "    float px = tex2D(scan, float2(ty, 0.125f)).x;\n"                                                                                          \
+    "    float py = tex2D(scan, float2(ty, 0.375f)).x;\n"                                                                                          \
+    "    float dx = tex2D(scan, float2(ty, 0.625f)).x;\n"                                                                                          \
+    "    float dy = tex2D(scan, float2(ty, 0.875f)).x;\n"                                                                                          \
+    "    float x = floor(vUv.x + 1.0f / 128.0f);\n"                                                                                                \
+    "    float2 p = floor(float2(px + x * dx, py + x * dy) + 1.0f / 128.0f);\n"                                                                    \
+    "    p = p - floor(p / uSheet.xy) * uSheet.xy;\n"                                                                                              \
+    "    float idx = tex2D(sheet, (p + 0.5f) * uSheet.zw).x;\n"
+const char *const kDeformF = DEFORM_SOURCE "    if (idx < 0.5f / 255.0f)\n"
+                                           "        discard;\n" PALETTE_LOOKUP "}\n";
+// A sheet with no transparent pixel (the plasma) needs no discard, and without one the GPU tests the stencil before it
+// runs the program: the masked plasma took 5.3 ms, shaded only where the stencil lets it through.
+const char *const kDeformSolidF = DEFORM_SOURCE PALETTE_LOOKUP "}\n";
+
 const char *const kColorF = "half4 main(half4 vColor : TEXCOORD2) : COLOR\n"
                             "{\n"
                             "    return vColor;\n"
@@ -169,10 +192,12 @@ const char *const kPictureTintF = "half4 main(float2 vUv : TEXCOORD0, uniform sa
                                   "    return half4(o.rgb, 1.0f);\n"
                                   "}\n";
 
-Gxm::Program sSheet, sLayer, sColor, sPictureCmp, sLayerOpaque, sPictureTint, sTile, sTileOpaqueProg, sFlatProg;
+Gxm::Program sSheet, sLayer, sColor, sPictureCmp, sLayerOpaque, sPictureTint, sTile, sTileOpaqueProg, sFlatProg, sDeformProg, sDeformSolidProg;
 struct Params {
     const SceGxmProgramParameter *screen, *a, *b, *mask;
-} sSheetP, sLayerP, sColorP, sPictureCmpP, sLayerOpaqueP, sPictureTintP, sTileP, sTileOpaqueProgP, sFlatProgP;
+} sSheetP, sLayerP, sColorP, sPictureCmpP, sLayerOpaqueP, sPictureTintP, sTileP, sTileOpaqueProgP, sFlatProgP, sDeformProgP, sDeformSolidProgP;
+bool sDeformReady; // the deformed sprites' program compiled (else they draw as a box a line)
+bool sDeformSolidReady; // and the one without transparent pixels
 bool sFlatReady; // the flat window program compiled (else rotozoom layers draw with the layer program)
 bool sTileReady; // both tile programs compiled (else the layers draw as layer boxes)
 bool sTintReady;      // the tint program compiled (else tint frames go to the software renderer)
@@ -182,6 +207,7 @@ bool sLayerOpaqueReady; // the opaque layer program compiled (else no depth fram
 bool sMaskReady;   // the compare program compiled
 bool sStencilStale; // something was drawn since the stencil was made (or it was not made yet this frame)
 unsigned sStencilCount; // stencils made (debug)
+unsigned sTintBreakCount; // scenes closed for a tint draw (debug)
 
 const Params &ParamsOf(const Gxm::Program *program)
 {
@@ -193,6 +219,8 @@ const Params &ParamsOf(const Gxm::Program *program)
            : program == &sTile        ? sTileP
            : program == &sTileOpaqueProg ? sTileOpaqueProgP
            : program == &sFlatProg       ? sFlatProgP
+           : program == &sDeformProg     ? sDeformProgP
+           : program == &sDeformSolidProg ? sDeformSolidProgP
                                       : sColorP;
 }
 
@@ -251,6 +279,7 @@ struct SheetTex {
     SceGxmTexture tex;
     const uint8 *pixels;
     int32 w, h;
+    bool solid; // no transparent pixel (index 0) in the sheet
 };
 SheetTex sSheets[SURFACE_COUNT];
 unsigned sContentVersion = ~0u;
@@ -537,6 +566,7 @@ SheetTex *Sheet(int32 id)
     InitIndexTexture(&s.tex, s.block.cpu, SCE_GXM_TEXTURE_FORMAT_U8_111R, surface->width, surface->height, stride);
     s.pixels = surface->pixels;
     s.w = surface->width, s.h = surface->height;
+    s.solid  = !memchr(surface->pixels, 0, (size_t)surface->width * surface->height);
     ++sStats.spriteConversions;
     return &s;
 }
@@ -1125,6 +1155,31 @@ void EmitDeformed(const Cmd &c, const uint8 *arena)
     const Batch b             = SheetBatch(s, blend, (float)s->w, (float)s->h);
     const float k             = 1.0f / 65536.0f;
     const float width         = (float)screens[0].pitch;
+    if (sDeformReady && !((VitaDev::skipCmdTypes >> 30) & 1) /* (debug: skipcmds bit 30, a box a line) */ && c.clip[1] >= 0 && c.clip[3] <= kLinesW && c.clip[1] < c.clip[3]) {
+        float *scan        = (float *)Gxm::FrameAlloc(kLinesW * 4 * sizeof(float), 128);
+        SceGxmTexture *tex = (SceGxmTexture *)Gxm::FrameAlloc(sizeof(SceGxmTexture));
+        if (!scan || !tex) {
+            sOutOfMemory = true;
+            return;
+        }
+        for (int32 y = c.clip[1]; y < c.clip[3]; ++y) {
+            const ScanlineInfo &l = lines[y - c.clip[1]];
+            scan[y]               = l.position.x * k;
+            scan[kLinesW + y]     = l.position.y * k;
+            scan[kLinesW * 2 + y] = l.deform.x * k;
+            scan[kLinesW * 3 + y] = l.deform.y * k;
+        }
+        InitIndexTexture(tex, scan, SCE_GXM_TEXTURE_FORMAT_F32_R, kLinesW, 4, kLinesW * sizeof(float));
+        Batch d             = b;
+        d.program           = s->solid && sDeformSolidReady ? &sDeformSolidProg : &sDeformProg;
+        if (VitaDev::cmdStats)
+            DEV_LOG("cmdstats: deformed sheet %d (%dx%d) solid %d", (int)p[0], (int)s->w, (int)s->h, (int)s->solid);
+        d.tex[3]            = tex;
+        const float one[2]  = { 1, 0 }, down[2] = { 0, 1 };
+        const int16 clip[4] = { 0, c.clip[1], (int16)width, c.clip[3] };
+        Box(d, 0, (float)c.clip[1], width, (float)c.clip[3], clip, 0, 0, kZero2, one, down, kNoBounds, color);
+        return;
+    }
     for (int32 y = c.clip[1]; y < c.clip[3]; ++y) {
         const ScanlineInfo &l = lines[y - c.clip[1]];
         const float a0[2]     = { l.position.x * k, l.position.y * k };
@@ -1805,6 +1860,7 @@ void PrepareTint(const Gxm::Target &target)
     BeginPictureScene(target);
     sPictureStale = false;
     sStencilStale = true;
+    ++sTintBreakCount;
 }
 
 // ---------------------------------------------------------------- 3D scenes (GpuScene3D: CMD_SCENE3D)
@@ -2197,6 +2253,16 @@ bool GpuRender::VitaInit()
         sFlatReady   = sFlatProgP.a != NULL;
     }
     DEV_LOG("gpurender: flat windows %s", sFlatReady ? "ready" : "off (no program)");
+    // the deformed sprites in one box: optional (without it a box a line)
+    if (ProgramFor("deform", sDeformProg, sDeformProgP, kDeformF)) {
+        sDeformProgP.a = Gxm::FragmentParam(sDeformProg, "uSheet");
+        sDeformReady   = sDeformProgP.a != NULL;
+    }
+    if (sDeformReady && ProgramFor("deformsolid", sDeformSolidProg, sDeformSolidProgP, kDeformSolidF)) {
+        sDeformSolidProgP.a = Gxm::FragmentParam(sDeformSolidProg, "uSheet");
+        sDeformSolidReady   = sDeformSolidProgP.a != NULL;
+    }
+    DEV_LOG("gpurender: deformed sprites %s", sDeformReady ? "in one box" : "a box a line (no program)");
     // the masked inks' compare program: optional (without it masked frames go to the software renderer)
     if (ProgramFor("picturecmp", sPictureCmp, sPictureCmpP, kPictureCmpF)) {
         sPictureCmpP.a    = Gxm::FragmentParam(sPictureCmp, "uInv");
@@ -2395,9 +2461,17 @@ bool GpuRender::Render(const GpuFrame::Stream &stream)
         DEV_LOG("gpurender: depth frames %s", depthState == 2 ? "on" : depthState ? "on up to a masked ink" : "off");
     }
 
+    const unsigned stencilsBefore = sStencilCount, tintBefore = sTintBreakCount;
+    unsigned byType[CMD_TYPES_MAX] = {}, byInk[8] = {}, byKind[8] = {};
     for (unsigned i = 0; i < stream.count && !sOutOfMemory; ++i) {
         const Cmd &c = stream.cmds[i];
         sInkMask     = 0;
+        if (VitaDev::cmdStats) {
+            ++byType[c.type < CMD_TYPES_MAX ? c.type : 0];
+            ++byInk[CmdInk(c) & 7];
+            if (c.type == CMD_LAYER)
+                ++byKind[c.kind & 7];
+        }
         if (depthFrame) {
             sDepth = 1.0f - (float)(i + 1) * depthStep;
             if (i == depthEnd)
@@ -2406,7 +2480,7 @@ bool GpuRender::Render(const GpuFrame::Stream &stream)
         const int32 ink = CmdInk(c);
         if (sMaskReady) {
             if (ink == INK_MASKED || ink == INK_UNMASKED) {
-                if (sStencilStale)
+                if (sStencilStale && !((VitaDev::skipCmdTypes >> 31) & 1)) // (debug: skipcmds bit 31, no stencil)
                     MakeStencil(target);
             }
             else if (c.type != CMD_LINEBUF && c.type != CMD_PALETTE)
@@ -2416,6 +2490,8 @@ bool GpuRender::Render(const GpuFrame::Stream &stream)
             PrepareTint(target);
         if (c.type != CMD_LINEBUF && c.type != CMD_PALETTE)
             sPictureStale = true;
+        if ((VitaDev::skipCmdTypes >> c.type) & 1)
+            continue;
         switch (c.type) {
             case CMD_LINEBUF: {
                 SceGxmTexture *t = depthFrame ? cmdTex[texUsed++] : LineTexture(stream.arena + c.arena);
@@ -2456,6 +2532,17 @@ bool GpuRender::Render(const GpuFrame::Stream &stream)
     }
     FlushBatch();
     Gxm::EndScene();
+    if (VitaDev::cmdStats) {
+        VitaDev::cmdStats = false;
+        char t[160];
+        int n = 0;
+        for (unsigned k = 0; k < CMD_TYPES_MAX; ++k)
+            n += snprintf(t + n, sizeof(t) - n, " %u", byType[k]);
+        VitaDev::Log("cmdstats: %u commands, by type%s; ink %u %u %u %u %u %u %u %u; layer kinds %u %u %u %u; stencils %u, tint breaks %u, "
+                     "quads %u, depth frame %d up to %u",
+                     stream.count, t, byInk[0], byInk[1], byInk[2], byInk[3], byInk[4], byInk[5], byInk[6], byInk[7], byKind[0], byKind[1],
+                     byKind[2], byKind[3], sStencilCount - stencilsBefore, sTintBreakCount - tintBefore, sVertUsed / 4, (int)depthFrame, depthEnd);
+    }
     sDepth       = 0.5f;
     sSpanMode    = 0;
     sStats.quads = sVertUsed / 4;

@@ -31,6 +31,9 @@ bool VitaDev::drawSprites = true;
 bool VitaDev::layerSpans  = true;
 bool VitaDev::layerDepth  = true;
 bool VitaDev::flatRoto    = true;
+bool VitaDev::cmdStats    = false;
+int32 VitaDev::skipCmdTypes = 0;
+bool VitaDev::freeze        = false;
 int32 VitaDev::skipLayerKinds = 0;
 int32 VitaDev::tileQuadMin    = 4;
 unsigned long long VitaDev::stageUs[VitaDev::STAGE_COUNT];
@@ -78,6 +81,11 @@ void ReadSwitches()
             VitaDev::Log("switch tilequads %d", value);
             continue;
         }
+        if (!strcmp(name, "skipcmds")) {
+            VitaDev::skipCmdTypes = value;
+            VitaDev::Log("switch skipcmds %d", value);
+            continue;
+        }
         if (!strcmp(name, "skiplayers")) {
             VitaDev::skipLayerKinds = value;
             VitaDev::Log("switch skiplayers %d", value);
@@ -101,6 +109,8 @@ void ReadSwitches()
                    : !strcmp(name, "layerspans") ? &VitaDev::layerSpans
                    : !strcmp(name, "layerdepth") ? &VitaDev::layerDepth
                    : !strcmp(name, "flatroto") ? &VitaDev::flatRoto
+                   : !strcmp(name, "cmdstats") ? &VitaDev::cmdStats
+                   : !strcmp(name, "freeze") ? &VitaDev::freeze
                                             : NULL;
         if (sw) {
             *sw = value != 0;

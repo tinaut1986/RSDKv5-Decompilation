@@ -46,6 +46,12 @@ extern bool layerDepth;
 // Rotozoom layers read a flat window of their pixels (GpuRender's FlatWin) where their lines fit it; "flatroto 0":
 // the layer program for every line (compare).
 extern bool flatRoto;
+// debug (switch cmdstats 1): the next drawn frame's commands by type, ink and layer kind, and its scene breaks, to the log
+extern bool cmdStats;
+// debug (switch skipcmds N): bit t set, the commands of type t (GpuFrame::CmdType) are not drawn
+extern int32 skipCmdTypes;
+// debug (switch freeze 1): the objects are not updated, the frame keeps being drawn (GPU timings of one picture)
+extern bool freeze;
 
 void Log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 

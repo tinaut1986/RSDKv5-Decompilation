@@ -545,6 +545,12 @@ void RSDK::ProcessEngine()
                 break;
             }
 #endif
+#if RETRO_PLATFORM == RETRO_VITA
+            if (VitaDev::freeze) {
+                ProcessObjectDrawLists();
+                break;
+            }
+#endif
             ProcessInput();
             ProcessSceneTimer();
             {
