@@ -264,6 +264,9 @@ Gxm::Block Gxm::Alloc(Pool pool, size_t size, unsigned attribs, const char *name
             sceKernelFreeMemBlock(block.uid);
             continue;
         }
+        if (candidate != pool)
+            DEV_LOG("gxm: %s: %u bytes in %s (the other pool was full)", name, (unsigned)block.size,
+                    candidate == POOL_CDRAM ? "CDRAM" : "LPDDR");
         return block;
     }
     DEV_LOG("gxm: %s: no memory for %u bytes", name, (unsigned)size);
