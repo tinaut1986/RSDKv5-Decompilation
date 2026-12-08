@@ -73,7 +73,8 @@ the owner's console with less overhead.
   read the picture) or 3D scene take part; the rest draw as before. The commands' depths sit at 0.998 .. 1, above the
   3D scenes' slices, which turn the depth test off. Green Hill 1 17.6 -> 13.5 ms, Chemical Plant 1 16.7 -> 11.7 ms,
   Studiopolis 1 36.0 -> 23.6 ms (its screens come after its layers), Special Stage 1 26.9 -> 23.6 ms (the sky and
-  clouds before the floor) (PIXEL PERFECT, 222 MHz). `layerdepth 0` to compare, `skiplayers N` to leave out the
+  clouds before the floor), Chemical Plant 2 20.7 -> 16.4 ms, Stardust Speedway 2 (Metal) 25.7 -> 21.4 ms (PIXEL
+  PERFECT, 222 MHz). `layerdepth 0` to compare, `skiplayers N` to leave out the
   layers of the kinds with their bit set (HSCROLL 1, VSCROLL 2, ROTOZOOM 4, BASIC 8).
 - What the layers cost is the program's chain of reads, not memory speed: the tileset, tile maps and sheets in CDRAM
   instead of LPDDR changed nothing (Special Stage 1 23.59 ms both, 2026-12-08). `gxm:` lines in the log say when a
