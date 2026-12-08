@@ -1,0 +1,2 @@
+- The in-game updater works on the console: it could not replace the running game. A small helper app now installs the new version while the game is closed, then opens it again (about 25 seconds; your saves and settings stay).
+- If you have v0.5.0 or v0.5.1, install this VPK by hand once (VitaShell or VSA): their updater cannot install it.

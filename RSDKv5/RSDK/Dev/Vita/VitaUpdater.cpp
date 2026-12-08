@@ -50,6 +50,7 @@ using namespace RSDK;
 #define UPDATE_DIR  BASE_PATH "update"
 #define UPDATE_PART UPDATE_DIR "/download.part"
 #define UPDATE_PKG  UPDATE_DIR "/pkg"
+#define UPDATE_MARK UPDATE_DIR "/install.txt" // the helper installs UPDATE_PKG (Helper/main.c, update_thread)
 #define DEBUG_LIST  BASE_PATH "debug/update-list.txt"
 #define APP_DIR     "ux0:app/SMNA00001"
 #define TITLE_ID    "SMNA00001"
@@ -62,6 +63,8 @@ static UpdateStatus status;
 static UpdateRelease release;
 static pthread_t worker;
 static bool initialized, workerStarted, busy, cancel, download_job;
+static bool viaHelper; // the update is staged for the helper: Updater_Restart opens it
+static int InstallHelperFrom(const char *dir);
 static volatile bool boot_check, auto_active;
 static char debugList[256]; // the debug release list's URL, or empty
 
@@ -385,52 +388,6 @@ static bool StagedIsOurs()
     return false;
 }
 
-// Moves the staged files over the installed app. Each replaced file is renamed to .old first; on a failure the
-// moved ones go back and the old ones return, so the installed game stays whole.
-static bool InstallStaged(const std::vector<std::string> &files)
-{
-    struct Moved {
-        std::string dst;
-        bool hadOld;
-    };
-    std::vector<Moved> moved;
-    bool ok = true;
-    for (size_t i = 0; i < files.size() && ok; ++i) {
-        const std::string &name = files[i];
-        if (!name.compare(0, 8, "sce_sys/"))
-            continue; // the system's: the installed ones stay (LiveArea, the package's signature)
-        const std::string src = std::string(UPDATE_PKG "/") + name, dst = std::string(APP_DIR "/") + name, old = dst + ".old";
-        MakeParents(dst);
-        sceIoRemove(old.c_str());
-        SceIoStat st;
-        const bool hadOld = sceIoGetstat(dst.c_str(), &st) >= 0;
-        int rc = hadOld ? sceIoRename(dst.c_str(), old.c_str()) : 0;
-        if (rc >= 0)
-            rc = sceIoRename(src.c_str(), dst.c_str());
-        if (rc < 0) {
-            UpdateLog("updater: cannot put %s in place: 0x%08X", name.c_str(), rc);
-            if (hadOld)
-                sceIoRename(old.c_str(), dst.c_str());
-            ok = false;
-            break;
-        }
-        moved.push_back({ dst, hadOld });
-        progress(50 + (unsigned)(i * 50 / files.size()));
-    }
-    for (const Moved &m : moved) {
-        const std::string old = m.dst + ".old";
-        if (ok)
-            sceIoRemove(old.c_str());
-        else {
-            sceIoRemove(m.dst.c_str());
-            if (m.hadOld)
-                sceIoRename(old.c_str(), m.dst.c_str());
-        }
-    }
-    UpdateLog("updater: %s %u files into " APP_DIR, ok ? "installed" : "rolled back", (unsigned)moved.size());
-    return ok;
-}
-
 // ---- the job
 
 static void *run_job(void *)
@@ -520,8 +477,25 @@ static void *run_job(void *)
             publish(UPDATE_ERROR, "THE PACKAGE IS DAMAGED");
             goto done;
         }
-        ok = InstallStaged(files);
-        publish(ok ? UPDATE_DONE : UPDATE_ERROR, ok ? "UPDATE INSTALLED" : "INSTALLATION FAILED");
+        // The system does not let the running game replace its own eboot.bin (0x8001000D, the v0.5.0 and v0.5.1
+        // updaters' failure): the package stays unpacked in UPDATE_PKG and the helper (the new package's own, else
+        // ours) installs it from scratch once the game is closed (Updater_Restart), its LiveArea too.
+        {
+            SceIoStat hs;
+            const char *src = sceIoGetstat(UPDATE_PKG "/helper/eboot.bin", &hs) >= 0 ? UPDATE_PKG "/helper" : "app0:helper";
+            FILE *mark      = fopen(UPDATE_MARK, "w");
+            if (mark) {
+                fputs("pkg\n", mark);
+                fclose(mark);
+            }
+            const int ret = mark ? InstallHelperFrom(src) : -1;
+            UpdateLog("updater: helper from %s: 0x%08X", src, ret);
+            ok = ret >= 0;
+            if (!ok)
+                sceIoRemove(UPDATE_MARK);
+            viaHelper = ok;
+        }
+        publish(ok ? UPDATE_DONE : UPDATE_ERROR, ok ? "UPDATE READY" : "INSTALLATION FAILED");
     }
 done:
     if (!download_job)
@@ -531,7 +505,8 @@ done:
     free(t.data);
     if (download_job) {
         sceIoRemove(UPDATE_PART);
-        RemoveTree(UPDATE_PKG);
+        if (!ok)
+            RemoveTree(UPDATE_PKG); // else the helper installs it
     }
     Updater_GetStatus(&s);
     if (!ok && s.state != UPDATE_ERROR)
@@ -655,23 +630,32 @@ static void *RemoveHelper(void *)
     return NULL;
 }
 
-// The helper's install: its eboot and param.sfo from app0:helper/, the icon, a package header made from the game's own.
-static volatile int sHelperResult;
-static bool sHelperDone;
-static void *InstallHelper(void *)
+// The helper's install: its eboot and param.sfo from dir (app0:helper, or an update's), the icon, a package header made
+// from the game's own. About 7 s.
+static int InstallHelperFrom(const char *dir)
 {
+    const std::string from(dir);
     RemoveTree(HELPER_STAGE);
     sceIoMkdir(HELPER_STAGE, 0777);
     sceIoMkdir(HELPER_STAGE "/sce_sys", 0777);
-    int ret = pkg_copy_file("app0:helper/eboot.bin", HELPER_STAGE "/eboot.bin");
+    int ret = pkg_copy_file((from + "/eboot.bin").c_str(), HELPER_STAGE "/eboot.bin");
     if (ret >= 0)
-        ret = pkg_copy_file("app0:helper/param.sfo", HELPER_STAGE "/sce_sys/param.sfo");
+        ret = pkg_copy_file((from + "/param.sfo").c_str(), HELPER_STAGE "/sce_sys/param.sfo");
     pkg_copy_file(LIVEAREA_DIR "/icon0.png", HELPER_STAGE "/sce_sys/icon0.png");
     if (ret >= 0)
         ret = pkg_make_head_bin(HELPER_STAGE, APP_DIR "/sce_sys/package/head.bin");
     if (ret >= 0)
         ret = pkg_promote(HELPER_STAGE);
-    sHelperResult = ret;
+    if (ret < 0)
+        RemoveTree(HELPER_STAGE);
+    return ret;
+}
+
+static volatile int sHelperResult;
+static bool sHelperDone;
+static void *InstallHelper(void *)
+{
+    sHelperResult = InstallHelperFrom("app0:helper");
     __atomic_store_n(&sHelperDone, true, __ATOMIC_RELEASE);
     return NULL;
 }
@@ -741,6 +725,7 @@ void Updater_Init(const char *, bool autoCheck)
     sceIoMkdir(UPDATE_DIR, 0777);
     // what an update left behind if it stopped half-way
     sceIoRemove(UPDATE_PART);
+    sceIoRemove(UPDATE_MARK);
     RemoveTree(UPDATE_PKG);
 #if !PORT_IS_RELEASE
     if (FILE *f = fopen(DEBUG_LIST, "r")) {
@@ -771,6 +756,12 @@ void Updater_Shutdown(void)
 void Updater_Restart(void)
 {
     Port::Save();
+    if (viaHelper) {
+        const int ret = sceAppMgrLaunchAppByUri(0xFFFFF, "psgm:play?titleid=" HELPER_ID);
+        UpdateLog("updater: the helper installs the new version: 0x%08X", ret);
+        if (ret >= 0)
+            sceKernelExitProcess(0);
+    }
     UpdateLog("updater: starting the new version");
     sceAppMgrLoadExec("app0:eboot.bin", NULL, NULL);
 }
