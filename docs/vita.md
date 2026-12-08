@@ -100,7 +100,20 @@ title screen) and the LiveArea (`livearea/contents/`: style a5, the title screen
 the right shows `startup.png`, the SONIC MANIA ribbon). All are made from the title screen's sprites by
 `tools/vita/make-livearea.py Data.rsdk OUTDIR` (Pillow), on the yellow and orange rays of the 3DS icon; the system wants
 8-bit palette PNGs. The system copies them to `ur0:appmeta/SMNA00001/` only at a fresh install: an install over the
-game (VSA's, and the in-game updater's) refreshes the icon but not the LiveArea; uninstall first to see a new one.
+game (VSA's, VitaShell's, the in-game updater's) refreshes the icon at most; `scePromoterUtilityUpdateLiveArea` wants a
+package of its own format (a folder gives 0x80010015, a PNG 0x80871017, a zip 0x80871003); copying the pictures into
+`ur0:appmeta` by hand is not shown, even after a restart; and the game cannot uninstall or install itself while it runs
+(delete 0x80AF5041, promote 0x80101114).
+
+So the VPK carries the pictures twice: in `sce_sys/` and as plain files in `livearea/`, which every update brings (the
+v0.5.0 updater too). At boot (`VitaUpdater.cpp`, `RefreshLiveArea`), when `livearea/` is not the system's copy, the
+game installs its helper (Sonic Mania Updater, `SMNU00001`, `Dev/Vita/Helper/main.c`, shipped as `app0:helper/`; the
+package code is VSA's, `Dev/Vita/Pkg/`), opens it and closes. The helper puts the pictures in the game's `sce_sys/`,
+moves `ux0:app/SMNA00001` to `ux0:temp/app`, deletes the game from the system, installs the folder again (a fresh
+install: the LiveArea is copied) and opens the game, which removes the helper at its next start. Saves and settings are
+in `ux0:data/SonicMania/`, which an uninstall leaves alone. Once per version (`livearea-tried.txt`): a failure does not
+loop. The helper's log: `ux0:data/SonicMania/livearea-log.txt`. Measured on the PCH-1000 (2026-12-08): the helper's
+install 7.5 s, the game's uninstall 3.8 s, its install 14 s, about 30 s in all, once.
 
 ## On the console
 
