@@ -43,6 +43,9 @@ extern int32 tileQuadMin;
 // The tile layers' fully opaque tiles drawn first with depth, so the GPU skips what they hide (GpuRender's depth
 // frames); "layerdepth 0": everything in the software's order, as before (compare).
 extern bool layerDepth;
+// Rotozoom layers read a flat window of their pixels (GpuRender's FlatWin) where their lines fit it; "flatroto 0":
+// the layer program for every line (compare).
+extern bool flatRoto;
 
 void Log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 

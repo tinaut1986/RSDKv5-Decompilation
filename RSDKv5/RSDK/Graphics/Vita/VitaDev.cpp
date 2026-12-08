@@ -30,6 +30,7 @@ bool VitaDev::drawLayers  = true;
 bool VitaDev::drawSprites = true;
 bool VitaDev::layerSpans  = true;
 bool VitaDev::layerDepth  = true;
+bool VitaDev::flatRoto    = true;
 int32 VitaDev::skipLayerKinds = 0;
 int32 VitaDev::tileQuadMin    = 4;
 unsigned long long VitaDev::stageUs[VitaDev::STAGE_COUNT];
@@ -99,6 +100,7 @@ void ReadSwitches()
                    : !strcmp(name, "sprites") ? &VitaDev::drawSprites
                    : !strcmp(name, "layerspans") ? &VitaDev::layerSpans
                    : !strcmp(name, "layerdepth") ? &VitaDev::layerDepth
+                   : !strcmp(name, "flatroto") ? &VitaDev::flatRoto
                                             : NULL;
         if (sw) {
             *sw = value != 0;

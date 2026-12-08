@@ -89,6 +89,16 @@ the owner's console with less overhead.
   Mirage Saloon 1 12.9 -> 6.7, Special Stage 1 23.6 -> 17.7; the game's CPU time unchanged (Studiopolis 1.6 ms both).
   Without `gputime`: Green Hill 1 59.5 fps, Chemical Plant 59.8, Studiopolis 1 59.9, Special Stage 1 53.1 (frame skip
   off). Pictures checked against `tilequads 0` on the console.
+- Flat windows (`FlatWin`, 2026-12-08): the rotozoom layers (the Special Stage floors, the title's island) were the
+  rest: Special Stage 1's floor 11.3 of its 17.7 ms (`skiplayers 4`). Each one now has its pixels written once from
+  its map and the tileset into an 8-bit repeating texture, the whole map when it fits (the island, Special Stage 2's
+  small floor) or a 2048x2048 window of it (the 512x512-tile floors; map pixel (x, y) at (x, y) modulo 2048, so a move
+  writes only the cells that enter), and a line reads one texel, its bank and the palette (`kFlatF`). The window takes
+  the runs of lines from the narrowest (near) up while their union stays 512 px smaller than it, and moves, centred on
+  it, when one of them leaves; the others keep the layer program. Two copies, as the layouts; cells rewritten when
+  their map row or tile changes. Up to 2 layers (16 MB at most). PIXEL PERFECT, GPU time (`flatroto 0` -> 1): Special
+  Stage 1 17.7 -> 11.7 ms, Special Stage 2 26.1 -> 14.4; the game's CPU time unchanged (2.1 ms). Without `gputime`:
+  Special Stage 1 59.9 fps, Special Stage 2 59.8.
 - Dev switches: `debug/gpu.txt` with lines `gpu|record|gpu3d 0|1` (read and deleted).
 
 ## Shaders in the VPK
@@ -214,7 +224,7 @@ Y` is the GPU's own drawing time: the picture's scenes and the display pass; slo
 `frameskip 0|1`, `fps N` (the counter), `showpic 0` / `showui 0` (the display pass without the picture / the overlay)
 and `layers 0` / `sprites 0` (the GPU renderer leaves them out), `layerspans 0` / `layerdepth 0` (the layers'
 boxes and depth frames off), `tilequads N` (0: the layer boxes instead of tile quads; N: the shortest run of lines
-drawn as tile quads). Measure with frame skip off and read the last `perf:`
+drawn as tile quads), `flatroto 0` (rotozoom layers without their flat windows). Measure with frame skip off and read the last `perf:`
 line after ~10 s.
 
 ## Lessons

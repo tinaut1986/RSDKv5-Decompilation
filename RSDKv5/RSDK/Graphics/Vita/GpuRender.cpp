@@ -122,6 +122,16 @@ const char *const kTileOpaqueF = "half4 main(float2 vUv : TEXCOORD0, half4 vColo
                                  "{\n"
                                  "    float idx = tex2D(tiles, vUv * (1.0f / 1024.0f) + 0.5f / 1024.0f).x;\n" PALETTE_LOOKUP "}\n";
 
+// Rotozoom lines from the layer's flat window (FlatWin): the layer pixel's index in a repeating texture (uWin.xy: one
+// over its size), whose size divides the map's, so the map's wrap comes with the texture's.
+const char *const kFlatF = "half4 main(float2 vUv : TEXCOORD0, half4 vColor : TEXCOORD2, float vY : TEXCOORD3,\n"
+                           "            uniform sampler2D win : TEXUNIT0, uniform sampler2D pal : TEXUNIT1, uniform sampler2D lines : TEXUNIT2,\n"
+                           "            uniform float4 uWin) : COLOR\n"
+                           "{\n"
+                           "    float idx = tex2D(win, (floor(vUv + 1.0f / 128.0f) + 0.5f) * uWin.xy).x;\n"
+                           "    if (idx < 0.5f / 255.0f)\n"
+                           "        discard;\n" PALETTE_LOOKUP "}\n";
+
 const char *const kColorF = "half4 main(half4 vColor : TEXCOORD2) : COLOR\n"
                             "{\n"
                             "    return vColor;\n"
@@ -159,10 +169,11 @@ const char *const kPictureTintF = "half4 main(float2 vUv : TEXCOORD0, uniform sa
                                   "    return half4(o.rgb, 1.0f);\n"
                                   "}\n";
 
-Gxm::Program sSheet, sLayer, sColor, sPictureCmp, sLayerOpaque, sPictureTint, sTile, sTileOpaqueProg;
+Gxm::Program sSheet, sLayer, sColor, sPictureCmp, sLayerOpaque, sPictureTint, sTile, sTileOpaqueProg, sFlatProg;
 struct Params {
     const SceGxmProgramParameter *screen, *a, *b, *mask;
-} sSheetP, sLayerP, sColorP, sPictureCmpP, sLayerOpaqueP, sPictureTintP, sTileP, sTileOpaqueProgP;
+} sSheetP, sLayerP, sColorP, sPictureCmpP, sLayerOpaqueP, sPictureTintP, sTileP, sTileOpaqueProgP, sFlatProgP;
+bool sFlatReady; // the flat window program compiled (else rotozoom layers draw with the layer program)
 bool sTileReady; // both tile programs compiled (else the layers draw as layer boxes)
 bool sTintReady;      // the tint program compiled (else tint frames go to the software renderer)
 bool sPictureStale;   // something was drawn since the picture was last in memory (a tint draw must close the scene)
@@ -181,6 +192,7 @@ const Params &ParamsOf(const Gxm::Program *program)
            : program == &sPictureTint ? sPictureTintP
            : program == &sTile        ? sTileP
            : program == &sTileOpaqueProg ? sTileOpaqueProgP
+           : program == &sFlatProg       ? sFlatProgP
                                       : sColorP;
 }
 
@@ -297,6 +309,141 @@ void UpdateTileOpacity()
     }
 }
 
+// ---------------------------------------------------------------- flat windows (rotozoom layers)
+
+// A rotozoom layer's pixels, made once from its map and the tileset: a window of up to kFlatMax x kFlatMax map pixels
+// (the whole map when it fits) in a repeating 8-bit texture where map pixel (x, y) lives at (x, y) modulo the window
+// size, so a move only writes the cells that enter it. A pixel of the layer then reads one texel, its line's bank and
+// the palette (kFlatF) instead of the layout, the tileset, the bank and the palette with the tile arithmetic between
+// (kLayerF): the Special Stage floor was 11 of its 18 ms of GPU time in PIXEL PERFECT. Lines whose samples leave the
+// window keep the layer program. Two copies, as the layouts: the GPU reads one while the other is brought up to date.
+const int32 kFlatMax   = 2048; // texels (a power of two)
+const int32 kFlatSlots = 2;
+struct FlatCopy {
+    Gxm::Block block;
+    SceGxmTexture tex;
+    uint32 lastUse;
+    bool valid;
+    int32 otx, oty;                    // the window's first tile column and row (map tiles)
+    uint32 tileDirty[TILE_COUNT / 32]; // base tiles changed since this copy was written
+    int32 rowLo, rowHi;                // map tile rows changed since then
+};
+struct FlatWin {
+    int32 layer = -1; // tileLayers index, -1: free
+    const uint16 *source = NULL;
+    int32 cols = 0, rows = 0; // the map (tiles, powers of two)
+    int32 tw = 0, th = 0;     // the texture (texels)
+    FlatCopy c[2];
+    int32 cur        = 0;
+    uint32 lastFrame = 0;
+};
+FlatWin sFlat[kFlatSlots];
+uint32 sFlatFrame;
+
+void FlatTilesChanged(const uint32 *dirty)
+{
+    for (FlatWin &w : sFlat)
+        for (FlatCopy &c : w.c)
+            for (unsigned i = 0; i < TILE_COUNT / 32; ++i) c.tileDirty[i] |= dirty[i];
+}
+
+void FlatRowsChanged(int32 layer, int32 lo, int32 hi)
+{
+    for (FlatWin &w : sFlat)
+        if (w.layer == layer)
+            for (FlatCopy &c : w.c) {
+                c.rowLo = lo < c.rowLo ? lo : c.rowLo;
+                c.rowHi = hi > c.rowHi ? hi : c.rowHi;
+            }
+}
+
+void FreeFlat(FlatWin &w)
+{
+    for (FlatCopy &c : w.c) Gxm::Free(c.block);
+    w = FlatWin{};
+}
+
+// The window of `layer` (a slot of its own, made or taken over), NULL without memory.
+FlatWin *Flat(const TileLayer *layer)
+{
+    const int32 index = (int32)(layer - tileLayers);
+    const int32 cols = 1 << layer->widthShift, rows = 1 << layer->heightShift;
+    const int32 tw = cols * TILE_SIZE < kFlatMax ? cols * TILE_SIZE : kFlatMax, th = rows * TILE_SIZE < kFlatMax ? rows * TILE_SIZE : kFlatMax;
+    FlatWin *slot = NULL;
+    for (FlatWin &w : sFlat)
+        if (w.layer == index && w.source == layer->layout && w.cols == cols && w.rows == rows)
+            slot = &w;
+    if (!slot) {
+        for (FlatWin &w : sFlat)
+            if (!slot || w.layer < 0 || (slot->layer >= 0 && w.lastFrame < slot->lastFrame))
+                slot = &w;
+        if (slot->layer >= 0 || slot->c[0].block.cpu) {
+            Gxm::Finish();
+            FreeFlat(*slot);
+        }
+        for (FlatCopy &c : slot->c) {
+            c.block = Gxm::Alloc(Gxm::POOL_LPDDR, (size_t)tw * th, SCE_GXM_MEMORY_ATTRIB_READ, "mania_flat");
+            if (!c.block.cpu) {
+                FreeFlat(*slot);
+                return NULL;
+            }
+            sceGxmTextureInitTiled(&c.tex, c.block.cpu, SCE_GXM_TEXTURE_FORMAT_U8_111R, tw, th, 1);
+            sceGxmTextureSetMinFilter(&c.tex, SCE_GXM_TEXTURE_FILTER_POINT);
+            sceGxmTextureSetMagFilter(&c.tex, SCE_GXM_TEXTURE_FILTER_POINT);
+            sceGxmTextureSetUAddrMode(&c.tex, SCE_GXM_TEXTURE_ADDR_REPEAT);
+            sceGxmTextureSetVAddrMode(&c.tex, SCE_GXM_TEXTURE_ADDR_REPEAT);
+        }
+        slot->layer = index, slot->source = layer->layout;
+        slot->cols = cols, slot->rows = rows, slot->tw = tw, slot->th = th;
+        DEV_LOG("gpurender: flat window for layer %d (%dx%d tiles): %dx%d texels", (int)index, (int)cols, (int)rows, (int)tw, (int)th);
+    }
+    slot->lastFrame = sFlatFrame;
+    return slot;
+}
+
+inline int32 WrapTo(int32 v, int32 n) { return v & (n - 1); } // n a power of two
+
+// Brings the window to origin (otx, oty) (map tiles) with the map and tileset as they are now: switches to the other
+// copy when anything changes, and writes its cells that are new to it or whose row or tile changed.
+SceGxmTexture *FlatAt(FlatWin &w, const TileLayer *layer, int32 otx, int32 oty)
+{
+    FlatCopy *c = &w.c[w.cur];
+    bool tilesDirty = false;
+    for (unsigned i = 0; i < TILE_COUNT / 32 && !tilesDirty; ++i) tilesDirty = c->tileDirty[i] != 0;
+    if (!c->valid || c->otx != otx || c->oty != oty || c->rowLo < c->rowHi || tilesDirty) {
+        w.cur = 1 - w.cur;
+        c     = &w.c[w.cur];
+        Gxm::WaitCompleted(c->lastUse);
+        const int32 cw = w.tw / TILE_SIZE, ch = w.th / TILE_SIZE;
+        uint8 *base    = (uint8 *)c->block.cpu;
+        for (int32 cy = 0; cy < ch; ++cy) {
+            const int32 ty      = WrapTo(oty + cy, w.rows);
+            const bool rowDirty = ty >= c->rowLo && ty < c->rowHi;
+            const bool rowOld   = c->valid && WrapTo(ty - c->oty, w.rows) < ch;
+            const uint16 *row   = layer->layout + ty * w.cols;
+            const int32 py      = (ty * TILE_SIZE) & (w.th - 1);
+            for (int32 cx = 0; cx < cw; ++cx) {
+                const int32 tx = WrapTo(otx + cx, w.cols);
+                const uint16 e = row[tx];
+                const bool old = rowOld && WrapTo(tx - c->otx, w.cols) < cw;
+                if (old && !rowDirty && !((c->tileDirty[(e & 0x3FF) >> 5] >> (e & 31)) & 1))
+                    continue;
+                // the tile as the layer program reads it: e & 0xFFF (the flips are copies of their own; an empty
+                // entry, 0xFFFF, is tile 0xFFF as the software draws it)
+                const uint8 *src = &tilesetPixels[(e & 0xFFF) * TILE_DATASIZE];
+                const int32 px   = (tx * TILE_SIZE) & (w.tw - 1);
+                uint8 *out       = base + ((py >> 5) * (w.tw >> 5) + (px >> 5)) * 1024 + (py & 31) * 32 + (px & 31);
+                for (int32 y = 0; y < TILE_SIZE; ++y) memcpy(out + y * 32, src + y * TILE_SIZE, TILE_SIZE);
+            }
+        }
+        c->valid = true, c->otx = otx, c->oty = oty;
+        c->rowLo = 1 << 30, c->rowHi = 0;
+        memset(c->tileDirty, 0, sizeof(c->tileDirty));
+    }
+    c->lastUse = Gxm::Submitted() + 1;
+    return &c->tex;
+}
+
 // The tileset copy this frame reads, brought up to date.
 SceGxmTexture *Tileset()
 {
@@ -304,6 +451,7 @@ SceGxmTexture *Tileset()
         for (unsigned i = 0; i < TILE_COUNT / 32; ++i) sOpaqueDirty[i] |= GpuFrame::tileDirty[i];
         for (int32 c = 0; c < 2; ++c)
             for (unsigned i = 0; i < TILE_COUNT / 32; ++i) sTiles[c].dirty[i] |= GpuFrame::tileDirty[i];
+        FlatTilesChanged(GpuFrame::tileDirty);
         memset(GpuFrame::tileDirty, 0, sizeof(GpuFrame::tileDirty));
         GpuFrame::tileDirtyAny = false;
     }
@@ -404,6 +552,7 @@ void DropContent()
         sSheets[i] = SheetTex{};
     }
     for (int32 c = 0; c < 2; ++c) memset(sTiles[c].dirty, 0xFF, sizeof(sTiles[c].dirty));
+    for (FlatWin &w : sFlat) FreeFlat(w);
     memset(sOpaqueDirty, 0xFF, sizeof(sOpaqueDirty));
     // a scene load fills the maps without noting it: copy them whole
     for (int32 i = 0; i < LAYER_COUNT; ++i) {
@@ -1086,6 +1235,124 @@ void LayerSpans(const Batch &b, const TileLayer *layer, int32 wrapW, int32 wrapH
     }
 }
 
+// A run of rotozoom lines that continue one another: pixel (x, y) reads a0 + (x - clip left) * dx + (y - first) * dy.
+struct RotoRun {
+    int32 y, end;
+    float a0[2], dx[2], dy[2];
+    int32 box[4]; // the map pixels it samples, unwrapped: x0, y0, x1, y1 (inclusive)
+    bool flat;
+};
+const unsigned kMaxRotoRuns = kPictureMaxH;
+RotoRun sRotoRuns[kMaxRotoRuns];
+
+// d's distance from 0 on a ring of n (a power of two), in -n/2 .. n/2.
+inline int32 RingDelta(int32 d, int32 n) { return ((d + n / 2) & (n - 1)) - n / 2; }
+
+// The runs' boxes; which of them read the flat window and where it sits. The window takes the runs from the narrowest
+// (near lines) up while their union stays a margin smaller than it, so it moves seldom; it moves (centred on that
+// union) when one of them leaves it. The others (far lines, many map pixels a screen pixel) keep the layer program.
+void EmitRotoRuns(const Cmd &c, TileLayer *layer, LayoutTex *l, unsigned n, float texW, float texH)
+{
+    const int32 mapW = (int32)texW, mapH = (int32)texH;
+    const float w = (float)(c.clip[2] - c.clip[0] - 1);
+    for (unsigned i = 0; i < n; ++i) {
+        RotoRun &r    = sRotoRuns[i];
+        const float h = (float)(r.end - r.y - 1);
+        float x0 = r.a0[0], x1 = r.a0[0], y0 = r.a0[1], y1 = r.a0[1];
+        const float cx[3] = { r.a0[0] + w * r.dx[0], r.a0[0] + h * r.dy[0], r.a0[0] + w * r.dx[0] + h * r.dy[0] };
+        const float cy[3] = { r.a0[1] + w * r.dx[1], r.a0[1] + h * r.dy[1], r.a0[1] + w * r.dx[1] + h * r.dy[1] };
+        for (int32 j = 0; j < 3; ++j) {
+            x0 = cx[j] < x0 ? cx[j] : x0, x1 = cx[j] > x1 ? cx[j] : x1;
+            y0 = cy[j] < y0 ? cy[j] : y0, y1 = cy[j] > y1 ? cy[j] : y1;
+        }
+        r.box[0] = (int32)floorf(x0) - 1, r.box[1] = (int32)floorf(y0) - 1;
+        r.box[2] = (int32)floorf(x1) + 1, r.box[3] = (int32)floorf(y1) + 1;
+        r.flat   = false;
+    }
+
+    FlatWin *win = sFlatReady && VitaDev::flatRoto && n ? Flat(layer) : NULL;
+    SceGxmTexture *winTex = NULL;
+    int32 otx = 0, oty = 0;
+    if (win) {
+        const bool whole = win->tw == mapW && win->th == mapH;
+        if (whole) {
+            for (unsigned i = 0; i < n; ++i) sRotoRuns[i].flat = true;
+        }
+        else {
+            // the runs from the narrowest up, while their union stays within the window less a margin
+            const int32 limitW = win->tw - 512, limitH = win->th - 512;
+            static uint16 order[kMaxRotoRuns];
+            for (unsigned i = 0; i < n; ++i) order[i] = (uint16)i;
+            auto span = [](const RotoRun &r) {
+                const int32 a = r.box[2] - r.box[0], b = r.box[3] - r.box[1];
+                return a > b ? a : b;
+            };
+            for (unsigned i = 1; i < n; ++i) { // insertion sort: the runs are few
+                const uint16 v = order[i];
+                unsigned j     = i;
+                while (j && span(sRotoRuns[order[j - 1]]) > span(sRotoRuns[v])) order[j] = order[j - 1], --j;
+                order[j] = v;
+            }
+            const RotoRun &ref = sRotoRuns[order[0]];
+            int32 u[4]         = { 0, 0, -1, -1 }; // the union, relative to ref's box corner (unwrapped by the ring)
+            bool any           = false;
+            for (unsigned i = 0; i < n; ++i) {
+                RotoRun &r     = sRotoRuns[order[i]];
+                const int32 dx = RingDelta(r.box[0] - ref.box[0], mapW), dy = RingDelta(r.box[1] - ref.box[1], mapH);
+                const int32 b[4] = { dx, dy, dx + r.box[2] - r.box[0], dy + r.box[3] - r.box[1] };
+                const int32 nu[4] = { any && u[0] < b[0] ? u[0] : b[0], any && u[1] < b[1] ? u[1] : b[1], any && u[2] > b[2] ? u[2] : b[2],
+                                      any && u[3] > b[3] ? u[3] : b[3] };
+                if (nu[2] - nu[0] >= limitW || nu[3] - nu[1] >= limitH)
+                    continue;
+                memcpy(u, nu, sizeof(u));
+                any    = true;
+                r.flat = true;
+            }
+            // keep the window where it is while every chosen run fits it
+            const FlatCopy &cur = win->c[win->cur];
+            bool keep           = cur.valid;
+            for (unsigned i = 0; i < n && keep; ++i) {
+                const RotoRun &r = sRotoRuns[i];
+                if (r.flat)
+                    keep = WrapTo(r.box[0] - cur.otx * TILE_SIZE, mapW) + (r.box[2] - r.box[0]) < win->tw
+                           && WrapTo(r.box[1] - cur.oty * TILE_SIZE, mapH) + (r.box[3] - r.box[1]) < win->th;
+            }
+            if (keep)
+                otx = cur.otx, oty = cur.oty;
+            else {
+                const int32 midX = ref.box[0] + (u[0] + u[2]) / 2, midY = ref.box[1] + (u[1] + u[3]) / 2;
+                otx = WrapTo((int32)floorf((float)(midX - win->tw / 2) / TILE_SIZE), mapW / TILE_SIZE);
+                oty = WrapTo((int32)floorf((float)(midY - win->th / 2) / TILE_SIZE), mapH / TILE_SIZE);
+            }
+        }
+        winTex = FlatAt(*win, layer, otx, oty);
+        // what the window holds after all (a run chosen above may still miss it after a recentring)
+        for (unsigned i = 0; i < n; ++i) {
+            RotoRun &r = sRotoRuns[i];
+            if (r.flat && !whole)
+                r.flat = WrapTo(r.box[0] - otx * TILE_SIZE, mapW) + (r.box[2] - r.box[0]) < win->tw
+                         && WrapTo(r.box[1] - oty * TILE_SIZE, mapH) + (r.box[3] - r.box[1]) < win->th;
+        }
+    }
+
+    const Batch b = LayerBatch(l, sLineTex, texW, texH, false);
+    Batch fb;
+    if (winTex) {
+        memset(&fb, 0, sizeof(fb));
+        fb.program = &sFlatProg;
+        fb.blend   = Gxm::BLEND_OPAQUE;
+        fb.tex[0]  = winTex;
+        fb.tex[1]  = sPalTex;
+        fb.tex[2]  = sLineTex;
+        fb.uniA[0] = 1.0f / win->tw, fb.uniA[1] = 1.0f / win->th;
+    }
+    for (unsigned i = 0; i < n; ++i) {
+        const RotoRun &r    = sRotoRuns[i];
+        const int16 clip[4] = { c.clip[0], (int16)r.y, c.clip[2], (int16)r.end };
+        Box(r.flat && winTex ? fb : b, c.clip[0], (float)r.y, c.clip[2], (float)r.end, clip, c.clip[0], (float)r.y, r.a0, r.dx, r.dy, kNoBounds, kOpaque);
+    }
+}
+
 // One quad for each run of lines (columns) that continue one another; scanline positions are 16.16.
 void EmitLayer(const Cmd &c, const uint8 *arena)
 {
@@ -1168,16 +1435,19 @@ void EmitLayer(const Cmd &c, const uint8 *arena)
 
         case LAYER_ROTOZOOM: {
             // each line from the clip's left: position + n * deform (16.16), wrapped by the map's power-of-two size;
-            // empty entries draw tile 0xFFF as the software does
-            const Batch b = LayerBatch(l, sLineTex, texW, texH, false);
+            // empty entries draw tile 0xFFF as the software does. Runs of lines that continue one another are one
+            // box; the runs whose samples stay inside the layer's flat window read it (EmitRotoRuns).
             const float k = 1.0f / 65536.0f;
+            unsigned n    = 0;
             int32 y       = c.clip[1];
-            while (y < c.clip[3]) {
+            while (y < c.clip[3] && n < kMaxRotoRuns) {
                 const ScanlineInfo &s = scan[y - c.clip[1]];
+                RotoRun &r            = sRotoRuns[n++];
                 int32 end             = y + 1;
+                int32 stepX = 0, stepY = 0;
                 if (end < c.clip[3]) {
-                    const ScanlineInfo &n = scan[end - c.clip[1]];
-                    const int32 stepX = n.position.x - s.position.x, stepY = n.position.y - s.position.y;
+                    const ScanlineInfo &nx = scan[end - c.clip[1]];
+                    stepX = nx.position.x - s.position.x, stepY = nx.position.y - s.position.y;
                     while (end < c.clip[3]) {
                         const ScanlineInfo &m = scan[end - c.clip[1]];
                         const ScanlineInfo &q = scan[end - 1 - c.clip[1]];
@@ -1186,20 +1456,16 @@ void EmitLayer(const Cmd &c, const uint8 *arena)
                             break;
                         ++end;
                     }
-                    const float a0[2]   = { s.position.x * k, s.position.y * k };
-                    const float dx[2]   = { s.deform.x * k, s.deform.y * k };
-                    const float dy[2]   = { stepX * k, stepY * k };
-                    const int16 clip[4] = { c.clip[0], (int16)y, c.clip[2], (int16)end };
-                    Box(b, c.clip[0], (float)y, c.clip[2], (float)end, clip, c.clip[0], (float)y, a0, dx, dy, kNoBounds, kOpaque);
+                    if (end == y + 1)
+                        stepX = stepY = 0; // (one line: no step)
                 }
-                else {
-                    const float a0[2]   = { s.position.x * k, s.position.y * k };
-                    const float dx[2]   = { s.deform.x * k, s.deform.y * k };
-                    const int16 clip[4] = { c.clip[0], (int16)y, c.clip[2], (int16)end };
-                    Box(b, c.clip[0], (float)y, c.clip[2], (float)end, clip, c.clip[0], (float)y, a0, dx, kZero2, kNoBounds, kOpaque);
-                }
+                r.y = y, r.end = end;
+                r.a0[0] = s.position.x * k, r.a0[1] = s.position.y * k;
+                r.dx[0] = s.deform.x * k, r.dx[1] = s.deform.y * k;
+                r.dy[0] = stepX * k, r.dy[1] = stepY * k;
                 y = end;
             }
+            EmitRotoRuns(c, layer, l, n, texW, texH);
             break;
         }
 
@@ -1925,6 +2191,12 @@ bool GpuRender::VitaInit()
     // the tile quads' programs: optional (without them the layers draw as layer boxes)
     sTileReady = ProgramFor("tile", sTile, sTileP, kTileF) && ProgramFor("tileopaque", sTileOpaqueProg, sTileOpaqueProgP, kTileOpaqueF);
     DEV_LOG("gpurender: tile quads %s", sTileReady ? "ready" : "off (no program)");
+    // the rotozoom layers' flat windows: optional too
+    if (ProgramFor("flat", sFlatProg, sFlatProgP, kFlatF)) {
+        sFlatProgP.a = Gxm::FragmentParam(sFlatProg, "uWin");
+        sFlatReady   = sFlatProgP.a != NULL;
+    }
+    DEV_LOG("gpurender: flat windows %s", sFlatReady ? "ready" : "off (no program)");
     // the masked inks' compare program: optional (without it masked frames go to the software renderer)
     if (ProgramFor("picturecmp", sPictureCmp, sPictureCmpP, kPictureCmpF)) {
         sPictureCmpP.a    = Gxm::FragmentParam(sPictureCmp, "uInv");
@@ -2024,6 +2296,7 @@ bool GpuRender::Render(const GpuFrame::Stream &stream)
             l.dirtyLo[c] = layoutDirtyLo[i] < l.dirtyLo[c] ? layoutDirtyLo[i] : l.dirtyLo[c];
             l.dirtyHi[c] = layoutDirtyHi[i] > l.dirtyHi[c] ? layoutDirtyHi[i] : l.dirtyHi[c];
         }
+        FlatRowsChanged(i, layoutDirtyLo[i], layoutDirtyHi[i]);
         layoutDirtyLo[i] = 1 << 16;
         layoutDirtyHi[i] = 0;
     }
@@ -2043,6 +2316,7 @@ bool GpuRender::Render(const GpuFrame::Stream &stream)
     sOutOfMemory           = false;
     sStats.batches = sStats.faces = 0;
     sDepth = 0.5f, sSpanMode = 0;
+    ++sFlatFrame;
 
     sTilesTex = Tileset();
     sPalTex   = PaletteTexture(stream.basePalette ? stream.basePalette : (const uint16(*)[256])fullPalette);
