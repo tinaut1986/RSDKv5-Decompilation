@@ -117,8 +117,8 @@ per zone folder and layer (size and number of scroll infos), the rows that go on
 water a sideways speed that keeps growing a line at a time (the perspective). Those layers are placed so the player,
 in the middle of the screen, has the same row behind him as on 240 lines. Done: Green Hill 1 and 2, Mirage Saloon
 (both acts and Knuckles' act 1), Flying Battery. The other zones' backgrounds are tall enough. Not done: objects drawn
-as part of a background (ParallaxSprite and the like) do not follow the shift; the repeated sky is the same band each
-time. Found from `cmdstats` dumps of every act.
+as part of a background (ParallaxSprite and the like) do not follow the shift. Each copy of the top band is moved sideways by its own (hashed) amount, so the
+repeated clouds do not stand in columns. Found from `cmdstats` dumps of every act.
 
 ## Shaders in the VPK
 

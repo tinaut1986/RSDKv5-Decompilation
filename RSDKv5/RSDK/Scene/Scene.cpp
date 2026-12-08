@@ -1137,9 +1137,16 @@ void RSDK::ProcessParallax(TileLayer *layer)
                 const int32 shift = (currentScreen->size.y - SCREEN_YSIZE) * (0x100 - layer->parallaxFactor) / 0x200;
                 for (int32 i = 0; i < currentScreen->size.y; ++i) {
                     int32 row  = scrollPos + i - shift;
-                    int32 ramp = -1;
-                    if (row < fill->top)
-                        row = fill->top + PositiveMod(row - fill->top, fill->topCount);
+                    int32 ramp = -1, shiftX = 0;
+                    if (row < fill->top) {
+                        // Each copy of the top band (the sky) is moved sideways by its own amount, so the clouds do
+                        // not stand in columns.
+                        const int32 copy = (row - fill->top - fill->topCount + 1) / fill->topCount;
+                        uint32 h         = (uint32)copy * 2654435761u;
+                        h ^= h >> 15;
+                        shiftX = (int32)(h % (uint32)pixelWidth);
+                        row    = fill->top + PositiveMod(row - fill->top, fill->topCount);
+                    }
                     else if (row >= fill->bottom) {
                         if (fill->rampRow >= 0)
                             ramp = MIN(fill->rampFactor + row - fill->rampRow, 0x100);
@@ -1149,7 +1156,7 @@ void RSDK::ProcessParallax(TileLayer *layer)
                     if (ramp >= 0)
                         scanline->position.x = TO_FIXED(PositiveMod((currentScreen->position.x * ramp) >> 8, pixelWidth));
                     else
-                        scanline->position.x = info.tilePos;
+                        scanline->position.x = shiftX ? TO_FIXED(PositiveMod(FROM_FIXED(info.tilePos) + shiftX, pixelWidth)) : info.tilePos;
                     if (info.deform) {
                         const bool under = i >= currentScreen->waterDrawPos;
                         const int32 *deform = under ? layer->deformationDataW : layer->deformationData;
