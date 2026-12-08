@@ -631,11 +631,23 @@ void RenderDevice::FlipScreen()
     ApplyGameSize();
 }
 
+// Whether a scene takes the PIXEL PERFECT view (wider than 424x240): the stages, special stages and the cutscenes that
+// are stages. The rest were made for 424x240 and repeat their layers to fill a larger screen (Blue Spheres' globe, Puyo
+// Puyo, D.A. Garden, Try Again, the pinball): they stay 424x240, scaled, as the menus do.
+static bool TakesWideView(const char *category, const char *scene)
+{
+    static const char *const kStages[] = { "Mania Mode", "Encore Mode", "Special Stage", "Media Demo" };
+    for (const char *c : kStages)
+        if (!strcmp(category, c))
+            return true;
+    return !strcmp(category, "Cutscenes") && strncmp(scene, "Try Again", 9) != 0;
+}
+
 // A scene starts loading: its size, before its objects are made (they may read the screen size when they start).
 void RenderDevice::SceneLoading()
 {
     const SceneListInfo *cat = sceneInfo.activeCategory < sceneInfo.categoryCount ? &sceneInfo.listCategory[sceneInfo.activeCategory] : NULL;
-    Port::stageView          = cat && strcmp(cat->name, "Presentation") != 0;
+    Port::stageView          = cat && TakesWideView(cat->name, sceneInfo.listData[sceneInfo.listPos].name);
     ApplyGameSize();
 }
 

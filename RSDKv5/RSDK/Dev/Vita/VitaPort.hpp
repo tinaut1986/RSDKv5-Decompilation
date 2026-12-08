@@ -18,7 +18,8 @@ extern int scale;        // OPTIONS > SCALING: 0 sharp (even pixels, soft edges)
                          // view that fills the screen unscaled; the menus and other scenes stay 424x240, sharp
 enum { SCALE_PERFECT = 3, SCALE_PERFECT2 = 4, SCALE_COUNT = 5 };
 extern bool frameSkip; // OPTIONS > FRAME SKIP: a pass the GPU makes late is not drawn, the game keeps its speed; off by default
-extern bool stageView; // the scene is a stage or a special stage (not the Presentation category: logos, title, menus)
+extern bool stageView; // the scene takes the PIXEL PERFECT view: a stage, a special stage or a stage cutscene (not the
+                       // menus, Blue Spheres, Puyo Puyo, D.A. Garden, Try Again or the pinball: RenderDevice::SceneLoading)
 // The game's picture for the scaling and the scene: 424x240 (fills the screen at 2.26x), 960x544 or 480x272.
 void GameSize(int32 *w, int32 *h);
 extern bool plus;        // OPTIONS > PLUS: Sonic Mania Plus content (Mighty, Ray, Encore); off by default, read at boot
