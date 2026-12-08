@@ -37,6 +37,9 @@ extern int32 skipLayerKinds;
 // HSCROLL and BASIC layers drawn only over their non-empty tiles (GpuRender's LayerSpans); "layerspans 0": a
 // screen-wide box per run of lines, as before (compare).
 extern bool layerSpans;
+// HSCROLL and BASIC layers' tiles drawn as a quad each from the tileset (GpuRender's tile quads) where a run of lines
+// covers at least this many lines of a tile row; "tilequads 0": the layer boxes (compare).
+extern int32 tileQuadMin;
 // The tile layers' fully opaque tiles drawn first with depth, so the GPU skips what they hide (GpuRender's depth
 // frames); "layerdepth 0": everything in the software's order, as before (compare).
 extern bool layerDepth;

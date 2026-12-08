@@ -79,6 +79,16 @@ the owner's console with less overhead.
 - What the layers cost is the program's chain of reads, not memory speed: the tileset, tile maps and sheets in CDRAM
   instead of LPDDR changed nothing (Special Stage 1 23.59 ms both, 2026-12-08). `gxm:` lines in the log say when a
   block went to the other pool because its own was full.
+- Tile quads (`LayerSpans`, 2026-12-08): the HSCROLL and BASIC layers' non-empty tiles are drawn as a quad each whose
+  source coordinate is already the tile's pixel in the tileset (`kTileF`: the tileset, the line's bank and the
+  palette; the layer program also read the layout and worked out the wrap and the place in the tile). Only for tile
+  rows that a run of lines with one scroll covers at least `tilequads` lines high (4 by default): a layer scrolled line
+  by line keeps the boxes, or it would be a quad per tile and line. Up to ~2000 quads a screen-filling layer at
+  960x544: the frame's vertex memory went from 24000 to 64000 vertices. PIXEL PERFECT, 222 MHz, GPU time a frame
+  (`tilequads 0` -> 4): Green Hill 1 13.5 -> 6.2 ms, Chemical Plant (`1 3`) 16.4 -> 9.8, Studiopolis 1 23.6 -> 14.8,
+  Mirage Saloon 1 12.9 -> 6.7, Special Stage 1 23.6 -> 17.7; the game's CPU time unchanged (Studiopolis 1.6 ms both).
+  Without `gputime`: Green Hill 1 59.5 fps, Chemical Plant 59.8, Studiopolis 1 59.9, Special Stage 1 53.1 (frame skip
+  off). Pictures checked against `tilequads 0` on the console.
 - Dev switches: `debug/gpu.txt` with lines `gpu|record|gpu3d 0|1` (read and deleted).
 
 ## Shaders in the VPK
@@ -203,7 +213,8 @@ Y` is the GPU's own drawing time: the picture's scenes and the display pass; slo
 `gpuclock MHz` (222 by default; 111 to see a lower clock), `scale N` (OPTIONS > SCALING, 3 = PIXEL PERFECT) and
 `frameskip 0|1`, `fps N` (the counter), `showpic 0` / `showui 0` (the display pass without the picture / the overlay)
 and `layers 0` / `sprites 0` (the GPU renderer leaves them out), `layerspans 0` / `layerdepth 0` (the layers'
-boxes and depth frames off). Measure with frame skip off and read the last `perf:`
+boxes and depth frames off), `tilequads N` (0: the layer boxes instead of tile quads; N: the shortest run of lines
+drawn as tile quads). Measure with frame skip off and read the last `perf:`
 line after ~10 s.
 
 ## Lessons
