@@ -109,6 +109,8 @@ endif()
 set(VITA_JANSSON ${CMAKE_SOURCE_DIR}/.deps/vita/lib/libjansson.a)
 target_include_directories(RetroEngine BEFORE PRIVATE ${CMAKE_SOURCE_DIR}/.deps/vita/include)
 
+target_link_options(RetroEngine PRIVATE -Wl,-T,${CMAKE_SOURCE_DIR}/platforms/vita/sce-gap.ld) # room for vita-elf-create's data
+
 target_link_libraries(RetroEngine
     SonicMania
     SDL2
