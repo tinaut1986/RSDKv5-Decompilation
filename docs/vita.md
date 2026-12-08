@@ -93,6 +93,15 @@ RSDKv5/RSDK/Graphics/Vita/*.cpp` prints every program's hash from the sources: t
 Vita3K runs the shipped programs (the GPU path at 60 fps), but the game's own screenshot of the GPU picture comes out
 black there: Vita3K draws on the PC's GPU and does not write the picture back to the emulated memory.
 
+## Icon and LiveArea
+
+`vita/sce_sys/` holds the icon (`icon0.png`, Sonic's face), the picture shown while the game starts (`pic0.png`, the
+title screen) and the LiveArea (`livearea/contents/`: style a5, the title screen on the left of `bg0.png`, the gate on
+the right shows `startup.png`, the SONIC MANIA ribbon). All are made from the title screen's sprites by
+`tools/vita/make-livearea.py Data.rsdk OUTDIR` (Pillow), on the yellow and orange rays of the 3DS icon; the system wants
+8-bit palette PNGs. The system copies them to `ur0:appmeta/SMNA00001/` only at a fresh install: an install over the
+game (VSA's, and the in-game updater's) refreshes the icon but not the LiveArea; uninstall first to see a new one.
+
 ## On the console
 
 VSA's dev plugin (`Repos/VSA/tools/vsadev.py 192.168.1.137 ...`): `put build/vita/eboot.bin
