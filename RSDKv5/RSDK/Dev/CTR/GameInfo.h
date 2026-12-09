@@ -65,6 +65,13 @@ int PortGame_PollItems(int *types, int max, int reset);
 // Engine side (Scene/Object.cpp): a class's LateUpdate replaced by the port's (Dev/Vita/TallScreen.c), for good
 // classID: the game's own (Object->classID).
 void Port_SetLateUpdate(unsigned short classID, void (*lateUpdate)(void));
+// The same for a class's Draw.
+void Port_SetDraw(unsigned short classID, void (*draw)(void));
+
+// Engine side (Scene/Scene.cpp, Vita): how many lines further down the zone fills of a tall screen put the current
+// stage's background, before its own parallax (tallLayerFills): something at parallax factor f (1.0 = 0x10000) is
+// drawn `anchor - (size.y - 240) / 2 * f` lines lower. -1: the stage's background is drawn as the game draws it.
+int Port_TallBackgroundAnchor(void);
 
 #ifdef __cplusplus
 }

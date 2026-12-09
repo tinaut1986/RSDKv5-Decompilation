@@ -2,6 +2,9 @@
 #include "RSDK/Dev/CTR/BottomUi.hpp"
 #include "RSDK/Dev/CTR/DevTools.hpp"
 #include "RSDK/Graphics/CTR/GpuFrame.hpp"
+#if RETRO_PLATFORM == RETRO_VITA
+#include "RSDK/Graphics/Vita/VitaDev.hpp"
+#endif
 
 using namespace RSDK;
 
@@ -1051,6 +1054,71 @@ void RSDK::ProcessParallaxAutoScroll()
         }
     }
 }
+#if RETRO_PLATFORM == RETRO_VITA
+// PIXEL PERFECT draws a stage up to 544 lines tall, and some backgrounds are a band made for 240: drawn as the game draws
+// them they wrap past their end, and Green Hill showed its sky again under the water, behind the player. Each entry says,
+// for one background layer of one zone (told apart by its size and number of scroll infos), which of its rows go on
+// above its first row and below its last one. Found with gpu.txt "cmdstats" (debug/layers.bin, tools/vita/layers.py).
+struct TallLayerFill {
+    const char *folder;
+    uint16 xsize, ysize, scrollInfoCount;
+    int16 top, topCount;       // rows above `top` repeat the topCount rows from it
+    int16 bottom, bottomCount; // rows from `bottom` on repeat the bottomCount rows before it
+    int16 rampRow, rampFactor; // rampRow >= 0: the rows past `bottom` scroll sideways at rampFactor + 1 per row past
+                               // rampRow, up to the camera's speed (the water's perspective goes on)
+    bool low;                  // the 240 lines at the bottom of the screen (more sky above) instead of around the player
+};
+
+static const TallLayerFill tallLayerFills[] = {
+    { "GHZ", 512, 24, 109, 0, 64, 272, 64, 271, 230, false }, // act 1: clouds above, the lake below
+    { "GHZ", 32, 18, 66, 0, 16, 288, 64, 287, 158, false },   // act 2 (cave): its top rows above, the water below
+    { "GHZ", 32, 18, 6, 0, 16, 288, 32, -1, 0, false },       // act 2's rocks in front: the ceiling's rock above
+    { "MSZ", 48, 32, 27, 0, 48, 512, 128, -1, 0, false },     // sky with clouds above, the pillars below (128 rows)
+    { "MSZ", 48, 48, 27, 0, 48, 768, 128, -1, 0, false },     // Knuckles' act 1
+    { "MSZ", 48, 32, 1, 0, 16, 512, 16, -1, 0, false },       // the mesas in front: empty rows both ways
+    { "FBZ", 32, 16, 7, 0, 128, 256, 32, -1, 0, true },       // low: the sky's cloud bands above, the cloud floor below
+    { "OOZ1", 48, 40, 9, 0, 80, 464, 48, -1, 0, false },      // the sunset sky above, the refinery's ground below
+    { "OOZ1", 48, 40, 2, 0, 16, 576, 64, -1, 0, false },      // the oil in front: nothing above, more oil below
+};
+
+static inline int32 PositiveMod(int32 a, int32 b)
+{
+    a %= b;
+    return a < 0 ? a + b : a;
+}
+
+// The line the 240-line picture starts at on a taller screen, for a layer at parallax factor 0 (see GameInfo.h).
+static int32 TallAnchor(const TallLayerFill &f)
+{
+    const int32 extra = currentScreen->size.y - SCREEN_YSIZE;
+    return f.low ? extra : extra / 2;
+}
+
+extern "C" int Port_TallBackgroundAnchor(void)
+{
+    if (currentScreen->size.y <= SCREEN_YSIZE || !VitaDev::tallBackgrounds)
+        return -1;
+    const char *folder = sceneInfo.listData[sceneInfo.listPos].folder;
+    for (const TallLayerFill &f : tallLayerFills) {
+        if (!strcmp(folder, f.folder))
+            return TallAnchor(f);
+    }
+    return -1;
+}
+
+static const TallLayerFill *FindTallLayerFill(const TileLayer *layer)
+{
+    if (currentScreen->size.y <= SCREEN_YSIZE || !VitaDev::tallBackgrounds)
+        return NULL;
+    const char *folder = sceneInfo.listData[sceneInfo.listPos].folder;
+    for (const TallLayerFill &f : tallLayerFills) {
+        if (layer->xsize == f.xsize && layer->ysize == f.ysize && layer->scrollInfoCount == f.scrollInfoCount && !strcmp(folder, f.folder))
+            return &f;
+    }
+    return NULL;
+}
+#endif
+
 void RSDK::ProcessParallax(TileLayer *layer)
 {
     if (!layer->xsize || !layer->ysize)
@@ -1082,6 +1150,46 @@ void RSDK::ProcessParallax(TileLayer *layer)
                 scrollPos += pixelHeight;
 
             uint8 *lineScrollPtr = &layer->lineScroll[scrollPos];
+
+#if RETRO_PLATFORM == RETRO_VITA
+            if (const TallLayerFill *fill = FindTallLayerFill(layer)) {
+                // The lines are placed as the camera would see them: the player, in the middle of the screen, has the
+                // same row behind him as on a 240-line screen, and the rows above and below move at the layer's own
+                // parallax. Past the art's ends the rows of tallLayerFills are repeated.
+                const int32 shift = TallAnchor(*fill) - (currentScreen->size.y - SCREEN_YSIZE) * layer->parallaxFactor / 0x200;
+                for (int32 i = 0; i < currentScreen->size.y; ++i) {
+                    int32 row  = scrollPos + i - shift;
+                    int32 ramp = -1, shiftX = 0;
+                    if (row < fill->top) {
+                        // Each copy of the top band (the sky) is moved sideways by its own amount, so the clouds do
+                        // not stand in columns.
+                        const int32 copy = (row - fill->top - fill->topCount + 1) / fill->topCount;
+                        uint32 h         = (uint32)copy * 2654435761u;
+                        h ^= h >> 15;
+                        shiftX = (int32)(h % (uint32)pixelWidth);
+                        row    = fill->top + PositiveMod(row - fill->top, fill->topCount);
+                    }
+                    else if (row >= fill->bottom) {
+                        if (fill->rampRow >= 0)
+                            ramp = MIN(fill->rampFactor + row - fill->rampRow, 0x100);
+                        row = fill->bottom - fill->bottomCount + PositiveMod(row - fill->bottom, fill->bottomCount);
+                    }
+                    const ScrollInfo &info = layer->scrollInfo[layer->lineScroll[row]];
+                    if (ramp >= 0)
+                        scanline->position.x = TO_FIXED(PositiveMod((currentScreen->position.x * ramp) >> 8, pixelWidth));
+                    else
+                        scanline->position.x = shiftX ? TO_FIXED(PositiveMod(FROM_FIXED(info.tilePos) + shiftX, pixelWidth)) : info.tilePos;
+                    if (info.deform) {
+                        const bool under = i >= currentScreen->waterDrawPos;
+                        const int32 *deform = under ? layer->deformationDataW : layer->deformationData;
+                        scanline->position.x += TO_FIXED(deform[(row + (uint16)(under ? layer->deformationOffsetW : layer->deformationOffset)) & 0x1FF]);
+                    }
+                    scanline->position.y = TO_FIXED(row);
+                    scanline++;
+                }
+                break;
+            }
+#endif
 
             // Above water
             int32 *deformationData = &layer->deformationData[(scrollPos + (uint16)layer->deformationOffset) & 0x1FF];

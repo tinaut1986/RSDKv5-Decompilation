@@ -2534,6 +2534,15 @@ bool GpuRender::Render(const GpuFrame::Stream &stream)
     Gxm::EndScene();
     if (VitaDev::cmdStats) {
         VitaDev::cmdStats = false;
+        VitaDev::DumpLayers();
+        VitaDev::Log("cmdstats: scene folder %s", sceneInfo.listData[sceneInfo.listPos].folder);
+        for (int32 l = 0; l < LAYER_COUNT; ++l) {
+            const TileLayer &t = tileLayers[l];
+            if (t.layout && t.xsize && t.ysize)
+                VitaDev::Log("cmdstats: layer %d type %d %dx%d tiles, group %d, parallax y %d, scroll %d speed %d, %d scroll infos, callback %d",
+                             (int)l, (int)t.type, (int)t.xsize, (int)t.ysize, (int)t.drawGroup[0], (int)t.parallaxFactor, (int)t.scrollPos,
+                             (int)t.scrollSpeed, (int)t.scrollInfoCount, t.scanlineCallback != NULL);
+        }
         char t[160];
         int n = 0;
         for (unsigned k = 0; k < CMD_TYPES_MAX; ++k)

@@ -158,11 +158,40 @@ static void Wide_UFO_Decoration_LateUpdate(void)
 }
 
 void Port_SetLateUpdate(unsigned short classID, void (*lateUpdate)(void)); // Scene/Object.cpp
+void Port_SetDraw(unsigned short classID, void (*draw)(void));
+int Port_TallBackgroundAnchor(void); // Scene/Scene.cpp
 
 static void FixDecorations(void)
 {
     if (UFO_Decoration && UFO_Decoration->classID)
         Port_SetLateUpdate(UFO_Decoration->classID, Wide_UFO_Decoration_LateUpdate);
+}
+
+// ---- Things drawn as part of a background (ParallaxSprite.c: Mirage Saloon's cacti, Flying Battery's clouds): where
+// the engine moves a background down on a tall screen (Scene.cpp, tallLayerFills), they go down with it, by the same
+// amount for their own parallax factor. Elsewhere Port_TallBackgroundAnchor is -1 and they are drawn as the game does.
+
+static void Tall_ParallaxSprite_Draw(void)
+{
+    RSDK_THIS(ParallaxSprite);
+
+    const int32 anchor = Port_TallBackgroundAnchor();
+    if (anchor < 0) {
+        ParallaxSprite_Draw();
+        return;
+    }
+    RSDKScreenInfo *screen = &ScreenInfo[SceneInfo->currentScreenID];
+    const int32 half       = (screen->size.y - 240) / 2;
+    const int32 shift      = anchor - FROM_FIXED(self->parallaxFactor.y * half);
+    self->position.y += TO_FIXED(shift);
+    ParallaxSprite_Draw();
+    self->position.y -= TO_FIXED(shift);
+}
+
+static void FixParallaxSprites(void)
+{
+    if (ParallaxSprite && ParallaxSprite->classID)
+        Port_SetDraw(ParallaxSprite->classID, Tall_ParallaxSprite_Draw);
 }
 
 // ----
@@ -171,6 +200,7 @@ void PortGame_TallScreen(void)
 {
     FixCameras();
     FixDecorations();
+    FixParallaxSprites();
 
     static const struct {
         void (*from)(ScanlineInfo *);

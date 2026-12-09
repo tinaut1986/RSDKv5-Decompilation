@@ -49,6 +49,12 @@ void Port_SetLateUpdate(unsigned short classID, void (*lateUpdate)(void))
         objectClassList[stageObjectIDs[classID]].lateUpdate = lateUpdate;
 }
 
+void Port_SetDraw(unsigned short classID, void (*draw)(void))
+{
+    if (classID && classID < sceneInfo.classCount)
+        objectClassList[stageObjectIDs[classID]].draw = draw;
+}
+
 int32 RSDK::globalObjectCount = 0;
 int32 RSDK::globalObjectIDs[OBJECT_COUNT];
 int32 RSDK::stageObjectIDs[OBJECT_COUNT];

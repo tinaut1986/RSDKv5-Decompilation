@@ -34,6 +34,7 @@ bool VitaDev::flatRoto    = true;
 bool VitaDev::cmdStats    = false;
 int32 VitaDev::skipCmdTypes = 0;
 bool VitaDev::freeze        = false;
+int32 VitaDev::tallBackgrounds = 1;
 int32 VitaDev::skipLayerKinds = 0;
 int32 VitaDev::tileQuadMin    = 4;
 unsigned long long VitaDev::stageUs[VitaDev::STAGE_COUNT];
@@ -79,6 +80,11 @@ void ReadSwitches()
         if (!strcmp(name, "tilequads")) {
             VitaDev::tileQuadMin = value;
             VitaDev::Log("switch tilequads %d", value);
+            continue;
+        }
+        if (!strcmp(name, "tallbg")) {
+            VitaDev::tallBackgrounds = value;
+            VitaDev::Log("switch tallbg %d", value);
             continue;
         }
         if (!strcmp(name, "skipcmds")) {
@@ -140,6 +146,36 @@ void ReadSceneJump()
 }
 
 } // namespace
+
+void VitaDev::DumpLayers()
+{
+    char path[0x100];
+    DataPath(path, sizeof(path), "debug/layers.bin");
+    FILE *f = fopen(path, "wb");
+    if (!f)
+        return;
+    fwrite("RSLY", 1, 4, f);
+    fwrite(fullPalette, sizeof(fullPalette), 1, f);
+    fwrite(gfxLineBuffer, 1, SCREEN_YSIZE, f); // palette bank per screen line
+    fwrite(tilesetPixels, 1, TILESET_SIZE, f);
+    for (int32 l = 0; l < LAYER_COUNT; ++l) {
+        const TileLayer &t = tileLayers[l];
+        if (!t.layout || !t.xsize || !t.ysize)
+            continue;
+        const int32 hdr[10] = { l, t.type, t.drawGroup[0], t.widthShift, t.xsize, t.ysize, t.parallaxFactor, t.scrollSpeed, t.scrollPos,
+                                t.scrollInfoCount };
+        fwrite(hdr, sizeof(hdr), 1, f);
+        fwrite(t.layout, sizeof(uint16), (size_t)t.ysize << t.widthShift, f);
+        fwrite(t.lineScroll, 1, (size_t)t.ysize * TILE_SIZE, f);
+        for (int32 i = 0; i < t.scrollInfoCount; ++i) {
+            const int32 s[5] = { t.scrollInfo[i].tilePos, t.scrollInfo[i].parallaxFactor, t.scrollInfo[i].scrollSpeed,
+                                 t.scrollInfo[i].scrollPos, t.scrollInfo[i].deform };
+            fwrite(s, sizeof(s), 1, f);
+        }
+    }
+    fclose(f);
+    Log("dumplayers: %s written", path);
+}
 
 void VitaDev::Log(const char *fmt, ...)
 {
