@@ -49,6 +49,12 @@ void Port_SetLateUpdate(unsigned short classID, void (*lateUpdate)(void))
         objectClassList[stageObjectIDs[classID]].lateUpdate = lateUpdate;
 }
 
+void Port_SetUpdate(unsigned short classID, void (*update)(void))
+{
+    if (classID && classID < sceneInfo.classCount)
+        objectClassList[stageObjectIDs[classID]].update = update;
+}
+
 void Port_SetDraw(unsigned short classID, void (*draw)(void))
 {
     if (classID && classID < sceneInfo.classCount)

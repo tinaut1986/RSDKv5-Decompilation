@@ -67,6 +67,8 @@ int PortGame_PollItems(int *types, int max, int reset);
 void Port_SetLateUpdate(unsigned short classID, void (*lateUpdate)(void));
 // The same for a class's Draw.
 void Port_SetDraw(unsigned short classID, void (*draw)(void));
+// The same for a class's Update.
+void Port_SetUpdate(unsigned short classID, void (*update)(void));
 
 // Engine side (Scene/Scene.cpp, Vita): how many lines further down the zone fills of a tall screen put the current
 // stage's background, before its own parallax (tallLayerFills): something at parallax factor f (1.0 = 0x10000) is
