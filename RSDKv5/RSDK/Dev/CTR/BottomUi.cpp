@@ -126,7 +126,31 @@ static const Theme kThemes[] = {
 #undef THEME_SLANT
 #undef THEME
 enum { THEME_COUNT = sizeof(kThemes) / sizeof(kThemes[0]) };
-static const Theme &T() { return kThemes[Port::theme >= 0 && Port::theme < THEME_COUNT ? Port::theme : 0]; }
+// While a dialog is drawn (sOnDialog) the slanted themes' colours for its light blue (DialogPanel): dark text where
+// they had pale, white for the accent
+static bool sOnDialog;
+struct DialogScope {
+    DialogScope() { sOnDialog = true; }
+    ~DialogScope() { sOnDialog = false; }
+};
+static const Theme &T()
+{
+    const Theme &t = kThemes[Port::theme >= 0 && Port::theme < THEME_COUNT ? Port::theme : 0];
+    if (!sOnDialog || !t.slant)
+        return t;
+    static Theme d;
+    static const Theme *from;
+    if (from != &t) {
+        d        = t;
+        d.text   = Hex(0xFFFFFF);
+        d.label  = Hex(0x0E2A60);
+        d.dim    = Hex(0x0E2A60);
+        d.footer = Hex(0x0E2A60);
+        d.accent = Hex(0xFFFFFF);
+        from     = &t;
+    }
+    return d;
+}
 
 // MANIA's four colours, in the order tabs and cells take them: blue, red, yellow, green.
 static const u32 kMania[4] = { 0x2A6CF0, 0xE8333C, 0xF8C820, 0x34B24A };
@@ -167,17 +191,12 @@ static bool sNoShadow; // a box redrawn over itself (DrawInTopFrame): its shadow
 // ---- MANIA MENU: UIButton's slanted boxes. A box laid out in the rectangle (x, y, w, h) leans `lean` pixels: its top
 // edge from x + lean / 2 to x + w + lean / 2, its bottom one from x - lean / 2 to x + w - lean / 2, so its middle row is
 // the rectangle and what is laid out in it fits once it is sheared with the box (ShearDx: Text does it).
-static float SlantLean(float h) { return h < 24 ? h : 24; } // 45 degrees, at most 24 pixels (the tall boxes)
-// A big box (taller than a row) leans no further than it stays on the screen
-static float SlantLean(float x, float w, float h)
-{
-    float l = SlantLean(h);
-    if (h > 40) {
-        const float room = 2 * (x < W - x - w ? x : W - x - w);
-        l = room < l ? (room > 8 ? room : 8) : l;
-    }
-    return l;
-}
+static float SlantLean(float h) { return h; } // 45 degrees, as the Vita's (LeanOf)
+// Every box at 45 degrees, half its lean past its rectangle at each side: where that is past the screen's edge the box
+// runs on out of it (its contents stay in the rectangle, moved along the slant: ShearDx). The dialogs have their own
+// shape (DialogShape).
+enum { TALL_H = 40 };
+static void SlantGeom(float x, float w, float h, float *sx, float *sw, float *lean) { *lean = SlantLean(h), *sx = x, *sw = w; }
 
 static void SlantShape(float x, float y, float w, float h, float lean, u32 col, float z)
 {
@@ -189,8 +208,10 @@ static void SlantShape(float x, float y, float w, float h, float lean, u32 col, 
 // The row y's span of the slanted box (x, y0, w, h)
 static void SlantSpan(float x, float y0, float w, float h, float yy, float *x0, float *x1)
 {
-    const float lean = SlantLean(x, w, h), d = lean * (0.5f - (yy - y0) / h);
-    *x0 = x + d, *x1 = x + w + d;
+    float sx, sw, lean;
+    SlantGeom(x, w, h, &sx, &sw, &lean);
+    const float d = lean * (0.5f - (yy - y0) / h);
+    *x0 = sx + d, *x1 = sx + sw + d;
 }
 
 // The last slanted box drawn: text inside it moves with its slant
@@ -209,16 +230,41 @@ static float ShearDx(float x, float cy)
 // The colour behind, a little up and to the left, the black body in front (UIButton_Draw)
 static void SlantPanel(float x, float y, float z, float w, float h, u32 edge, u32 body)
 {
-    const float lean = SlantLean(x, w, h), o = h > 40 ? 4 : 3, lb = lean * (h - o) / h;
+    float sx, sw, lean;
+    SlantGeom(x, w, h, &sx, &sw, &lean);
+    const float o = h > TALL_H ? 4 : 3, lb = lean * (h - o) / h;
     if (!sNoShadow)
-        SlantShape(x + 3, y + 3, w, h, lean, C2D_Color32(0, 0, 0, 90), z - 0.005f);
-    SlantShape(x, y, w - o, h - o, lb, edge, z);
-    SlantShape(x + o, y + o, w - o, h - o, lb, body, z + 0.005f);
-    sShear = { true, x, y, w, h, lean };
+        SlantShape(sx + 3, y + 3, sw, h, lean, C2D_Color32(0, 0, 0, 90), z - 0.005f);
+    SlantShape(sx, y, sw - o, h - o, lb, edge, z);
+    SlantShape(sx + o, y + o, sw - o, h - o, lb, body, z + 0.005f);
+    sShear = { true, sx, y, sw, h, lean };
 }
+
+// The game's dialogs (UIDialog, the boot's questions): a light blue band across the screen, its top-left and bottom-right
+// corners cut at 45 degrees from far in, so its slanted sides run down most of its height before they leave the screen
+static float sDialogCutMax = 110; // the release notes' view lowers it: a wide box of text
+static float DialogCut(float h) { return h - 24 < sDialogCutMax ? (h - 24 > 20 ? h - 24 : 20) : sDialogCutMax; }
+static void DialogShape(float y, float h, u32 col, float z)
+{
+    const float c = DialogCut(h);
+    // a convex hexagon, a fan from its top-left corner
+    const float px[6] = { c, W, W, W - c, 0, 0 }, py[6] = { y, y, y + h - c, y + h, y + h, y + c };
+    for (int i = 1; i < 5; ++i) C2D_DrawTriangle(px[0], py[0], col, px[i], py[i], col, px[i + 1], py[i + 1], col, z);
+}
+
+// A scroll bar's thumb while it is held: the slanted themes' pressFill is the black of their boxes (it vanished)
+static u32 ThumbHeld() { return T().slant ? T().pressEdge : T().pressFill; }
 
 static void Panel(float x, float y, float z, float w, float h, u32 edge, u32 fill, int inset)
 {
+    if (T().slant && inset == 2) { // a dialog
+        (void)x, (void)w, (void)edge, (void)fill;
+        if (!sNoShadow)
+            DialogShape(y + 4, h, C2D_Color32(0, 0, 0, 90), z - 0.005f);
+        DialogShape(y, h, Hex(0x31A1F6), z);
+        sShear.on = false;
+        return;
+    }
     if (T().slant) {
         (void)fill, (void)inset;
         SlantPanel(x, y, z, w, h, edge, Rgb(0, 0, 0));
@@ -1220,6 +1266,7 @@ void BottomUi::LoadArtAtBoot()
 static void DrawArt(int id, float x, float y, float s, float z)
 {
     const ArtFrame &a = sArt[id];
+    x += ShearDx(x, y + (a.py + a.h / 2.0f) * s); // in a slanted box: along its slant, as the text
     C2D_DrawImageAt(a.img, x + a.px * s, y + a.py * s, z, NULL, s, s);
 }
 
@@ -2033,7 +2080,7 @@ static void DrawNotes(const UpdateStatus &st, float x, float y, float w, float b
     if (maxs > 0) {
         const float view = sNoteBoxH - 8, thumb = view * view / (view + maxs) < 14 ? 14 : view * view / (view + maxs);
         C2D_DrawRectSolid(x + w - 8, sNoteBoxY + 4 + (view - thumb) * sNoteScroll / maxs, z + 0.03f, 4, thumb,
-                          sNoteTouchY >= 0 ? T().pressFill : T().cellLine);
+                          sNoteTouchY >= 0 ? ThumbHeld() : T().cellLine);
     }
     const float bw = (w - 8) / 3;
     const u32 off = Rgb(90, 100, 115);
@@ -2151,7 +2198,8 @@ static void DrawUpdatesTab()
     Text(Tr("STATUS"), 14, USTATUS_Y + 4, 0.4f, dim, 0, 0.32f);
     char msg[96];
     snprintf(msg, sizeof(msg), "%s V%s", Tr("INSTALLED"), PORT_VERSION_LABEL);
-    Text(msg, W - 14, USTATUS_Y + 4, 0.38f, dim, C2D_AlignRight, 0.32f);
+    // (a slanted box: at its bottom right, where it is clear of the label)
+    Text(msg, W - 14, T().slant ? USTATUS_Y + USTATUS_H - 16 : USTATUS_Y + 4, 0.38f, dim, C2D_AlignRight, 0.32f);
     UpperCopy(msg, sizeof(msg), sUpdConfirm ? "DOWNLOAD AND INSTALL THIS VERSION?" : st.message[0] ? st.message : "CHECK LOOKS FOR A NEW VERSION");
     const u32 col = st.state == UPDATE_ERROR ? bad : (st.state == UPDATE_AVAILABLE || sUpdConfirm) ? warn
                     : (st.state == UPDATE_DONE || st.state == UPDATE_CURRENT) ? good : T().text;
@@ -2252,6 +2300,101 @@ static bool UpdatePromptShown() { return Updater_AutoPrompt() != UPDATE_PROMPT_N
 enum { PBOX_X = 16, PBOX_Y = HEADER_H + 10, PBOX_W = W - 32, PBOX_H = H - HEADER_H - 20 };
 static const float kPromptBy = PBOX_Y + PBOX_H - 32;
 
+// ---- the dialogs' layout. In the slanted themes a dialog is a band across the screen with its corners cut far in
+// (DialogShape), so what is in it is laid out row by row in what the shape leaves at that height: each line of text,
+// button or picture centred on the blue at its height, as the game's dialogs do (so the lines step along the slant).
+// Elsewhere the rows are the box's.
+struct Dlg {
+    float x, y, w, h; // the rectangle Panel got
+};
+static const Dlg kPBox = { PBOX_X - 2, PBOX_Y - 2, PBOX_W + 4, PBOX_H + 4 };
+
+// What the dialog leaves between the rows y0 and y1, a margin in
+static void DlgSpan(const Dlg &d, float y0, float y1, float *l, float *r)
+{
+    enum { M = 8 };
+    if (!T().slant) {
+        *l = d.x + M + 2, *r = d.x + d.w - M - 2;
+        return;
+    }
+    const float c = DialogCut(d.h), L = c - (y0 - d.y) + M, R = W - c + (d.h - (y1 - d.y)) - M;
+    *l = L > M ? L : M;
+    *r = R < W - M ? R : W - M;
+}
+
+static float SysTextWAt(const char *s, float scale)
+{
+    static C2D_TextBuf buf;
+    if (!buf)
+        buf = C2D_TextBufNew(256);
+    C2D_TextBufClear(buf);
+    C2D_Text t;
+    C2D_TextParse(&t, buf, s);
+    float w = 0, h = 0;
+    C2D_TextGetDimensions(&t, scale, scale, &w, &h);
+    return w;
+}
+
+// `s` from y in lines of lineH, each as wide as the dialog leaves at its rows, centred on the screen when it fits there;
+// returns the y under the last
+static float DlgText(const Dlg &d, const char *s, float y, float scale, u32 col, float lineH, float z, int maxLines = 6)
+{
+    char line[160];
+    for (int n = 0; *s && n < maxLines; ++n) {
+        while (*s == ' ')
+            ++s;
+        float l, r;
+        DlgSpan(d, y, y + lineH, &l, &r);
+        const char *end = s, *fit = NULL;
+        for (;;) { // whole words while they fit
+            const char *w = end;
+            while (*w == ' ')
+                ++w;
+            while (*w && *w != ' ')
+                ++w;
+            const int len = (int)(w - s) < (int)sizeof(line) - 1 ? (int)(w - s) : (int)sizeof(line) - 1;
+            memcpy(line, s, len);
+            line[len] = 0;
+            if (fit && SysTextWAt(line, scale) > r - l)
+                break;
+            fit = end = w;
+            if (!*w)
+                break;
+        }
+        const int len = (int)(fit - s) < (int)sizeof(line) - 1 ? (int)(fit - s) : (int)sizeof(line) - 1;
+        memcpy(line, s, len);
+        line[len] = 0;
+        s             = fit;
+        const float lw = SysTextWAt(line, scale);
+        const float x  = (l + r) / 2 - lw / 2;
+        Text(line, x, y, scale, col, 0, z);
+        y += lineH;
+    }
+    return y;
+}
+
+// The middle of the blue between the rows y0 and y1
+static float DlgCentre(const Dlg &d, float y0, float y1)
+{
+    float l, r;
+    DlgSpan(d, y0, y1, &l, &r);
+    return (l + r) / 2;
+}
+
+// A row of n buttons `want` wide (less where the dialog is narrower), 8 apart, centred as the text: the first's x, the
+// width (a slanted button's ends stick out half its height)
+static void DlgRow(const Dlg &d, float y, float h, int n, float want, float *x0, float *bw)
+{
+    float l, r;
+    DlgSpan(d, y, y + h, &l, &r);
+    if (T().slant)
+        l += h / 2, r -= h / 2;
+    float w = want;
+    if (n * w + (n - 1) * 8 > r - l)
+        w = (r - l - (n - 1) * 8) / n;
+    *x0 = (l + r) / 2 - (n * w + (n - 1) * 8) / 2, *bw = w;
+}
+
 // An information box over the bottom screen while the game goes on above (Ask stops the game and takes the top screen
 // too): a title, a few lines, OK. It takes every touch while it is up; the buttons stay the game's.
 static struct {
@@ -2273,7 +2416,8 @@ static void ShowInfo(const char *title, const char *const *lines, int count)
 
 static void InfoOkRect(float *x, float *y, float *w, float *h)
 {
-    *w = 120, *h = 24, *x = W / 2.0f - 60, *y = kPromptBy;
+    DlgRow(kPBox, kPromptBy, 24, 1, 120, x, w);
+    *h = 24, *y = kPromptBy;
 }
 
 static int InfoHit(int px, int py)
@@ -2287,21 +2431,14 @@ static void DrawInfoBox()
 {
     if (!sInfo.open)
         return;
+    DialogScope dialog;
     const float bx = PBOX_X, by = PBOX_Y, bw = PBOX_W;
     C2D_DrawRectSolid(0, 0, 0.8f, W, H, C2D_Color32(0, 0, 0, 170));
     Panel(bx - 2, by - 2, 0.82f, bw + 4, PBOX_H + 4, T().popEdge, T().popFill, 2);
-    Text(sInfo.title, W / 2.0f, by + 10, 0.6f, T().accent, C2D_AlignCenter, 0.95f);
-    // Each line below the one before, as tall as it wraps (as Ask)
-    float ly = by + 38;
-    for (int i = 0; i < sInfo.count; ++i) {
-        Text(sInfo.lines[i], bx + 12, ly, 0.45f, i == sInfo.count - 1 && sInfo.count > 1 ? T().dim : T().text, C2D_WordWrap, 0.95f, bw - 24);
-        C2D_Text t;
-        C2D_TextParse(&t, sTextBuf, sInfo.lines[i]);
-        float tw = 0, th = 0;
-        C2D_TextGetDimensions(&t, 0.45f, 0.45f, &tw, &th);
-        const float rows = (float)(int)(tw / ((bw - 24) * 0.85f)) + 1;
-        ly += rows * th + 8 > 34 ? rows * th + 8 : 34;
-    }
+    (void)bw;
+    float ly = DlgText(kPBox, sInfo.title, by + 10, 0.6f, T().accent, 18, 0.95f) + 10;
+    for (int i = 0; i < sInfo.count; ++i)
+        ly = DlgText(kPBox, sInfo.lines[i], ly, 0.45f, i == sInfo.count - 1 && sInfo.count > 1 ? T().dim : T().text, 14, 0.95f) + 8;
     float x, y, w, h;
     InfoOkRect(&x, &y, &w, &h);
     Button(x, y, w, h, "OK", PressedLook(INFO_OK), T().cellEdge, T().text, 0.9f);
@@ -2312,13 +2449,18 @@ static void DrawUpdatePrompt()
     const UpdatePrompt prompt = Updater_AutoPrompt();
     if (prompt == UPDATE_PROMPT_NONE)
         return;
+    DialogScope dialog;
     UpdateStatus st;
     Updater_GetStatus(&st);
     sDrawnRevision = st.revision;
     const float z = 0.85f;
     C2D_DrawRectSolid(0, 0, 0.8f, W, H, C2D_Color32(0, 0, 0, 170));
+    sDialogCutMax = prompt == UPDATE_PROMPT_ASK && sPromptNotes ? 24 : 110; // the notes: a wide box of text
     Panel(PBOX_X - 2, PBOX_Y - 2, 0.82f, PBOX_W + 4, PBOX_H + 4, T().popEdge, T().popFill, 2);
-    const float cx = W / 2.0f, x = PBOX_X + 8, w = PBOX_W - 16, by = kPromptBy;
+    sDialogCutMax = 110;
+    const float x = PBOX_X + 8, w = PBOX_W - 16, by = kPromptBy;
+    const Dlg &d = kPBox;
+    float bx, bw;
     const u32 text = T().text, dim = T().dim, warn = Rgb(240, 200, 80);
     char line[96], ver[48];
     UpperCopy(ver, sizeof(ver), st.version);
@@ -2327,25 +2469,27 @@ static void DrawUpdatePrompt()
         return;
     }
     if (prompt == UPDATE_PROMPT_ASK) {
-        Text(Tr("UPDATE AVAILABLE"), cx, PBOX_Y + 8, 0.6f, T().accent, C2D_AlignCenter, 0.95f);
+        float ly = DlgText(d, Tr("UPDATE AVAILABLE"), PBOX_Y + 8, 0.6f, T().accent, 18, 0.95f) + 8;
         snprintf(line, sizeof(line), "%s: %s", Tr("NEW VERSION"), ver);
-        Text(line, cx, PBOX_Y + 34, 0.5f, text, C2D_AlignCenter, 0.95f);
-        Text(Tr("INSTALL IT NOW?"), cx, PBOX_Y + 52, 0.5f, text, C2D_AlignCenter, 0.95f);
-        Text(Tr("UNSAVED PROGRESS IS LOST"), cx, PBOX_Y + 70, 0.42f, warn, C2D_AlignCenter, 0.95f);
+        ly = DlgText(d, line, ly, 0.5f, text, 15, 0.95f) + 2;
+        ly = DlgText(d, Tr("INSTALL IT NOW?"), ly, 0.5f, text, 15, 0.95f) + 2;
+        ly = DlgText(d, Tr("UNSAVED PROGRESS IS LOST"), ly, 0.42f, T().slant ? Hex(0x7A1030) : warn, 13, 0.95f) + 2;
         snprintf(line, sizeof(line), "(%s: %s)", Tr("UPDATES TAB"), Tr("AUTO UPDATE"));
-        Text(line, cx, PBOX_Y + 86, 0.4f, dim, C2D_AlignCenter, 0.95f);
-        Button(cx - 75, PBOX_Y + 108, 150, 24, "WHAT'S NEW", sPressed == PHIT_NEWS, T().cellEdge, Rgb(100, 220, 255), 0.9f);
-        const float bw = (w - 8) / 2;
-        Button(x, by, bw, 24, "LATER", sPressed == PHIT_LATER, T().cellEdge, text, 0.9f);
-        Button(x + bw + 8, by, bw, 24, "INSTALL", sPressed == PHIT_INSTALL, warn, text, 0.9f);
+        DlgText(d, line, ly, 0.4f, dim, 12, 0.95f);
+        DlgRow(d, PBOX_Y + 108, 24, 1, 150, &bx, &bw);
+        Button(bx, PBOX_Y + 108, bw, 24, "WHAT'S NEW", sPressed == PHIT_NEWS, T().cellEdge, Rgb(100, 220, 255), 0.9f);
+        DlgRow(d, by, 24, 2, (w - 8) / 2, &bx, &bw);
+        Button(bx, by, bw, 24, "LATER", sPressed == PHIT_LATER, T().cellEdge, text, 0.9f);
+        Button(bx + bw + 8, by, bw, 24, "INSTALL", sPressed == PHIT_INSTALL, warn, text, 0.9f);
         return;
     }
     if (prompt == UPDATE_PROMPT_ERROR) {
-        Text(Tr("UPDATE FAILED"), cx, PBOX_Y + 8, 0.6f, Rgb(240, 100, 100), C2D_AlignCenter, 0.95f);
+        DlgText(d, Tr("UPDATE FAILED"), PBOX_Y + 8, 0.6f, T().slant ? Hex(0x7A1030) : Rgb(240, 100, 100), 18, 0.95f);
         UpperCopy(line, sizeof(line), st.message);
-        Text(Tr(line), cx, PBOX_Y + 44, 0.5f, text, C2D_AlignCenter, 0.95f);
-        Text(Tr("THE GAME KEEPS RUNNING AS IT WAS."), cx, PBOX_Y + 66, 0.42f, dim, C2D_AlignCenter, 0.95f);
-        Button(cx - 60, by, 120, 24, "OK", sPressed == PHIT_LATER, T().cellEdge, text, 0.9f);
+        float ly = DlgText(d, Tr(line), PBOX_Y + 44, 0.5f, text, 15, 0.95f) + 6;
+        DlgText(d, Tr("THE GAME KEEPS RUNNING AS IT WAS."), ly, 0.42f, dim, 13, 0.95f);
+        DlgRow(d, by, 24, 1, 120, &bx, &bw);
+        Button(bx, by, bw, 24, "OK", sPressed == PHIT_LATER, T().cellEdge, text, 0.9f);
         return;
     }
     // WORKING / RESTART: one bar for the download and the install, then the 10 s before the game starts again.
@@ -2353,45 +2497,50 @@ static void DrawUpdatePrompt()
     if (prompt == UPDATE_PROMPT_RESTART) {
         const unsigned secs = Port::RelaunchSecondsLeft(&fill);
         snprintf(line, sizeof(line), "%u S", secs);
-        Text(Tr("RESTARTING THE GAME"), cx, PBOX_Y + 40, 0.5f, text, C2D_AlignCenter, 0.95f);
+        DlgText(d, Tr("RESTARTING THE GAME"), PBOX_Y + 40, 0.5f, text, 15, 0.95f, 1);
     }
     else {
         fill = (st.progress > 100 ? 100 : st.progress) / 100.0f;
         snprintf(line, sizeof(line), "%u%%", st.progress > 100 ? 100 : st.progress);
         char msg[96];
         UpperCopy(msg, sizeof(msg), st.message);
-        Text(Tr(msg), cx, PBOX_Y + 40, 0.5f, text, C2D_AlignCenter, 0.95f);
+        DlgText(d, Tr(msg), PBOX_Y + 40, 0.5f, text, 15, 0.95f, 1);
     }
-    Text(Tr("UPDATING"), cx, PBOX_Y + 8, 0.6f, T().accent, C2D_AlignCenter, 0.95f);
-    const float px = x + 6, py = PBOX_Y + 66, pw = w - 12, ph = 18;
+    DlgText(d, Tr("UPDATING"), PBOX_Y + 8, 0.6f, T().accent, 18, 0.95f);
+    const float py = PBOX_Y + 66, ph = 18;
+    float px, pw;
+    DlgRow(d, py, T().slant ? 0 : ph, 1, w - 12, &px, &pw); // a straight bar: no slanted ends
+    const float cx = px + pw / 2;
     C2D_DrawRectSolid(px, py, 0.86f, pw, ph, Rgb(44, 54, 70));
     C2D_DrawRectSolid(px, py, 0.87f, pw * fill, ph, prompt == UPDATE_PROMPT_RESTART ? Rgb(235, 140, 50) : Rgb(60, 160, 100));
     Text(line, cx, py + 2, 0.5f, Rgb(255, 255, 255), C2D_AlignCenter, 0.95f);
-    Text(Tr("DO NOT TURN THE CONSOLE OFF."), cx, PBOX_Y + 96, 0.42f, warn, C2D_AlignCenter, 0.95f);
+    DlgText(d, Tr("DO NOT TURN THE CONSOLE OFF."), PBOX_Y + 96, 0.42f, T().slant ? Hex(0x7A1030) : warn, 13, 0.95f);
     const bool canCancel = prompt == UPDATE_PROMPT_WORKING && st.state == UPDATE_DOWNLOADING;
-    Button(cx - 70, by, 140, 24, canCancel ? "CANCEL" : "PLEASE WAIT", canCancel && sPressed == PHIT_LATER, T().cellEdge,
+    DlgRow(d, by, 24, 1, 140, &bx, &bw);
+    Button(bx, by, bw, 24, canCancel ? "CANCEL" : "PLEASE WAIT", canCancel && sPressed == PHIT_LATER, T().cellEdge,
            canCancel ? text : dim, 0.9f);
 }
 
 static int PromptHit(int px, int py)
 {
     const UpdatePrompt prompt = Updater_AutoPrompt();
-    const float cx = W / 2.0f, x = PBOX_X + 8, w = PBOX_W - 16, by = kPromptBy;
+    const float x = PBOX_X + 8, w = PBOX_W - 16, by = kPromptBy;
+    float bx, bw;
     if (prompt == UPDATE_PROMPT_ASK && sPromptNotes)
         return NotesHit(px, py, x, w, by, PHIT_PREV);
     if (prompt == UPDATE_PROMPT_ASK) {
-        const float bw = (w - 8) / 2;
-        if (Inside(px, py, cx - 75, PBOX_Y + 108, 150, 24))
+        DlgRow(kPBox, PBOX_Y + 108, 24, 1, 150, &bx, &bw);
+        if (Inside(px, py, bx, PBOX_Y + 108, bw, 24))
             return PHIT_NEWS;
-        if (Inside(px, py, x, by, bw, 24))
+        DlgRow(kPBox, by, 24, 2, (w - 8) / 2, &bx, &bw);
+        if (Inside(px, py, bx, by, bw, 24))
             return PHIT_LATER;
-        if (Inside(px, py, x + bw + 8, by, bw, 24))
+        if (Inside(px, py, bx + bw + 8, by, bw, 24))
             return PHIT_INSTALL;
         return -1;
     }
-    if (prompt == UPDATE_PROMPT_ERROR)
-        return Inside(px, py, cx - 60, by, 120, 24) ? PHIT_LATER : -1;
-    return Inside(px, py, cx - 70, by, 140, 24) ? PHIT_LATER : -1;
+    DlgRow(kPBox, by, 24, 1, prompt == UPDATE_PROMPT_ERROR ? 120 : 140, &bx, &bw);
+    return Inside(px, py, bx, by, bw, 24) ? PHIT_LATER : -1;
 }
 
 static void PromptTap(int i)
@@ -2558,7 +2707,7 @@ static void DrawAchievementsTab()
         const float view = H - ACH_TOP, total = view + AchMaxScroll(), thumb = view * view / total;
         C2D_DrawRectSolid(W - 8, ACH_TOP, 0.4f, 4, view, T().tabOffFill);
         C2D_DrawRectSolid(W - 8, ACH_TOP + (view - thumb) * sAchScroll / AchMaxScroll(), 0.41f, 4, thumb,
-                          sAchBar || sAchDragging ? T().pressFill : T().cellLine);
+                          sAchBar || sAchDragging ? ThumbHeld() : T().cellLine);
     }
 
     // Header row: the count, NOTICE and SOUND
@@ -2583,12 +2732,13 @@ static void DrawAchievementsTab()
 
     // One opened: its ring at three times, name, description, when
     if (sAchDetail >= 0 && sAchDetail < n) {
+        DialogScope dialog;
         const AchievementInfo &a = achievementList[sAchDetail];
         C2D_DrawRectSolid(0, HEADER_H, 0.8f, W, H - HEADER_H, C2D_Color32(0, 0, 0, 150));
         Panel(PBOX_X - 2, PBOX_Y - 2, 0.82f, PBOX_W + 4, PBOX_H + 4, T().popEdge, T().popFill, 2);
-        DrawAchMark(W / 2.0f, PBOX_Y + 30, 3, a.achieved, 0.86f);
-        Text(a.name.c_str(), W / 2.0f, PBOX_Y + 60, 0.55f, a.achieved ? T().accent : T().dim, C2D_AlignCenter, 0.9f);
-        Text(Tr(a.description.c_str()), W / 2.0f, PBOX_Y + 82, 0.45f, T().text, C2D_AlignCenter | C2D_WordWrap, 0.9f, PBOX_W - 24);
+        DrawAchMark(DlgCentre(kPBox, PBOX_Y + 6, PBOX_Y + 54), PBOX_Y + 30, 3, a.achieved, 0.86f);
+        const float ly = DlgText(kPBox, a.name.c_str(), PBOX_Y + 60, 0.55f, a.achieved ? T().accent : T().dim, 17, 0.9f, 2) + 4;
+        DlgText(kPBox, Tr(a.description.c_str()), ly, 0.45f, T().text, 14, 0.9f, 4);
         AchDateText(sAchDetail, line, sizeof(line));
         char status[96];
         if (!a.achieved)
@@ -2597,8 +2747,10 @@ static void DrawAchievementsTab()
             snprintf(status, sizeof(status), "%s %s", Tr("UNLOCKED"), line);
         else
             snprintf(status, sizeof(status), "%s", Tr("UNLOCKED"));
-        Text(status, W / 2.0f, PBOX_Y + PBOX_H - 58, 0.42f, a.achieved ? Rgb(110, 220, 130) : T().dim, C2D_AlignCenter, 0.9f);
-        Button(W / 2.0f - 60, PBOX_Y + PBOX_H - 32, 120, 24, "CLOSE", sPressed == 102, T().cellEdge, T().text, 0.9f);
+        DlgText(kPBox, status, PBOX_Y + PBOX_H - 58, 0.42f, a.achieved ? (T().slant ? Hex(0x0A5A2A) : Rgb(110, 220, 130)) : T().dim, 13, 0.9f, 1);
+        float bx, bw;
+        DlgRow(kPBox, PBOX_Y + PBOX_H - 32, 24, 1, 120, &bx, &bw);
+        Button(bx, PBOX_Y + PBOX_H - 32, bw, 24, "CLOSE", sPressed == 102, T().cellEdge, T().text, 0.9f);
     }
 }
 
@@ -2607,7 +2759,9 @@ static void DrawAchievementsTab()
 static int AchInput(u32 held, u32 down, const touchPosition &t)
 {
     if (sAchDetail >= 0) {
-        const bool onClose = Inside(t.px, t.py, W / 2.0f - 60, PBOX_Y + PBOX_H - 32, 120, 24);
+        float bx, bw;
+        DlgRow(kPBox, PBOX_Y + PBOX_H - 32, 24, 1, 120, &bx, &bw);
+        const bool onClose = Inside(t.px, t.py, bx, PBOX_Y + PBOX_H - 32, bw, 24);
         if (down & KEY_TOUCH) {
             sAchDetail = -1; // CLOSE, or anywhere
             sDirty     = true;
@@ -2636,8 +2790,14 @@ static int AchInput(u32 held, u32 down, const touchPosition &t)
         sAchBar      = t.px >= W - 20 && AchMaxScroll() > 0;
     }
     if ((held & KEY_TOUCH) && sAchTouchY >= 0) {
-        if (sAchBar)
-            sAchScroll = (t.py - ACH_TOP) * AchMaxScroll() / (H - ACH_TOP);
+        if (sAchBar) { // the thumb's middle under the finger (the screen's last row is out of reach)
+            const float view = H - ACH_TOP, thumb = view * view / (view + AchMaxScroll());
+            sAchScroll = (t.py - ACH_TOP - thumb / 2) * AchMaxScroll() / (view - thumb);
+            if (sAchScroll < 0)
+                sAchScroll = 0;
+            if (sAchScroll > AchMaxScroll())
+                sAchScroll = AchMaxScroll();
+        }
         else {
             if (t.py - sAchTouchStart > 4 || sAchTouchStart - t.py > 4)
                 sAchDragging = true;
@@ -2821,7 +2981,7 @@ static void DrawStagePicker()
         const float view = H - PICK_TOP, total = view + PickMaxScroll(), thumb = view * view / total;
         C2D_DrawRectSolid(W - 7, PICK_TOP, 0.4f, 4, view, T().tabOffFill);
         C2D_DrawRectSolid(W - 7, PICK_TOP + (view - thumb) * sPickScroll / PickMaxScroll(), 0.41f, 4, thumb,
-                          sPickDrag ? T().pressFill : T().cellLine);
+                          sPickDrag ? ThumbHeld() : T().cellLine);
     }
     // Header row, over what scrolls up past it: the title, BACK (in a category) and CLOSE
     C2D_DrawRectSolid(0, HEADER_H, 0.5f, W, PICK_TOP - HEADER_H, T().bg);
@@ -2977,7 +3137,7 @@ static MlLook Look()
 {
     if (T().slant == 2)
         return { HEADER_H + 40, 20, 25, W - 8 - 232, 232, 5, GS_LETTERS, true };
-    return { HEADER_H + 42, 28, 31, 12, 296, 0, GS_SLIM, false };
+    return { HEADER_H + 42, 28, 31, 16, 288, 0, GS_SLIM, false };
 }
 static float RowX(const MlLook &L, int k) { return L.x - k * L.stair; }
 static const u32 kMlText = 0xFFFFFFFF;
@@ -3135,7 +3295,7 @@ static void DrawPauseHeading(int heading)
 }
 
 // UIInfoLabel: the chosen row's help (the system font: the game's small one is too wide to read in four lines), centred on a black slanted box at the bottom; returns its top
-enum { ML_LABEL_LINE = 12, ML_LABEL_PAD = 4, ML_LABEL_LINES = 4 };
+enum { ML_LABEL_LINE = 12, ML_LABEL_PAD = 4, ML_LABEL_LINES = 5 };
 static float DrawManiaLabel(const char *text, bool measureOnly, float py = 0)
 {
     if (!text || !text[0])
@@ -3157,7 +3317,7 @@ static float DrawManiaLabel(const char *text, bool measureOnly, float py = 0)
         return bh;
     float tw = 0;
     for (int i = 0; i < n; ++i) tw = SysTextW(lines[i]) > tw ? SysTextW(lines[i]) : tw;
-    const float lean = SlantLean(bh), bw = tw + lean + 2 * 10, x = pause ? 8 + lean / 2 : (W - bw) / 2, y = pause ? py : H - 3 - bh;
+    const float lean = SlantLean(bh), bw = tw + 2 * 10, x = pause ? 8 + lean / 2 : (W - bw) / 2, y = pause ? py : H - 3 - bh;
     SlantShape(x, y, bw, bh, lean, Rgb(0, 0, 0), 0.4f);
     sShear = { true, x, y, bw, bh, lean };
     for (int i = 0; i < n; ++i)
@@ -3475,11 +3635,15 @@ static void Draw()
     char title[48];
     const int phase = DevFtp::InstallNotice(title, sizeof(title), &progress, &seconds);
     if (phase) {
+        DialogScope dialog;
         C2D_DrawRectSolid(0, 0, 0.8f, W, H, C2D_Color32(0, 0, 0, 170));
         const float bx = 30, by = 80, bw = W - 60, bh = 84;
         Panel(bx - 2, by - 2, 0.82f, bw + 4, bh + 4, T().popEdge, T().popFill, 2);
-        Text(title, W / 2.0f, by + 8, 0.6f, Rgb(255, 255, 255), C2D_AlignCenter, 0.95f); // above the dimmer and the box
-        const float px = bx + 14, py = by + 44, pw = bw - 28, ph = 24;
+        const Dlg d = { bx - 2, by - 2, bw + 4, bh + 4 };
+        DlgText(d, title, by + 8, 0.6f, Rgb(255, 255, 255), 18, 0.95f, 1); // above the dimmer and the box
+        const float py = by + 44, ph = 24;
+        float px, pw;
+        DlgRow(d, py, T().slant ? 0 : ph, 1, bw - 28, &px, &pw);
         C2D_DrawRectSolid(px, py, 0.86f, pw, ph, Rgb(44, 54, 70));
         const float fill = progress < 0 ? 0 : progress > 1 ? 1 : progress;
         C2D_DrawRectSolid(px, py, 0.88f, pw * fill, ph, phase == 3 ? Rgb(235, 140, 50) : Rgb(60, 160, 100));
@@ -3685,16 +3849,16 @@ static void ShadowText(const char *s, float x, float y, float scale, u32 col, u3
 static void DrawLoadingDialog(float by, float bh)
 {
     char line[64];
-    const u32 dark = Hex(0x292029);
-    const float c  = 46; // the corners' legs
-    C2D_DrawRectSolid(0, by, 0.3f, W, bh, Hex(0x31A1F6));
-    C2D_DrawTriangle(0, by, dark, c, by, dark, 0, by + c, dark, 0.31f);
-    C2D_DrawTriangle(W, by + bh, dark, W - c, by + bh, dark, W, by + bh - c, dark, 0.31f);
-    ShadowText(Tr(sLoad.title), W / 2.0f, by + 10, 0.55f, Rgb(255, 255, 255), C2D_AlignCenter);
-    ShadowText(Tr(sLoad.step), W / 2.0f, by + 32, 0.5f, Rgb(255, 255, 255), C2D_AlignCenter);
-    Text(sLoad.file, W / 2.0f, by + 50, 0.4f, Hex(0x0E2A60), C2D_AlignCenter, 0.4f);
+    DialogShape(by, bh, Hex(0x31A1F6), 0.3f);
+    // each line and the bar centred on the blue at its height (DlgCentre), as the game's dialogs
+    const Dlg d = { 0, by, W, bh };
+    ShadowText(Tr(sLoad.title), DlgCentre(d, by + 10, by + 26), by + 10, 0.55f, Rgb(255, 255, 255), C2D_AlignCenter);
+    ShadowText(Tr(sLoad.step), DlgCentre(d, by + 32, by + 47), by + 32, 0.5f, Rgb(255, 255, 255), C2D_AlignCenter);
+    Text(sLoad.file, DlgCentre(d, by + 50, by + 62), by + 50, 0.4f, Hex(0x0E2A60), C2D_AlignCenter, 0.4f);
 
-    const float ph = 18, pw = 200, px = (W - pw) / 2, py = by + 74;
+    const float ph = 18, py = by + 74;
+    float px, pw;
+    DlgRow(d, py, ph, 1, 200, &px, &pw);
     const float f = sLoad.progress < 0 ? 0 : sLoad.progress > 1 ? 1 : sLoad.progress, fw = pw * f;
     SlantShape(px + 3, py + 3, pw, ph, ph, Hex(0xCD6583), 0.33f);
     SlantShape(px, py, pw, ph, ph, Rgb(0, 0, 0), 0.34f);
@@ -3705,10 +3869,10 @@ static void DrawLoadingDialog(float by, float bh)
     }
     snprintf(line, sizeof(line), "%u%%", (unsigned)(f * 100));
     // The number white, then black over it where the bar is filled (its middle row ends at px + fw)
-    Text(line, W / 2.0f, py + 1, 0.48f, Rgb(255, 255, 255), C2D_AlignCenter, 0.4f);
+    Text(line, px + pw / 2, py + 1, 0.48f, Rgb(255, 255, 255), C2D_AlignCenter, 0.4f);
     if (fw > 0) {
         ScissorColumns(0, px + fw);
-        Text(line, W / 2.0f, py + 1, 0.48f, Rgb(0, 0, 0), C2D_AlignCenter, 0.45f);
+        Text(line, px + pw / 2, py + 1, 0.48f, Rgb(0, 0, 0), C2D_AlignCenter, 0.45f);
         ScissorOff();
     }
     const float secs = (float)(svcGetSystemTick() - sLoad.start) / SYSCLOCK_ARM11;
@@ -3925,8 +4089,10 @@ int BottomUi::Ask(const char *title, const char *const *lines, int lineCount, co
 {
     if (!sReady)
         return -1;
-    const float bx = PBOX_X, by = PBOX_Y, bw = PBOX_W, bh = PBOX_H, cy = by + bh - 32;
-    const float btnW = no ? (bw - 24) / 2 : 120, yesX = no ? bx + 8 : W / 2.0f - 60, noX = bx + 16 + btnW;
+    const float by = PBOX_Y, bw = PBOX_W, bh = PBOX_H, cy = by + bh - 32;
+    float btnW, yesX;
+    DlgRow(kPBox, cy, 24, no ? 2 : 1, no ? (bw - 24) / 2 : 120, &yesX, &btnW);
+    const float noX = yesX + btnW + 8;
     int pressed = -1;
     const u64 start = svcGetSystemTick();
     char yesLabel[64];
@@ -3980,19 +4146,11 @@ int BottomUi::Ask(const char *title, const char *const *lines, int lineCount, co
         C2D_SceneBegin(sTarget);
         sShear.on = false;
         DrawBackdrop(0);
-        Panel(bx - 2, by - 2, 0.82f, bw + 4, bh + 4, T().popEdge, T().popFill, 2);
-        Text(title, W / 2.0f, by + 10, 0.6f, T().accent, C2D_AlignCenter, 0.95f);
-        // Each line below the one before, as tall as it wraps (rows are guessed from its width: word breaks waste some)
-        float ly = by + 38;
-        for (int i = 0; i < lineCount; ++i) {
-            Text(lines[i], bx + 12, ly, 0.45f, i == lineCount - 1 && lineCount > 1 ? T().dim : T().text, C2D_WordWrap, 0.95f, bw - 24);
-            C2D_Text t;
-            C2D_TextParse(&t, sTextBuf, lines[i]);
-            float tw = 0, th = 0;
-            C2D_TextGetDimensions(&t, 0.45f, 0.45f, &tw, &th);
-            const float rows = (float)(int)(tw / ((bw - 24) * 0.85f)) + 1;
-            ly += rows * th + 8 > 34 ? rows * th + 8 : 34;
-        }
+        DialogScope dialog;
+        Panel(kPBox.x, kPBox.y, 0.82f, kPBox.w, kPBox.h, T().popEdge, T().popFill, 2);
+        float ly = DlgText(kPBox, title, by + 10, 0.6f, T().accent, 18, 0.95f) + 10;
+        for (int i = 0; i < lineCount; ++i)
+            ly = DlgText(kPBox, lines[i], ly, 0.45f, i == lineCount - 1 && lineCount > 1 ? T().dim : T().text, 14, 0.95f) + 8;
         Button(yesX, cy, btnW, 24, yesLabel, pressed == 1, T().cellEdge, T().text, 0.9f);
         KeyBadge(yesX, cy, 24, 'A', 0.95f);
         if (no) {
