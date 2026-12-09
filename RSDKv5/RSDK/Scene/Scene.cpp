@@ -1077,6 +1077,8 @@ static const TallLayerFill tallLayerFills[] = {
     { "MSZ", 48, 48, 27, 0, 48, 768, 128, -1, 0, false },     // Knuckles' act 1
     { "MSZ", 48, 32, 1, 0, 16, 512, 16, -1, 0, false },       // the mesas in front: empty rows both ways
     { "FBZ", 32, 16, 7, 0, 128, 256, 32, -1, 0, true },       // low: the sky's cloud bands above, the cloud floor below
+    { "OOZ1", 48, 40, 9, 0, 80, 464, 48, -1, 0, false },      // the sunset sky above, the refinery's ground below
+    { "OOZ1", 48, 40, 2, 0, 16, 576, 64, -1, 0, false },      // the oil in front: nothing above, more oil below
 };
 
 static inline int32 PositiveMod(int32 a, int32 b)

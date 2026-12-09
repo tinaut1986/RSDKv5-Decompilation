@@ -117,7 +117,9 @@ per zone folder and layer (size and number of scroll infos), the rows that go on
 water a sideways speed that keeps growing a line at a time (the perspective). Those layers are placed so the player,
 in the middle of the screen, has the same row behind him as on 240 lines, or (`low`, Flying Battery) at the bottom
 of the screen with more sky above. Done: Green Hill 1 and 2, Mirage Saloon (both acts and Knuckles' act 1), Flying
-Battery. The other zones' backgrounds are tall enough. ParallaxSprite (Mirage Saloon's cacti, Flying Battery's
+Battery, Oil Ocean 1 (its sunset sky wrapped below the oil, with empty rows between). The other zones' backgrounds are
+tall enough. Open: where no layer covers a line, the CPU renderer leaves it black but the GPU renderer draws streaks
+(Oil Ocean 1 with `tallbg 0`, along the player's line); a black clear at the frame's start did not remove them. ParallaxSprite (Mirage Saloon's cacti, Flying Battery's
 clouds) is drawn by `Tall_ParallaxSprite_Draw` (Dev/Vita/TallScreen.c), moved down as much as its layer
 (`Port_TallBackgroundAnchor`). Each copy of the top band is moved sideways by its own (hashed) amount, so the
 repeated clouds do not stand in columns. Found from `cmdstats` dumps of every act.
