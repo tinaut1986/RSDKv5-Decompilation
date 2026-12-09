@@ -161,6 +161,7 @@ void Port_SetLateUpdate(unsigned short classID, void (*lateUpdate)(void)); // Sc
 void Port_SetDraw(unsigned short classID, void (*draw)(void));
 void Port_SetUpdate(unsigned short classID, void (*update)(void));
 int Port_TallBackgroundAnchor(void); // Scene/Scene.cpp
+void Port_SetDrawShiftY(int shift);  // Graphics/Drawing.cpp
 
 static void FixDecorations(void)
 {
@@ -248,6 +249,25 @@ static void FixAIZIntro(void)
     }
 }
 
+// ---- The zone's title card (TitleCard.c) places its words, stripes and curtains for a 240-line screen: on a taller one
+// it sat at the top. It is drawn moved down to the middle, its curtains and stripes stretched to both edges
+// (Drawing.cpp, Port_SetDrawShiftY). Its rectangles already use the screen's centre and size.
+
+static void Tall_TitleCard_Draw(void)
+{
+    RSDKScreenInfo *screen = &ScreenInfo[SceneInfo->currentScreenID];
+    const int32 shift      = screen->size.y > 240 ? (screen->size.y - 240) / 2 : 0;
+    Port_SetDrawShiftY(shift);
+    TitleCard_Draw();
+    Port_SetDrawShiftY(0);
+}
+
+static void FixTitleCard(void)
+{
+    if (TitleCard && TitleCard->classID)
+        Port_SetDraw(TitleCard->classID, Tall_TitleCard_Draw);
+}
+
 // ----
 
 void PortGame_TallScreen(void)
@@ -256,6 +276,7 @@ void PortGame_TallScreen(void)
     FixDecorations();
     FixParallaxSprites();
     FixAIZIntro();
+    FixTitleCard();
 
     static const struct {
         void (*from)(ScanlineInfo *);
