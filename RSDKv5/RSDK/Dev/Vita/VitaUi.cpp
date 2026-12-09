@@ -983,6 +983,7 @@ uint32 sHeld, sPressed;
 int32 sRepeatFrames;
 bool sTouchDown, sTouchWas;
 int32 sTouchX, sTouchY; // canvas pixels
+int32 sStickRY = 128;   // the right stick's up / down (0 up, 255 down)
 
 #if !PORT_IS_RELEASE
 // Debug: ux0:data/SonicMania/debug/ui-keys.txt holds SCE_CTRL_* masks in hex ("1 200 200 200 4000": SELECT, R three
@@ -1028,6 +1029,7 @@ void ReadPad()
     pad.buttons |= DebugKeys();
 #endif
     const uint32 b      = pad.buttons;
+    sStickRY            = pad.ry;
     sPressed            = b & ~sHeld;
     sHeld               = b;
     const uint32 arrows = SCE_CTRL_UP | SCE_CTRL_DOWN | SCE_CTRL_LEFT | SCE_CTRL_RIGHT;
@@ -2055,45 +2057,107 @@ void DrawDebugTab()
 
 // A panel from y down to `bottom`: the chosen row's help (help: true) and the notes of the releases between this build
 // and the newest (Update_ParseReleases), two columns of 42
-void DrawUpdatesNotes(int32 y, int32 bottom, bool help)
+enum { NOTES_MAX = 256 }; // lines of notes kept (Update_FormatNotes' 42 columns)
+float sNotesScroll;       // the first line shown, in lines
+
+// The text that scrolls (one at a time): drawn by the last redraw, moved by ScrollInput
+struct ScrollBox {
+    bool on;
+    int32 x, y, w, h, lineH, max;
+    float *pos;
+} sScrollBox;
+
+// Registers the box [x, y, w, h] as the one that scrolls, and draws its bar from barTop to barBottom at its right
+void SetScrollBox(int32 x, int32 y, int32 w, int32 h, int32 barTop, int32 barBottom, float *pos, int32 max, int32 lineH, int32 first,
+                  int32 shown, int32 count)
+{
+    sScrollBox = { true, x, y, w, h, lineH, max, pos };
+    const int32 bx = x + w - 12, track = barBottom - barTop;
+    int32 thumb    = track * shown / count;
+    if (thumb < 16)
+        thumb = 16;
+    Fill(bx, barTop, 4, track, Mix(kNoteEdge, kNoteFill, 0.6f));
+    Fill(bx, barTop + (track - thumb) * first / max, 4, thumb, kNoteEdge);
+}
+
+// The right stick (anywhere) or a finger dragged on the box moves the scrolling text
+void ScrollInput()
+{
+    static bool dragging;
+    static int32 dragY;
+    static float dragPos;
+    if (!sScrollBox.on) {
+        dragging = false;
+        return;
+    }
+    const ScrollBox &b = sScrollBox;
+    float pos          = *b.pos;
+    const int32 d      = sStickRY - 128, dead = 40;
+    if (d > dead || d < -dead)
+        pos += (d > 0 ? d - dead : d + dead) / (float)(128 - dead) * 0.5f; // up to half a line a frame
+    if (Tapped() && sTouchX >= b.x && sTouchX < b.x + b.w && sTouchY >= b.y && sTouchY < b.y + b.h)
+        dragging = true, dragY = sTouchY, dragPos = pos;
+    if (!sTouchDown)
+        dragging = false;
+    if (dragging)
+        pos = dragPos + (dragY - sTouchY) / (float)b.lineH;
+    if (pos < 0)
+        pos = 0;
+    if (pos > b.max)
+        pos = (float)b.max;
+    if ((int32)pos != (int32)*b.pos)
+        sDirty = true;
+    *b.pos = pos;
+}
+
+void DrawUpdatesNotes(int32 x, int32 w, int32 y, int32 bottom, bool help, int32 cols)
 {
     const int32 bh = bottom - y;
     if (bh < 60)
         return;
-    Panel(M, y, W - 2 * M, bh, kNoteEdge, kNoteFill, 2);
+    Panel(x, y, w, bh, kNoteEdge, kNoteFill, 2);
     int32 top = y + 30;
     if (help) {
         CellText chosen;
         RowText(TAB_UPDATES, sRow[TAB_UPDATES], &chosen);
-        Text(M + 20, y + 22, chosen.name, kAccent, F_BOLD);
-        Wrapped(M + 20, y + 48, chosen.help, kDim, W - 2 * M - 40, 1, 22, F_SMALL);
+        Text(x + 20, y + 22, chosen.name, kAccent, F_BOLD);
+        Wrapped(x + 20, y + 48, chosen.help, kDim, w - 40, 1, 22, F_SMALL);
         top = y + 78;
     }
     static char notes[12289];
-    static char lines[48][43];
+    static char lines[NOTES_MAX][43];
     Updater_GetNotes(notes, sizeof(notes));
     if (!notes[0]) {
         if (!help)
-            Text(M + 20, y + 26, "NO RELEASE NOTES: CROSS ON VERSION LOOKS FOR A NEWER BUILD", kDim, F_BOLD, LEFT, W - 2 * M - 40);
+            Wrapped(x + 20, y + 26, "NO RELEASE NOTES: CROSS ON VERSION LOOKS FOR A NEWER BUILD", kDim, w - 40, 3, 22, F_BOLD);
         return;
     }
-    const unsigned count = Update_FormatNotes(notes, lines, 48);
-    const int32 lineH = 22, perCol = (y + bh - 10 - top) / lineH, colW = (W - 2 * M - 60) / 2;
+    const int32 count = (int32)Update_FormatNotes(notes, lines, NOTES_MAX);
+    const int32 lineH = 22, perCol = (y + bh - 10 - top) / lineH, colW = (w - 40 - 20 * (cols - 1)) / cols - (cols == 1 ? 16 : 0);
+    if (perCol <= 0)
+        return;
     if (help)
-        Fill(M + 20, top - 12, W - 2 * M - 40, 1, kNoteEdge);
-    for (unsigned i = 0; i < count && (int32)i < 2 * perCol; ++i) {
-        const int32 col = (int32)i / perCol, row = (int32)i % perCol;
+        Fill(x + 20, top - 12, w - 40, 1, kNoteEdge);
+    // more than fits: (two columns read as one,) moved a line at a time by the right stick or the finger (ScrollInput)
+    const int32 shown = cols * perCol, maxScroll = count > shown ? count - shown : 0;
+    if (sNotesScroll > maxScroll)
+        sNotesScroll = (float)maxScroll;
+    const int32 first = (int32)sNotesScroll;
+    for (int32 k = 0; k < shown && first + k < count; ++k) {
+        const int32 i = first + k, col = k / perCol, row = k % perCol;
         const bool head = lines[i][0] == UPDATE_NOTES_HEADING;
-        Text(M + 20 + col * (colW + 20), top + row * lineH, lines[i] + (head ? 1 : 0), head ? kAccent : kText, head ? F_BOLD : F_SMALL,
+        Text(x + 20 + col * (colW + 20), top + row * lineH, lines[i] + (head ? 1 : 0), head ? kAccent : kText, head ? F_BOLD : F_SMALL,
              LEFT, colW);
     }
+    if (maxScroll > 0)
+        SetScrollBox(x, y, w, bh, top - 12, y + bh - 8, &sNotesScroll, maxScroll, lineH, first, shown, count);
 }
 
 void DrawUpdatesTab()
 {
     const int32 y0 = HEADER_H + 18;
     DrawGrid(TAB_UPDATES, y0, false);
-    DrawUpdatesNotes(GridBottom(TAB_UPDATES, y0) + 16, FOOTER_Y - 12, true);
+    DrawUpdatesNotes(M, W - 2 * M, GridBottom(TAB_UPDATES, y0) + 16, FOOTER_Y - 12, true, 2);
 }
 
 // ---- EXTRAS > STAGES: a grid of three columns
@@ -2319,15 +2383,19 @@ void GetItem(int32 src, int32 r, ListItem *it)
     snprintf(it->value, sizeof(it->value), "%s", t.value);
 }
 
+// UPDATES in THEMES MANIA and PAUSE: the release notes in one column down the left, the rows at the right
+enum { NOTES_W = 470, SIDE_X = M + NOTES_W + 40, SIDE_W = W - M - SIDE_X };
+
 struct ListLook {
     int32 top, rowH, step, visible;
+    int32 x, w; // the rows' left (PAUSE: the first row's, the rest a staircase to the left) and width
 };
 ListLook LookOf(int32 src)
 {
-    const bool panel = src == TAB_UPDATES || src == TAB_DEBUG; // a panel under the rows
+    const bool side = src == TAB_UPDATES, panel = src == TAB_DEBUG; // a panel at the left / under the rows
     if (ManiaTheme())
-        return { MANIA_TOP, 44, 62, panel ? 2 : 5 };
-    return { HEADER_H + 14, 30, 38, panel ? 4 : src == TAB_ACH ? 8 : 9 };
+        return { MANIA_TOP, 44, 62, side ? 4 : panel ? 2 : 5, side ? SIDE_X : 100, side ? SIDE_W : 740 };
+    return { HEADER_H + 14, 30, 38, side || panel ? 4 : src == TAB_ACH ? 8 : 9, side ? SIDE_X + 24 : W - M - 600, side ? SIDE_W - 24 : 600 };
 }
 
 // The rows from `scroll`, the chosen one kept in sight; returns the rows' bottom
@@ -2350,7 +2418,7 @@ int32 DrawListRows(int32 src, int32 &sel, int32 &scroll)
         ListItem it;
         GetItem(src, r, &it);
         const bool on = r == sel;
-        const int32 w = mania ? 740 : 600, x = mania ? 100 : W - M - w - k * 8, y = L.top + k * L.step, cy = y + L.rowH / 2;
+        const int32 w = L.w, x = mania ? L.x : L.x - k * 8, y = L.top + k * L.step, cy = y + L.rowH / 2;
         if (on)
             Slant(x - 4, y - 4, w, L.rowH, lean, kPulse);
         Slant(x, y, w, L.rowH, lean, Rgba(0, 0, 0));
@@ -2359,15 +2427,24 @@ int32 DrawListRows(int32 src, int32 &sel, int32 &scroll)
             AchMark(tx + (mania ? 16 : 8), cy, mania ? 2 : 1, it.mark != 0);
             tx += mania ? 42 : 26;
         }
-        const int nameFont  = mania && src != TAB_ACH && src != SRC_PICK ? F_LABEL : F_HEAD;
-        const int valueFont = mania ? F_HEAD : F_BOLD;
-        const int32 right = x + w - lean - 14, room = it.value[0] ? (right - tx) * 11 / 20 : right - tx;
+        // the narrow rows beside UPDATES' notes: a smaller name, the value at the right and the name in what it leaves
+        const bool side     = src == TAB_UPDATES;
+        const int nameFont  = mania && src != TAB_ACH && src != SRC_PICK ? (side ? F_TITLE : F_LABEL) : F_HEAD;
+        const int valueFont = mania && !side ? F_HEAD : F_BOLD;
+        const int32 right = x + w - lean - 14, end = right - (on && it.count == 0 ? 2 * BTN_R_PX + 8 : 0);
+        int32 room = it.value[0] ? (right - tx) * 11 / 20 : right - tx;
+        if (side && it.value[0]) {
+            const int32 want = TextW(it.value, valueFont) + 44 + (end < right ? 2 * BTN_R_PX + 8 : 0);
+            room             = right - tx - want;
+            if (room < (right - tx) * 2 / 5)
+                room = (right - tx) * 2 / 5;
+        }
         Text(tx, cy, it.name, on ? kText : kDim, nameFont, LEFT, room);
         if (it.value[0]) {
             // the value at the right (MANIA: centred in its column), between the game's arrows when it can change,
             // the cross after it when it is an action: the value stays where it is when chosen
             const int32 vroom = right - tx - room - 44, vw = TextW(it.value, valueFont) < vroom ? TextW(it.value, valueFont) : vroom;
-            const int32 vcx   = mania ? x + w * 3 / 4 : right - 22 - vw / 2;
+            const int32 vcx   = mania && !side ? x + w * 3 / 4 : (side ? end : right) - 22 - vw / 2;
             const uint32 col  = on || it.mark > 0 ? kAccent : Mix(kAccent, kBg, 0.25f);
             Text(vcx, cy, it.value, col, valueFont, CENTER, vroom);
             if (on && it.count == 0)
@@ -2382,7 +2459,7 @@ int32 DrawListRows(int32 src, int32 &sel, int32 &scroll)
         AddHit(x, y, w, L.rowH, HIT_ROW + r);
     }
     // more above or below: the game's arrows
-    const int32 ax = mania ? W / 2 : W - M - 300, s = mania ? 2 : 1, bottom = L.top + shown * L.step - (L.step - L.rowH);
+    const int32 ax = mania ? L.x + L.w / 2 : L.x + L.w / 2 - 12, s = mania ? 2 : 1, bottom = L.top + shown * L.step - (L.step - L.rowH);
     if (scroll > 0 && sArt[ART_ARROW + 2].pix)
         DrawArtCentred(ART_ARROW + 2, ax, L.top - 6 - 4 * s, s);
     if (scroll + shown < n && sArt[ART_ARROW + 3].pix)
@@ -2392,18 +2469,20 @@ int32 DrawListRows(int32 src, int32 &sel, int32 &scroll)
 
 // UIInfoLabel: PAUSE: under the rows from y, returns its bottom (y: none); MANIA: at the bottom of the screen, returns
 // its top (H: none)
-int32 DrawInfoLabel(const char *text, int32 y)
+int32 DrawInfoLabel(const char *text, int32 y, int32 x = M, int32 maxW = 0)
 {
     const bool mania = ManiaTheme();
     if (!text || !text[0])
         return mania ? H : y;
-    const int font = mania ? F_INFO : F_BODY, lineH = mania ? 28 : 20, maxW = W - 2 * M - (mania ? 0 : 200);
-    const int32 lines = Wrapped(0, 0, text, 0, maxW - 60, mania ? 2 : 3, lineH, font, LEFT, true);
+    if (!maxW)
+        maxW = W - 2 * M - (mania ? 0 : 200);
+    const int font = mania ? F_INFO : F_BODY, lineH = mania ? 28 : 20;
+    const int32 lines = Wrapped(0, 0, text, 0, maxW - 60, mania ? 3 : 4, lineH, font, LEFT, true);
     const int32 bh = 24 + lines * lineH, bw = lines > 1 ? maxW : TextW(text, font) + 60;
     if (mania)
         y = H - 14 - bh;
-    SlantFrame(M, y, bw, bh);
-    Wrapped(M + 30, y + 12 + lineH / 2, text, kText, maxW - 60, lines, lineH, font);
+    SlantFrame(x, y, bw, bh);
+    Wrapped(x + 30, y + 12 + lineH / 2, text, kText, maxW - 60, lines, lineH, font);
     return mania ? y : y + bh;
 }
 
@@ -2417,12 +2496,16 @@ void DrawListTab()
     if (ItemCount(src) > 0)
         GetItem(src, sel, &it);
     const bool mania = ManiaTheme();
+    if (src == TAB_UPDATES) { // the notes down the left, the help under the rows at the right
+        const ListLook L = LookOf(src);
+        DrawInfoLabel(it.help, bottom + 18, L.x - (mania ? 0 : 3 * 8), L.w + (mania ? 0 : 3 * 8));
+        DrawUpdatesNotes(M, NOTES_W, L.top - 4, mania ? H - 14 : FOOTER_Y - 12, false, 1);
+        return;
+    }
     const int32 label = DrawInfoLabel(it.help, bottom + 14);
-    // UPDATES' release notes, DEBUG's numbers: in a panel under the rows
+    // DEBUG's numbers: in a panel under the rows
     const int32 top = mania ? bottom + 30 : label + 12, end = mania ? label - 14 : FOOTER_Y - 12;
-    if (src == TAB_UPDATES)
-        DrawUpdatesNotes(top, end, false);
-    else if (src == TAB_DEBUG)
+    if (src == TAB_DEBUG)
         DrawDebugPanels(top, end);
     else if (src == TAB_ACH && sAchDetail >= 0)
         DrawAchDetail();
@@ -2444,6 +2527,7 @@ void DrawFooter()
 void DrawMenu()
 {
     sHitCount = 0;
+    sScrollBox.on = false;
     if (Port::theme == Port::THEME_PAUSE) { // the game stays in sight, dimmed
         Mark(0, H);
         for (int32 i = 0; i < W * H; ++i) sCanvas[i] = Rgba(0, 0, 0, 165);
@@ -2656,6 +2740,7 @@ void MaybeShowLoad(bool force)
 
 void MenuInput()
 {
+    ScrollInput();
     const uint32 p  = sPressed;
     const int32 tap = Tapped() ? HitAt(sTouchX, sTouchY) : -1;
     if (p || Tapped())
@@ -2757,6 +2842,7 @@ void MenuInput()
 void VitaUi::Init()
 {
     InitFonts();
+    sceCtrlSetSamplingMode(SCE_CTRL_MODE_ANALOG); // the right stick scrolls long text (ScrollInput)
     for (Copy &c : sCopy) {
         c.block = Gxm::Alloc(Gxm::POOL_LPDDR, W * H * 4, SCE_GXM_MEMORY_ATTRIB_READ, "mania_ui");
         if (!c.block.cpu)
