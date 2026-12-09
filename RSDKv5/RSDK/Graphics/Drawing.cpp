@@ -9,6 +9,15 @@ using namespace RSDK;
 #include "Legacy/DrawingLegacy.cpp"
 #endif
 
+#if RETRO_PLATFORM == RETRO_VITA
+// Things the game draws in screen space for a 240-line screen, moved down to the middle of a taller one while
+// Port_SetDrawShiftY is set (Dev/Vita/TallScreen.c: the zone's title card). Sprites and faces inside the 240 lines move
+// down by the shift. A face that reaches an edge (a corner at y <= 0 or y >= 240: curtains, stripes) is stretched
+// instead, 0..240 to the whole height, so it still covers the screen and moves smoothly as it slides in.
+static int32 portDrawShiftY = 0;
+extern "C" void Port_SetDrawShiftY(int shift) { portDrawShiftY = shift; }
+#endif
+
 // all render devices need to access the initial vertex buffer :skull:
 
 // clang-format off
@@ -1955,6 +1964,26 @@ void RSDK::DrawCircleOutline(int32 x, int32 y, int32 innerRadius, int32 outerRad
 
 void RSDK::DrawFace(Vector2 *vertices, int32 vertCount, int32 r, int32 g, int32 b, int32 alpha, int32 inkEffect)
 {
+#if RETRO_PLATFORM == RETRO_VITA
+    Vector2 shifted[16];
+    if (portDrawShiftY && vertCount > 0 && vertCount <= 16) {
+        bool32 edge = false;
+        for (int32 v = 0; v < vertCount; ++v)
+            edge |= vertices[v].y <= 0 || vertices[v].y >= TO_FIXED(240);
+        const int32 height = 240 + 2 * portDrawShiftY;
+        for (int32 v = 0; v < vertCount; ++v) {
+            shifted[v] = vertices[v];
+            const int32 y = vertices[v].y;
+            if (!edge)
+                shifted[v].y += TO_FIXED(portDrawShiftY);
+            else if (y >= TO_FIXED(240))
+                shifted[v].y += TO_FIXED(2 * portDrawShiftY);
+            else if (y > 0)
+                shifted[v].y = (int32)((int64)y * height / 240);
+        }
+        vertices = shifted;
+    }
+#endif
     GPUFRAME_REC(RecFace(vertices, vertCount, r, g, b, alpha, inkEffect));
     DEV_STAGE(STAGE_FACES);
     switch (inkEffect) {
@@ -2715,6 +2744,10 @@ void RSDK::DrawSprite(Animator *animator, Vector2 *position, bool32 screenRelati
             pos.x -= currentScreen->position.x;
             pos.y -= currentScreen->position.y;
         }
+#if RETRO_PLATFORM == RETRO_VITA
+        else
+            pos.y += portDrawShiftY;
+#endif
 
         int32 rotation = sceneInfo.entity->rotation;
         int32 drawFX   = sceneInfo.entity->drawFX;
