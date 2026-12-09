@@ -37,8 +37,10 @@ static bool sDirty = true;
 static inline u32 Rgb(int r, int g, int b) { return C2D_Color32(r, g, b, 255); }
 
 // Draws `s` at x and returns the x after it (for a line in several colours).
+static float ShearDx(float x, float cy);
 static float TextRun(const char *s, float x, float y, float scale, u32 color)
 {
+    x += ShearDx(x, y + 13 * scale);
     C2D_Text t;
     C2D_TextParse(&t, sTextBuf, s);
     C2D_TextOptimize(&t);
@@ -51,6 +53,7 @@ static float TextRun(const char *s, float x, float y, float scale, u32 color)
 // `wrapW`: the line width for C2D_WordWrap (without it citro2d wraps after every word).
 static void Text(const char *s, float x, float y, float scale, u32 color, u32 flags = 0, float z = 0.5f, float wrapW = 0)
 {
+    x += ShearDx(x, y + 13 * scale); // in a slanted box (MANIA MENU): along its slant
     C2D_Text t;
     C2D_TextParse(&t, sTextBuf, s);
     C2D_TextOptimize(&t);
@@ -71,11 +74,15 @@ struct Theme {
     u32 bg, barLine, tabOnEdge, tabOnFill, tabOffEdge, tabOffFill, tabIcon;
     u32 cellEdge, cellFill, cellLine, pressEdge, pressFill, boxEdge, boxFill, noteEdge, noteFill, popEdge, popFill;
     u32 text, label, dim, footer, accent, clock, battery, loadBg;
+    bool slant; // the game's own menu buttons (MANIA MENU): Panel draws UIButton's slanted box (SlantPanel)
 };
 static inline u32 Hex(u32 rgb) { return C2D_Color32(rgb >> 16, (rgb >> 8) & 0xFF, rgb & 0xFF, 255); }
 #define THEME(n, mu, cu, a, b, c, d, e, f, g, h, i, j, k, l, m, o, p, q, r, s, t, u, v, w, x, y, z, aa)                                          \
     { n, mu, cu, Hex(a), Hex(b), Hex(c), Hex(d), Hex(e), Hex(f), Hex(g), Hex(h), Hex(i), Hex(j), Hex(k), Hex(l), Hex(m),                              \
       Hex(o), Hex(p), Hex(q), Hex(r), Hex(s), Hex(t), Hex(u), Hex(v), Hex(w), Hex(x), Hex(y), Hex(z), Hex(aa) }
+#define THEME_SLANT(n, mu, cu, a, b, c, d, e, f, g, h, i, j, k, l, m, o, p, q, r, s, t, u, v, w, x, y, z, aa)                                    \
+    { n, mu, cu, Hex(a), Hex(b), Hex(c), Hex(d), Hex(e), Hex(f), Hex(g), Hex(h), Hex(i), Hex(j), Hex(k), Hex(l), Hex(m),                              \
+      Hex(o), Hex(p), Hex(q), Hex(r), Hex(s), Hex(t), Hex(u), Hex(v), Hex(w), Hex(x), Hex(y), Hex(z), Hex(aa), true }
 static const Theme kThemes[] = {
     //     name          multi  cut    bg        barLine   tabOnE    tabOnF    tabOffE   tabOffF   tabIcon   cellE     cellF     cellLine  pressE
     //                    pressF    boxE      boxF      noteE     noteF     popE      popF      text      label     dim       footer
@@ -101,7 +108,13 @@ static const Theme kThemes[] = {
     THEME("GREEN HILL",  false, false,0x082A10, 0x1E8C32, 0x5ADC64, 0x1E8C32, 0x2D6437, 0x0E3216, 0x96C8A0, 0x3CAA46, 0x103C1A, 0x82E68C, 0xDCFFDC,
                          0x46BE50, 0x328C3C, 0x0C3214, 0x328C3C, 0x06180A, 0x82E68C, 0x103C1A, 0xEBFAEB, 0xBEE6C3, 0x96C89B, 0x6EAA78,
                          0xFFD700, 0xDCF5DC, 0x96C89B, 0x082A10),
+    // As the Vita's THEME MANIA: the game's OPTIONS menu (UIBackground's blue and rings, UIButton's slanted boxes: the
+    // colour behind, a black body in front; the pressed one in the pink of UIWidgets->buttonColors)
+    THEME_SLANT("MANIA MENU", true, true, 0x183090, 0x2A6CF0, 0xFFFFFF, 0x000000, 0x2A3C78, 0x000000, 0xB4C0E6, 0x2A6CF0, 0x000000, 0x7AA8FF, 0xD07CA0,
+                                0x000000, 0x2A6CF0, 0x000000, 0xF0F0F0, 0x000000, 0xF8C820, 0x000000, 0xFFFFFF, 0xE6ECFF, 0xB4C0E6, 0xB4C0E6,
+                                0xF8C820, 0xFFFFFF, 0xC8D2F0, 0x183090),
 };
+#undef THEME_SLANT
 #undef THEME
 enum { THEME_COUNT = sizeof(kThemes) / sizeof(kThemes[0]) };
 static const Theme &T() { return kThemes[Port::theme >= 0 && Port::theme < THEME_COUNT ? Port::theme : 0]; }
@@ -142,8 +155,66 @@ static void CutShape(float x, float y, float w, float h, float c, u32 col, float
 // between its edge and fill colours, its top-right corner cut and a shadow under it, after the game's notices.
 static bool sNoShadow; // a box redrawn over itself (DrawInTopFrame): its shadow is there already, and a second one darkens
 
+// ---- MANIA MENU: UIButton's slanted boxes. A box laid out in the rectangle (x, y, w, h) leans `lean` pixels: its top
+// edge from x + lean / 2 to x + w + lean / 2, its bottom one from x - lean / 2 to x + w - lean / 2, so its middle row is
+// the rectangle and what is laid out in it fits once it is sheared with the box (ShearDx: Text does it).
+static float SlantLean(float h) { return h < 24 ? h : 24; } // 45 degrees, at most 24 pixels (the tall boxes)
+// A big box (taller than a row) leans no further than it stays on the screen
+static float SlantLean(float x, float w, float h)
+{
+    float l = SlantLean(h);
+    if (h > 40) {
+        const float room = 2 * (x < W - x - w ? x : W - x - w);
+        l = room < l ? (room > 8 ? room : 8) : l;
+    }
+    return l;
+}
+
+static void SlantShape(float x, float y, float w, float h, float lean, u32 col, float z)
+{
+    const float l = lean / 2;
+    C2D_DrawTriangle(x + l, y, col, x + w + l, y, col, x - l, y + h, col, z);
+    C2D_DrawTriangle(x + w + l, y, col, x + w - l, y + h, col, x - l, y + h, col, z);
+}
+
+// The row y's span of the slanted box (x, y0, w, h)
+static void SlantSpan(float x, float y0, float w, float h, float yy, float *x0, float *x1)
+{
+    const float lean = SlantLean(x, w, h), d = lean * (0.5f - (yy - y0) / h);
+    *x0 = x + d, *x1 = x + w + d;
+}
+
+// The last slanted box drawn: text inside it moves with its slant
+static struct {
+    bool on;
+    float x, y, w, h, lean;
+} sShear;
+
+static float ShearDx(float x, float cy)
+{
+    if (!sShear.on || cy < sShear.y || cy > sShear.y + sShear.h || x < sShear.x - sShear.lean || x > sShear.x + sShear.w + sShear.lean)
+        return 0;
+    return sShear.lean * (0.5f - (cy - sShear.y) / sShear.h);
+}
+
+// The colour behind, a little up and to the left, the black body in front (UIButton_Draw)
+static void SlantPanel(float x, float y, float z, float w, float h, u32 edge, u32 body)
+{
+    const float lean = SlantLean(x, w, h), o = h > 40 ? 4 : 3, lb = lean * (h - o) / h;
+    if (!sNoShadow)
+        SlantShape(x + 3, y + 3, w, h, lean, C2D_Color32(0, 0, 0, 90), z - 0.005f);
+    SlantShape(x, y, w - o, h - o, lb, edge, z);
+    SlantShape(x + o, y + o, w - o, h - o, lb, body, z + 0.005f);
+    sShear = { true, x, y, w, h, lean };
+}
+
 static void Panel(float x, float y, float z, float w, float h, u32 edge, u32 fill, int inset)
 {
+    if (T().slant) {
+        (void)fill, (void)inset;
+        SlantPanel(x, y, z, w, h, edge, Rgb(0, 0, 0));
+        return;
+    }
     if (!T().cut) {
         C2D_DrawRectSolid(x, y, z, w, h, edge);
         C2D_DrawRectSolid(x + inset, y + inset, z + 0.01f, w - 2 * inset, h - 2 * inset, fill);
@@ -158,8 +229,32 @@ static void Panel(float x, float y, float z, float w, float h, u32 edge, u32 fil
 }
 
 // MANIA's background: the diagonal stripes of the game's menus, a shade lighter than the navy.
+// A ring (inner radius 0: a disc) in triangles (C2D_DrawCircleSolid drew nothing here)
+static void Ring(float cx, float cy, float ro, float ri, u32 col)
+{
+    enum { N = 32 };
+    for (int i = 0; i < N; ++i) {
+        const float a0 = i * 6.2831853f / N, a1 = (i + 1) * 6.2831853f / N;
+        const float c0 = cosf(a0), s0 = sinf(a0), c1 = cosf(a1), s1 = sinf(a1);
+        C2D_DrawTriangle(cx + ro * c0, cy + ro * s0, col, cx + ro * c1, cy + ro * s1, col, cx + ri * c0, cy + ri * s0, col, 0.05f);
+        if (ri > 0)
+            C2D_DrawTriangle(cx + ro * c1, cy + ro * s1, col, cx + ri * c1, cy + ri * s1, col, cx + ri * c0, cy + ri * s0, col, 0.05f);
+    }
+}
+
 static void DrawBackdrop(float top, float width = 320)
 {
+    if (T().slant) { // UIBackground: two rings and the discs on them (the Vita's, at the 3DS's scale)
+        (void)width;
+        const u32 r1 = Hex(0x2444B0), r2 = Hex(0x203CA4);
+        const float cx = 160, cy = 120 + top / 2;
+        Ring(cx, cy, 102, 95, r1);
+        Ring(cx, cy, 130, 123, r2);
+        Ring(cx + 70, cy - 70, 28, 0, r1);
+        Ring(cx - 70, cy + 70, 14, 0, r1);
+        Ring(cx - 123, cy - 26, 28, 0, r2);
+        return;
+    }
     if (!T().multi) // the MANIA themes
         return;
     const u32 c = Hex(Mix(0x0A1438, 0x2A6CF0, 0.14f));
@@ -175,6 +270,7 @@ static void DrawBackdrop(float top, float width = 320)
 // UTF-8 character boundary), measured again until it fits.
 static void TextFit(const char *s, float x, float y, float scale, u32 color, float maxW, float z)
 {
+    x += ShearDx(x, y + 13 * scale);
     C2D_Text t;
     C2D_TextParse(&t, sTextBuf, s);
     float w = 0, h = 0;
@@ -529,7 +625,8 @@ static void DrawTabIcon(int tab, float cx, float cy, u32 col, float z)
 
 static void DrawTabBar()
 {
-    C2D_DrawRectSolid(0, 0, 0.7f, W, HEADER_H, T().bg);
+    C2D_DrawRectSolid(0, 0, 0.7f, W, HEADER_H, T().slant ? Rgb(0, 0, 0) : T().bg);
+    sShear.on = false;
     if (T().multi) // the four colours in a band under the tabs
         for (int i = 0; i < 4; ++i)
             C2D_DrawRectSolid(i * W / 4.0f, HEADER_H - 2, 0.71f, W / 4.0f, 2, Hex(kMania[i]));
@@ -546,7 +643,10 @@ static void DrawTabBar()
             edge = Hex(on ? kMania[i & 3] : Mix(kMania[i & 3], 0x0A1438, 0.55f));
             fill = Hex(Mix(kMania[i & 3], 0x0A1438, on ? 0.45f : 0.85f));
         }
-        Panel(x, y, 0.72f, TAB_W, TAB_H, edge, fill, 1);
+        if (T().slant) // MANIA MENU: the open tab filled with its colour, the others black
+            SlantPanel(x, y, 0.72f, TAB_W, TAB_H, edge, on ? Hex(Mix(kMania[i & 3], 0, 0.2f)) : Rgb(0, 0, 0));
+        else
+            Panel(x, y, 0.72f, TAB_W, TAB_H, edge, fill, 1);
         DrawTabIcon(tabs[i], x + TAB_W / 2.0f, y + TAB_H / 2.0f, on ? Rgb(255, 255, 255) : T().tabIcon, 0.74f);
     }
 
@@ -843,6 +943,251 @@ static void LoadEmeraldArt()
     sEmeraldReady = true;
 }
 
+// ---------------------------------------------------------------- the game's menu letters and art (THEME MANIA MENU)
+// As the Vita's: the small font of the menus' info labels (UI/SmallFont.bin) and UI/UIElements.bin's small, medium and
+// slim capitals, its heading bar (UIHeading) and arrows, and UI/HeadingsEN.bin's OPTIONS and EXTRAS, copied at boot
+// through their sheets' colours into one texture of ours (the sheets go with the first scene). A letter is kept twice:
+// its light pixels (the letter, white) and its dark edge, so the letter takes the text's colour and the edge stays.
+enum GameSet { GS_SMALLFONT, GS_LETTERS, GS_MEDIUM, GS_SLIM, GS_COUNT };
+enum { GF_FIRST = 32, GF_COUNT = 224 }; // Latin-1: the game's own Spanish text has its accents
+enum { MART_HEADBAR, MART_HEADING, MART_ARROW = MART_HEADING + 2, MART_COUNT = MART_ARROW + 4 }; // arrows: left, right, up, down
+enum { GF_TEX_W = 512, GF_TEX_H = 256 };
+struct GameGlyph {
+    Tex3DS_SubTexture body, edge;
+    int8 w, h, px, py;
+    bool has, hasEdge;
+};
+static GameGlyph sGlyph[GS_COUNT][GF_COUNT];
+static ArtFrame sMenuArt[MART_COUNT];
+static C3D_Tex sGlyphTex;
+static bool sGameFont;
+
+// The texture's packing: shelves left to right, a pixel apart
+static struct {
+    int x, y, shelf;
+} sPack;
+
+static bool PackRect(int w, int h, int *ox, int *oy)
+{
+    if (sPack.x + w > GF_TEX_W)
+        sPack.x = 0, sPack.y += sPack.shelf + 1, sPack.shelf = 0;
+    if (w > GF_TEX_W || sPack.y + h > GF_TEX_H)
+        return false;
+    *ox = sPack.x, *oy = sPack.y;
+    sPack.x += w + 1;
+    sPack.shelf = h > sPack.shelf ? h : sPack.shelf;
+    return true;
+}
+
+static void PutTexel(u16 *tex, int texW, u32 tx, u32 ty, uint16 c)
+{
+    const u32 o = (((ty >> 3) * (texW >> 3) + (tx >> 3)) << 6) | (tx & 1) | ((ty & 1) << 1) | ((tx & 2) << 1) | ((ty & 2) << 2) | ((tx & 4) << 2)
+                  | ((ty & 4) << 3);
+    tex[o] = (u16)(((c >> 11) << 11) | (((c >> 6) & 31) << 6) | ((c & 31) << 1) | 1);
+}
+
+static bool Light(uint16 c) // the letter's own pixels (not its edge)
+{
+    const int r = (c >> 11) << 3, g = ((c >> 5) & 63) << 2, b = (c & 31) << 3;
+    return (r > g ? (r > b ? r : b) : (g > b ? g : b)) > 128;
+}
+
+// Copies frame f's pixels (part 0: all, 1: the light ones in white, 2: the dark ones) to the texture; false if it is full
+static bool CopyToGlyphTex(const SpriteFrame &f, const uint16 *pal, int part, Tex3DS_SubTexture *sub)
+{
+    int ox, oy;
+    if (!PackRect(f.width, f.height, &ox, &oy))
+        return false;
+    u16 *tex               = (u16 *)sGlyphTex.data;
+    const GFXSurface &surf = gfxSurface[f.sheetID];
+    for (int y = 0; y < f.height; ++y)
+        for (int x = 0; x < f.width; ++x) {
+            const uint8 index = surf.pixels[(f.sprY + y) * surf.width + f.sprX + x];
+            if (!index)
+                continue;
+            const uint16 c = pal[index];
+            if (part == 1 && Light(c))
+                PutTexel(tex, GF_TEX_W, ox + x, oy + y, 0xFFFF);
+            else if (part == 2 && !Light(c))
+                PutTexel(tex, GF_TEX_W, ox + x, oy + y, c);
+            else if (part == 0)
+                PutTexel(tex, GF_TEX_W, ox + x, oy + y, c);
+        }
+    *sub = { (u16)f.width, (u16)f.height, ox / (float)GF_TEX_W, 1 - oy / (float)GF_TEX_H, (ox + f.width) / (float)GF_TEX_W,
+             1 - (oy + f.height) / (float)GF_TEX_H };
+    return true;
+}
+
+static const SpriteFrame *FrameOf(uint16 id, int anim, int frame)
+{
+    if (id >= SPRFILE_COUNT)
+        return NULL;
+    const SpriteAnimation &sa = spriteAnimationList[id];
+    if (!sa.animations || !sa.frames || anim >= sa.animCount || frame >= sa.animations[anim].frameCount)
+        return NULL;
+    const SpriteFrame *f   = &sa.frames[sa.animations[anim].frameListOffset + frame];
+    const GFXSurface &surf = gfxSurface[f->sheetID];
+    if (!surf.pixels || f->sprX + f->width > surf.width || f->sprY + f->height > surf.height || f->width <= 0 || f->height <= 0)
+        return NULL;
+    return f;
+}
+
+// A font animation's letters (each frame names its character); returns how many
+static int CopyGameGlyphs(int set, uint16 id, int anim, const uint16 *pal)
+{
+    if (id >= SPRFILE_COUNT)
+        return 0;
+    const SpriteAnimation &sa = spriteAnimationList[id];
+    if (!sa.animations || !sa.frames || anim >= sa.animCount)
+        return 0;
+    int n = 0;
+    for (int i = 0; i < sa.animations[anim].frameCount; ++i) {
+        const uint16 ch = sa.frames[sa.animations[anim].frameListOffset + i].unicodeChar;
+        if (ch < GF_FIRST || ch >= GF_FIRST + GF_COUNT || sGlyph[set][ch - GF_FIRST].has)
+            continue;
+        GameGlyph &g         = sGlyph[set][ch - GF_FIRST];
+        const SpriteFrame *f = FrameOf(id, anim, i);
+        if (!f) {
+            if (ch == ' ')
+                g.has = true, g.w = 4;
+            continue;
+        }
+        if (!CopyToGlyphTex(*f, pal, 1, &g.body))
+            return n;
+        g.hasEdge = CopyToGlyphTex(*f, pal, 2, &g.edge);
+        g.w = f->width, g.h = f->height, g.px = f->pivotX, g.py = f->pivotY, g.has = true;
+        ++n;
+    }
+    return n;
+}
+
+static void CopyMenuArt(int id, const SpriteFrame *f, const uint16 *pal)
+{
+    ArtFrame &a = sMenuArt[id];
+    if (!f || !CopyToGlyphTex(*f, pal, 0, &a.sub))
+        return;
+    a.w = f->width, a.h = f->height, a.px = f->pivotX, a.py = f->pivotY;
+    a.img.tex    = &sGlyphTex;
+    a.img.subtex = &a.sub;
+}
+
+static void LoadGameFont()
+{
+    if (!C3D_TexInit(&sGlyphTex, GF_TEX_W, GF_TEX_H, GPU_RGBA5551))
+        return;
+    memset(sGlyphTex.data, 0, GF_TEX_W * GF_TEX_H * 2);
+    static uint16 pal[256];
+    int letters[GS_COUNT] = {};
+    const uint16 font = LoadSpriteAnimation("UI/SmallFont.bin", SCOPE_STAGE);
+    if (SheetPalette("UI/SmallFont.bin", pal))
+        letters[GS_SMALLFONT] = CopyGameGlyphs(GS_SMALLFONT, font, 0, pal);
+    const uint16 elements = LoadSpriteAnimation("UI/UIElements.bin", SCOPE_STAGE);
+    if (SheetPalette("UI/UIElements.bin", pal)) {
+        CopyMenuArt(MART_HEADBAR, FrameOf(elements, 0, 0), pal);
+        for (int i = 0; i < 4; ++i) CopyMenuArt(MART_ARROW + i, FrameOf(elements, 2, i), pal);
+        letters[GS_LETTERS] = CopyGameGlyphs(GS_LETTERS, elements, 4, pal);
+        letters[GS_MEDIUM]  = CopyGameGlyphs(GS_MEDIUM, elements, 3, pal);
+        letters[GS_SLIM]    = CopyGameGlyphs(GS_SLIM, elements, 5, pal);
+    }
+    const uint16 headings = LoadSpriteAnimation("UI/HeadingsEN.bin", SCOPE_STAGE);
+    if (SheetPalette("UI/HeadingsEN.bin", pal))
+        for (int i = 0; i < 2; ++i) CopyMenuArt(MART_HEADING + i, FrameOf(headings, 5 + i, 0), pal);
+    C3D_TexFlush(&sGlyphTex);
+    C3D_TexSetFilter(&sGlyphTex, GPU_NEAREST, GPU_NEAREST);
+    sGameFont = letters[GS_SMALLFONT] > 60;
+    DEV_LOG("game letters %d/%d/%d/%d, texture to row %d, heading bar %dx%d, heading %dx%d, slim A %dx%d, small a %dx%d", letters[0],
+            letters[1], letters[2], letters[3], sPack.y + sPack.shelf, sMenuArt[MART_HEADBAR].w, sMenuArt[MART_HEADBAR].h,
+            sMenuArt[MART_HEADING].w, sMenuArt[MART_HEADING].h, sGlyph[GS_SLIM]['A' - GF_FIRST].w, sGlyph[GS_SLIM]['A' - GF_FIRST].h,
+            sGlyph[GS_SMALLFONT]['a' - GF_FIRST].w, sGlyph[GS_SMALLFONT]['a' - GF_FIRST].h);
+}
+
+// The next character of UTF-8 text (Latin-1 range; others are '?')
+static unsigned NextChar(const char **p)
+{
+    const unsigned char *s = (const unsigned char *)*p;
+    unsigned c             = *s++;
+    if (c >= 0xC0 && c < 0xE0 && (*s & 0xC0) == 0x80)
+        c = ((c & 0x1F) << 6) | (*s++ & 0x3F);
+    else if (c >= 0x80) {
+        while ((*s & 0xC0) == 0x80) ++s;
+        c = '?';
+    }
+    *p = (const char *)s;
+    return c;
+}
+
+// The letter of a set, or of the next one that has it: the capitals have no lower case, the medium and slim ones no
+// digits (the small capitals twice as large, as the Vita), and an accent a set lacks is its plain letter (the sheets'
+// accented frames are not Latin-1); else the small font's. *scale is multiplied by the size change.
+static const GameGlyph *GameGlyphOf(int set, unsigned c, float *scale = NULL)
+{
+    if (c >= 0xC0 && c <= 0xFF && !(c >= GF_FIRST && c < GF_FIRST + GF_COUNT && sGlyph[set][c - GF_FIRST].has)) {
+        static const char kBase[] = "AAAAAAACEEEEIIIIDNOOOOOxOUUUUYPsaaaaaaaceeeeiiiidnooooo/ouuuuypy";
+        c = (unsigned char)kBase[c - 0xC0];
+    }
+    if (set != GS_SMALLFONT && c >= 'a' && c <= 'z')
+        c -= 32;
+    for (;;) {
+        if (c >= GF_FIRST && c < GF_FIRST + GF_COUNT && sGlyph[set][c - GF_FIRST].has)
+            return &sGlyph[set][c - GF_FIRST];
+        if (set == GS_MEDIUM || set == GS_SLIM) {
+            set = GS_LETTERS;
+            if (scale)
+                *scale *= 2;
+        }
+        else if (set == GS_LETTERS)
+            set = GS_SMALLFONT;
+        else
+            return sGlyph[GS_SMALLFONT]['?' - GF_FIRST].has ? &sGlyph[GS_SMALLFONT]['?' - GF_FIRST] : NULL;
+    }
+}
+
+static float GameAdvance(const GameGlyph *g, unsigned c, int set) { return !g || c == ' ' || !g->h ? 4 : g->w + (set == GS_MEDIUM ? -1 : 0); }
+
+static float GameTextW(const char *s, int set, float scale = 1)
+{
+    float w = 0;
+    for (const char *p = s; *p;) {
+        const unsigned c   = NextChar(&p);
+        float k            = scale;
+        const GameGlyph *g = GameGlyphOf(set, c, &k);
+        w += GameAdvance(g, c, set) * k;
+    }
+    return w;
+}
+
+// `s` in the game's letters, centred on cy (the letters' pivots), from x (or centred on it, or ending at it)
+static float GameText(const char *s, float x, float cy, int set, u32 col, u32 align = 0, float z = 0.5f, float scale = 1)
+{
+    const float w = GameTextW(s, set, scale);
+    if (align & C2D_AlignCenter)
+        x -= w / 2;
+    else if (align & C2D_AlignRight)
+        x -= w;
+    x += ShearDx(x, cy);
+    // Whole pixels: at half a pixel the GPU's nearest sampling doubles some columns of the letters and drops others
+    x  = floorf(x + 0.5f);
+    cy = floorf(cy + 0.5f);
+    // The edge through a tint that changes nothing (blend 0): one mode for both images, so citro2d does not flush its
+    // batch at every letter
+    C2D_ImageTint tint, keep;
+    C2D_PlainImageTint(&tint, col, 1);
+    C2D_PlainImageTint(&keep, col, 0);
+    for (const char *p = s; *p;) {
+        const unsigned c   = NextChar(&p);
+        float k            = scale;
+        const GameGlyph *g = GameGlyphOf(set, c, &k);
+        if (g && c != ' ' && g->h) {
+            C2D_Image img = { &sGlyphTex, &g->body };
+            if (g->hasEdge)
+                C2D_DrawImageAt({ &sGlyphTex, &g->edge }, x, cy + g->py * k, z, &keep, k, k);
+            C2D_DrawImageAt(img, x, cy + g->py * k, z + 0.001f, &tint, k, k);
+        }
+        x += GameAdvance(g, c, set) * k;
+    }
+    return w;
+}
+
 void BottomUi::LoadArtAtBoot()
 {
     // Once the game config (and with it the global palette rows the HUD uses) is loaded and before the first scene:
@@ -853,6 +1198,7 @@ void BottomUi::LoadArtAtBoot()
     LoadSpriteAnimation("Global/ItemBox.bin", SCOPE_GLOBAL);
     LoadArt(globalPalette[0]); // no scene has set the palette yet: the game config's global rows, where the HUD's are
     LoadEmeraldArt();
+    LoadGameFont();
     DEV_LOG("hud art at boot: %s, emeralds %s", sArtReady ? "ready" : "NOT READY", sEmeraldReady ? "ready" : "NOT READY");
 }
 
@@ -1343,13 +1689,19 @@ static void DrawThemeList()
     float x, y, w, h;
     ThemeListRect(&x, &y, &w, &h);
     C2D_DrawRectSolid(0, HEADER_H, 0.6f, W, H - HEADER_H, C2D_Color32(0, 0, 0, 120));
-    Panel(x - 1, y - 1, 0.61f, w + 2, h + 2, T().popEdge, T().popFill, 1);
+    if (T().slant) { // MANIA MENU: as the game's dropdowns (UIChoice's list), straight, its rows level with the touch
+        C2D_DrawRectSolid(x - 2, y - 2, 0.61f, w + 4, h + 4, T().noteEdge);
+        C2D_DrawRectSolid(x, y, 0.615f, w, h, Rgb(0, 0, 0));
+        sShear.on = false;
+    }
+    else
+        Panel(x - 1, y - 1, 0.61f, w + 2, h + 2, T().popEdge, T().popFill, 1);
     for (int i = 0; i < THEME_COUNT; ++i) {
         const Theme &t = kThemes[i];
         const float ry = y + 2 + i * LIST_ROW_H;
         const bool current = i == Port::theme, pressed = sPressed == OPT_LIST + i;
         if (pressed || current)
-            C2D_DrawRectSolid(x + 2, ry, 0.63f, w - 4, LIST_ROW_H, pressed ? T().pressFill : T().cellFill);
+            C2D_DrawRectSolid(x + 2, ry, 0.63f, w - 4, LIST_ROW_H, T().slant ? (pressed ? T().pressEdge : Hex(0x1A2A60)) : pressed ? T().pressFill : T().cellFill);
         // The theme's own colours: its tab, its cells, its titles
         if (t.multi) // its four colours
             for (int k = 0; k < 4; ++k)
@@ -2588,6 +2940,323 @@ static void ExtrasTap(int i)
     sLastExt = i;
 }
 
+// ---------------------------------------------------------------- THEME MANIA MENU's lists
+// The game's OPTIONS menu as the Vita's THEME MANIA draws it, at the game's own scale: UIHeading's bar with the page's
+// heading, a column of wide slanted black rows (the name in the slim letters at the left, the value in the small
+// capitals in the right quarter, between the game's arrows on the chosen row), the chosen row's colour behind it and
+// UIInfoLabel at the bottom with what it does. A tap chooses a row; on the chosen row a tap changes it (its left arrow:
+// back), a drag scrolls the rows. OPTIONS and EXTRAS (not its STAGES list).
+
+static bool ManiaList() { return T().slant && sGameFont; }
+
+enum { MSRC_OPTIONS, MSRC_EXTRAS, MSRC_COUNT };
+enum { ML_X = 12, ML_W = 296, ML_TOP = HEADER_H + 42, ML_ROW = 28, ML_STEP = 31, ML_HIT = 600, ML_UP = 590, ML_DOWN = 591 };
+enum { ML_ARROW_GAP = 5 };
+static const u32 kMlText = 0xFFFFFFFF;
+static u32 MlDim() { return Hex(0xC8D2F0); }
+static u32 MlAccent() { return Hex(0xFFE45C); }
+static u32 MlPulse() { return Hex(0xD07CA0); } // UIWidgets->buttonColors, half way through their cycle
+
+struct ManiaItem {
+    const char *name, *help;
+    char value[32];
+    int count; // >= 2: a choice (arrows when chosen); 0: an action; 1: a state
+};
+static int sMlSel[MSRC_COUNT], sMlScroll[MSRC_COUNT], sMlVisible = 5;
+static int sMlTouchRow = -1, sMlTouchY, sMlTouchStart, sMlTouchScroll;
+static bool sMlDragging, sMlBack;
+
+static int MlSource() { return Port::tab == TAB_EXTRAS ? MSRC_EXTRAS : MSRC_OPTIONS; }
+static int MlCount(int src) { return src == MSRC_EXTRAS ? (int)EXT_COUNT : (int)OPT_COUNT; }
+
+static void MlItem(int src, int r, ManiaItem *it)
+{
+    it->value[0] = 0;
+    if (src == MSRC_EXTRAS) {
+        const bool on = r == EXT_IMMORTAL ? Port::immortal : r == EXT_AIRJUMP ? Port::airJump : false;
+        it->name      = Tr(kExtName[r]);
+        it->help      = Tr(kExtHelp[r]);
+        it->count     = r == EXT_STAGES ? 0 : 2;
+        if (r != EXT_STAGES)
+            snprintf(it->value, sizeof(it->value), "%s", Tr(on ? "ON" : "OFF"));
+        return;
+    }
+    static const int kCount[OPT_COUNT] = { 3, 5, 3, THEME_COUNT, 5, 2, 2, 2, 0 };
+    u32 col;
+    it->name  = Tr(kOptName[r]);
+    it->help  = Tr(kOptHelp[r]);
+    it->count = kCount[r];
+    OptValue(r, it->value, sizeof(it->value), &col);
+}
+
+// The chosen row changed: forward, or back (a choice of n goes n - 1 steps forward)
+static void MlStep(int src, int r, int dir)
+{
+    if (src == MSRC_EXTRAS) {
+        ExtrasTap(r);
+        return;
+    }
+    if (r == OPT_THEME) {
+        Port::theme = (Port::theme + (dir < 0 ? THEME_COUNT - 1 : 1)) % THEME_COUNT;
+        return;
+    }
+    ManiaItem it;
+    MlItem(src, r, &it);
+    const int times = dir < 0 && it.count > 2 ? it.count - 1 : 1;
+    for (int i = 0; i < times; ++i) TapOption(r);
+}
+
+// Wraps `s` into lines of `width` pixels of the set's letters; returns how many (at most maxLines)
+enum { ML_WRAP_COLS = 96, SET_SYSTEM = -1 };
+static const float ML_SYS_SCALE = 0.42f;
+// The system font's width of `s` at ML_SYS_SCALE, measured in a buffer of its own (the frame's is filled by the drawing)
+static float SysTextW(const char *s)
+{
+    static C2D_TextBuf buf;
+    if (!buf)
+        buf = C2D_TextBufNew(256);
+    C2D_TextBufClear(buf);
+    C2D_Text t;
+    C2D_TextParse(&t, buf, s);
+    float w = 0, h = 0;
+    C2D_TextGetDimensions(&t, ML_SYS_SCALE, ML_SYS_SCALE, &w, &h);
+    return w;
+}
+static float WrapW(const char *s, int set) { return set == SET_SYSTEM ? SysTextW(s) : GameTextW(s, set); }
+
+// set SET_SYSTEM: the system font at ML_SYS_SCALE
+static int GameWrap(const char *s, int set, float width, char lines[][ML_WRAP_COLS], int maxLines)
+{
+    int n = 0;
+    while (*s && n < maxLines) {
+        while (*s == ' ')
+            ++s;
+        const char *end = s, *fit = NULL;
+        char buf[ML_WRAP_COLS];
+        for (;;) { // whole words while they fit
+            const char *w = end;
+            while (*w == ' ')
+                ++w;
+            while (*w && *w != ' ')
+                ++w;
+            const int len = (int)(w - s) < ML_WRAP_COLS - 1 ? (int)(w - s) : ML_WRAP_COLS - 1;
+            memcpy(buf, s, len);
+            buf[len] = 0;
+            if (fit && WrapW(buf, set) > width)
+                break;
+            fit = end = w;
+            if (!*w)
+                break;
+        }
+        const int len = (int)(fit - s) < ML_WRAP_COLS - 1 ? (int)(fit - s) : ML_WRAP_COLS - 1;
+        memcpy(lines[n], s, len);
+        lines[n++][len] = 0;
+        s = fit;
+    }
+    return n;
+}
+
+// A frame of the menu art centred on (cx, cy)
+static void DrawMenuArt(int id, float cx, float cy, float z)
+{
+    const ArtFrame &a = sMenuArt[id];
+    if (a.w)
+        C2D_DrawImageAt(a.img, floorf(cx - a.w / 2.0f + 0.5f), floorf(cy - a.h / 2.0f + 0.5f), z, NULL, 1, 1); // whole pixels
+}
+
+// UIHeading: the bar with the page's heading (OPTIONS, EXTRAS), the port's name at its right
+static void DrawManiaHeading(int heading)
+{
+    const ArtFrame &bar = sMenuArt[MART_HEADBAR];
+    const float bx = 4, by = HEADER_H + 3;
+    if (bar.w)
+        C2D_DrawImageAt(bar.img, bx, by, 0.3f, NULL, 1, 1);
+    else
+        SlantShape(bx, by, 214, 32, 24, Hex(0x2A6CF0), 0.3f);
+    const float cx = bx + (bar.w ? bar.w : 214) / 2.0f, cy = by + (bar.h ? bar.h : 32) / 2.0f - 1;
+    if (sMenuArt[MART_HEADING + heading].w)
+        DrawMenuArt(MART_HEADING + heading, cx, cy, 0.31f);
+    else
+        GameText(heading ? "EXTRAS" : "OPTIONS", cx, cy, GS_MEDIUM, MlAccent(), C2D_AlignCenter, 0.31f);
+    GameText("SONIC MANIA 3DS", W - 8, by + 10, GS_SMALLFONT, MlDim(), C2D_AlignRight, 0.31f);
+    char ver[32]; // the version without the build's commit
+    snprintf(ver, sizeof(ver), "V%s", PORT_VERSION_LABEL);
+    if (strchr(ver, '+'))
+        *strchr(ver, '+') = 0;
+    GameText(ver, W - 8, by + 22, GS_SMALLFONT, MlDim(), C2D_AlignRight, 0.31f);
+}
+
+// UIInfoLabel: the chosen row's help (the system font: the game's small one is too wide to read in four lines), centred on a black slanted box at the bottom; returns its top
+enum { ML_LABEL_LINE = 12, ML_LABEL_PAD = 4, ML_LABEL_LINES = 4 };
+static float DrawManiaLabel(const char *text, bool measureOnly)
+{
+    if (!text || !text[0])
+        return H;
+    char lines[ML_LABEL_LINES][ML_WRAP_COLS];
+    const float maxW = W - 16;
+    int n = 0;
+    float bh = 0, room = 0;
+    for (int want = 1; want <= ML_LABEL_LINES; ++want) { // the box leans as far as it is tall, which takes from the lines
+        bh   = 2 * ML_LABEL_PAD + want * ML_LABEL_LINE;
+        room = maxW - SlantLean(bh) - 2 * 10;
+        n    = GameWrap(text, SET_SYSTEM, room, lines, want);
+        char rest[ML_LABEL_LINES][ML_WRAP_COLS];
+        if (want == ML_LABEL_LINES || GameWrap(text, SET_SYSTEM, room, rest, want + 1) <= want)
+            break;
+    }
+    const float y = H - 3 - bh;
+    if (measureOnly)
+        return y;
+    float tw = 0;
+    for (int i = 0; i < n; ++i) tw = SysTextW(lines[i]) > tw ? SysTextW(lines[i]) : tw;
+    const float lean = SlantLean(bh), bw = tw + lean + 2 * 10, x = (W - bw) / 2;
+    SlantShape(x, y, bw, bh, lean, Rgb(0, 0, 0), 0.4f);
+    sShear = { true, x, y, bw, bh, lean };
+    for (int i = 0; i < n; ++i)
+        Text(lines[i], W / 2.0f, y + ML_LABEL_PAD + i * ML_LABEL_LINE - 1, ML_SYS_SCALE, kMlText, C2D_AlignCenter, 0.41f);
+    sShear.on = false;
+    return y;
+}
+
+// The rows' layout: as many as fit above the label (and the arrow under them)
+static void MlLayout(int src, bool showChosen = false)
+{
+    ManiaItem it;
+    MlItem(src, sMlSel[src], &it);
+    const float labelTop = DrawManiaLabel(it.help, true);
+    int fit              = (int)((labelTop - ML_ARROW_GAP - 8 - ML_TOP + (ML_STEP - ML_ROW)) / ML_STEP);
+    sMlVisible           = fit < 1 ? 1 : fit;
+    const int n          = MlCount(src);
+    int &scroll          = sMlScroll[src];
+    if (showChosen && sMlSel[src] < scroll)
+        scroll = sMlSel[src];
+    if (showChosen && sMlSel[src] >= scroll + sMlVisible)
+        scroll = sMlSel[src] - sMlVisible + 1;
+    if (scroll > n - sMlVisible)
+        scroll = n > sMlVisible ? n - sMlVisible : 0;
+    if (scroll < 0)
+        scroll = 0;
+}
+
+static void MlValueSpan(const ManiaItem &it, float *vcx, float *vw)
+{
+    *vcx = ML_X + ML_W * 3 / 4.0f;
+    *vw  = it.value[0] ? GameTextW(it.value, GS_LETTERS) : 0;
+}
+
+static void DrawManiaList()
+{
+    const int src = MlSource(), n = MlCount(src);
+    DrawManiaHeading(src == MSRC_EXTRAS ? 1 : 0);
+    MlLayout(src);
+    const int scroll = sMlScroll[src], shown = n - scroll < sMlVisible ? n - scroll : sMlVisible;
+    const float lean = SlantLean(ML_ROW);
+    for (int k = 0; k < shown; ++k) {
+        const int r = scroll + k;
+        ManiaItem it;
+        MlItem(src, r, &it);
+        const bool on = r == sMlSel[src], pressed = sPressed == ML_HIT + r;
+        const float y = ML_TOP + k * ML_STEP, cy = y + ML_ROW / 2.0f;
+        if (on)
+            SlantShape(ML_X - 2, y - 2, ML_W, ML_ROW, lean, pressed ? Hex(0xE0B0E0) : MlPulse(), 0.3f);
+        SlantShape(ML_X, y, ML_W, ML_ROW, lean, Rgb(0, 0, 0), 0.31f);
+        sShear = { true, ML_X, y, ML_W, ML_ROW, lean };
+        GameText(it.name, ML_X + lean / 2 + 8, cy, GS_SLIM, on ? kMlText : MlDim(), 0, 0.32f);
+        float vcx, vw;
+        MlValueSpan(it, &vcx, &vw);
+        if (it.value[0])
+            GameText(it.value, vcx, cy, GS_LETTERS, on ? MlAccent() : MixC(MlAccent(), Hex(0x183090), 0.25f), C2D_AlignCenter, 0.32f);
+        if (on && it.count >= 2) {
+            DrawMenuArt(MART_ARROW, vcx - vw / 2 - 9 + ShearDx(vcx - vw / 2 - 9, cy), cy, 0.33f);
+            DrawMenuArt(MART_ARROW + 1, vcx + vw / 2 + 9 + ShearDx(vcx + vw / 2 + 9, cy), cy, 0.33f);
+        }
+        else if (on && it.count == 0) // an action: the right arrow alone, where tapping goes on
+            DrawMenuArt(MART_ARROW + 1, vcx + (vw ? vw / 2 + 9 : 0) + ShearDx(vcx, cy), cy, 0.33f);
+        sShear.on = false;
+    }
+    // more above or below: the game's arrows
+    const float bottom = ML_TOP + shown * ML_STEP - (ML_STEP - ML_ROW);
+    if (scroll > 0)
+        DrawMenuArt(MART_ARROW + 2, ML_X + ML_W / 2.0f, ML_TOP - 4, 0.33f); // in the gap under the heading bar
+    if (scroll + shown < n)
+        DrawMenuArt(MART_ARROW + 3, ML_X + ML_W / 2.0f, bottom + ML_ARROW_GAP + 2, 0.33f);
+    ManiaItem it;
+    MlItem(src, sMlSel[src], &it);
+    DrawManiaLabel(it.help, false);
+}
+
+// The row under a touch (or ML_UP / ML_DOWN, the arrows), -1: none
+static int MlHitAt(int src, int px, int py)
+{
+    const int n = MlCount(src), scroll = sMlScroll[src], shown = n - scroll < sMlVisible ? n - scroll : sMlVisible;
+    const float bottom = ML_TOP + shown * ML_STEP - (ML_STEP - ML_ROW);
+    if (scroll > 0 && Inside(px, py, ML_X + ML_W / 2.0f - 30, ML_TOP - 2 * ML_ARROW_GAP - 8, 60, 2 * ML_ARROW_GAP + 6))
+        return ML_UP;
+    if (scroll + shown < n && Inside(px, py, ML_X + ML_W / 2.0f - 30, bottom, 60, 2 * ML_ARROW_GAP + 10))
+        return ML_DOWN;
+    for (int k = 0; k < shown; ++k)
+        if (Inside(px, py, ML_X - ML_ROW / 2.0f, ML_TOP + k * ML_STEP - 2, ML_W + ML_ROW, ML_ROW + 4))
+            return ML_HIT + scroll + k;
+    return -1;
+}
+
+// The touches of a list: returns what looks pressed
+static int ManiaInput(u32 held, u32 down, const touchPosition &t)
+{
+    const int src = MlSource(), n = MlCount(src);
+    if (down & KEY_TOUCH) {
+        sMlTouchRow = MlHitAt(src, t.px, t.py);
+        sMlTouchY = sMlTouchStart = t.py;
+        sMlTouchScroll            = sMlScroll[src];
+        sMlDragging               = false;
+        sMlBack                   = false;
+        if (sMlTouchRow >= ML_HIT && sMlTouchRow - ML_HIT == sMlSel[src]) { // on the chosen row's left arrow: back
+            ManiaItem it;
+            MlItem(src, sMlSel[src], &it);
+            float vcx, vw;
+            MlValueSpan(it, &vcx, &vw);
+            sMlBack = it.count >= 2 && t.px >= vcx - vw / 2 - 22 && t.px < vcx - vw / 2 + 2;
+        }
+        if (sMlTouchRow < 0)
+            sMlTouchY = -1;
+    }
+    if ((held & KEY_TOUCH) && sMlTouchY >= 0) {
+        if (abs(t.py - sMlTouchStart) > 6 && sMlTouchRow >= ML_HIT)
+            sMlDragging = true;
+        if (sMlDragging) {
+            const int to = sMlTouchScroll + (sMlTouchStart - t.py) / ML_STEP;
+            if (to != sMlScroll[src]) {
+                sMlScroll[src] = to;
+                MlLayout(src);
+                sDirty = true;
+            }
+        }
+        sMlTouchY = t.py;
+        return sMlDragging ? -1 : sMlTouchRow;
+    }
+    if (!(held & KEY_TOUCH) && sMlTouchY >= 0) { // released: a tap acts
+        const int hit = sMlDragging ? -1 : sMlTouchRow;
+        if (hit == ML_UP || hit == ML_DOWN) {
+            sMlScroll[src] += hit == ML_UP ? -1 : 1;
+            MlLayout(src);
+        }
+        else if (hit >= ML_HIT && hit - ML_HIT < n) {
+            const int r = hit - ML_HIT;
+            if (r != sMlSel[src]) {
+                sMlSel[src] = r;
+                MlLayout(src, true); // its help may take more lines: the row stays in sight
+            }
+            else
+                MlStep(src, r, sMlBack ? -1 : 1);
+            SaveAll();
+        }
+        sMlTouchY   = -1;
+        sMlDragging = false;
+        sDirty      = true;
+    }
+    return -1;
+}
+
 // The install-only FTP server of a production build (dev-ftp.txt, DevFtp): a strip over every tab with its address and
 // a CANCEL that stops it until the game is opened again.
 enum { DEVFTP_X = 236, DEVFTP_Y = 208, DEVFTP_W = 78, DEVFTP_H = 28 };
@@ -2670,16 +3339,18 @@ static void DrawRipple()
     const float fx = tx - x > x + w - tx ? tx - x : x + w - tx, fy = ty - y > y + h - ty ? ty - y : y + h - ty;
     const float r = sqrtf(fx * fx + fy * fy) * g;
     const u32 col = C2D_Color32(255, 255, 255, (u8)(95 * fade));
-    const float c = T().cut ? (h * 0.4f < 10 ? h * 0.4f : 10) : 0; // the cut corner (Panel)
+    const float c = T().cut && !T().slant ? (h * 0.4f < 10 ? h * 0.4f : 10) : 0; // the cut corner (Panel)
     for (float yy = y; yy < y + h; yy += 1) {
         const float dy = yy + 0.5f - ty;
         if (dy > r || dy < -r)
             continue;
         const float half = sqrtf(r * r - dy * dy);
         float x0 = tx - half, x1 = tx + half;
-        const float right = c > 0 && yy < y + c ? x + w - c + (yy - y) : x + w;
-        if (x0 < x)
-            x0 = x;
+        float left = x, right = c > 0 && yy < y + c ? x + w - c + (yy - y) : x + w;
+        if (T().slant) // MANIA MENU: the slanted box's row
+            SlantSpan(x, y, w, h, yy + 0.5f, &left, &right);
+        if (x0 < left)
+            x0 = left;
         if (x1 > right)
             x1 = right;
         if (x1 > x0)
@@ -2707,15 +3378,23 @@ static void Draw()
     C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_SRC_ALPHA, GPU_ONE_MINUS_SRC_ALPHA, GPU_SRC_ALPHA, GPU_ONE_MINUS_SRC_ALPHA);
     C2D_TargetClear(sTarget, T().bg);
     C2D_SceneBegin(sTarget);
+    sShear.on = false;
     DrawBackdrop(HEADER_H);
 
     switch (Port::tab) {
-        case TAB_OPTIONS: DrawOptionsTab(); break;
+        case TAB_OPTIONS:
+            if (ManiaList())
+                DrawManiaList();
+            else
+                DrawOptionsTab();
+            break;
         case TAB_UPDATES: DrawUpdatesTab(); break;
         case TAB_ACH: DrawAchievementsTab(); break;
         case TAB_EXTRAS:
             if (sPick)
                 DrawStagePicker();
+            else if (ManiaList())
+                DrawManiaList();
             else
                 DrawExtrasTab();
             break;
@@ -2860,6 +3539,7 @@ void BottomUi::DrawInTopFrame()
     C3D_AlphaTest(false, GPU_ALWAYS, 0);
     C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_SRC_ALPHA, GPU_ONE_MINUS_SRC_ALPHA, GPU_SRC_ALPHA, GPU_ONE_MINUS_SRC_ALPHA);
     C2D_SceneBegin(sTarget);
+    sShear.on = false;
     sNoShadow = true;
     if (timeMoved)
         DrawTimeBox(0, sTimeBox.x, sTimeBox.y, sTimeBox.w, sTimeBox.h, true);
@@ -2920,6 +3600,65 @@ static void LoadPhaseEnd()
 // animation (one was tried: it crawled).
 static const u32 kBootTop = 0x0A1438;
 
+// Only what is drawn between screen columns x0 and x1 (the target is the screen turned: its rows are the screen's
+// columns, from the right)
+static void ScissorColumns(float x0, float x1)
+{
+    C2D_Flush();
+    C3D_SetScissor(GPU_SCISSOR_NORMAL, 0, (u32)(W - x1 < 0 ? 0 : W - x1), H, (u32)(W - x0 > W ? W : W - x0));
+}
+
+static void ScissorOff()
+{
+    C2D_Flush();
+    C3D_SetScissor(GPU_SCISSOR_DISABLE, 0, 0, 0, 0);
+}
+
+// White text with the game's dark edge under it
+static void ShadowText(const char *s, float x, float y, float scale, u32 col, u32 flags)
+{
+    Text(s, x + 1, y + 1, scale, Rgb(16, 24, 64), flags, 0.39f);
+    Text(s, x, y, scale, col, flags, 0.4f);
+}
+
+// MANIA MENU's loading screen, as the game's own dialogs (UIDialog: the autosave notice): black, a light blue band
+// across with dark corners cut at 45 degrees, the bar a slanted black box with the pink shadow of the game's buttons,
+// filled in the game's four colours; its number white on the black, black where the bar is filled.
+static void DrawLoadingDialog(float by, float bh)
+{
+    char line[64];
+    const u32 dark = Hex(0x292029);
+    const float c  = 46; // the corners' legs
+    C2D_DrawRectSolid(0, by, 0.3f, W, bh, Hex(0x31A1F6));
+    C2D_DrawTriangle(0, by, dark, c, by, dark, 0, by + c, dark, 0.31f);
+    C2D_DrawTriangle(W, by + bh, dark, W - c, by + bh, dark, W, by + bh - c, dark, 0.31f);
+    ShadowText(Tr(sLoad.title), W / 2.0f, by + 10, 0.55f, Rgb(255, 255, 255), C2D_AlignCenter);
+    ShadowText(Tr(sLoad.step), W / 2.0f, by + 32, 0.5f, Rgb(255, 255, 255), C2D_AlignCenter);
+    Text(sLoad.file, W / 2.0f, by + 50, 0.4f, Hex(0x0E2A60), C2D_AlignCenter, 0.4f);
+
+    const float ph = 18, pw = 200, px = (W - pw) / 2, py = by + 74;
+    const float f = sLoad.progress < 0 ? 0 : sLoad.progress > 1 ? 1 : sLoad.progress, fw = pw * f;
+    SlantShape(px + 3, py + 3, pw, ph, ph, Hex(0xCD6583), 0.33f);
+    SlantShape(px, py, pw, ph, ph, Rgb(0, 0, 0), 0.34f);
+    for (int i = 0; i < 4; ++i) {
+        const float x0 = pw * i / 4, x1 = pw * (i + 1) / 4;
+        if (fw > x0)
+            SlantShape(px + x0, py, (fw < x1 ? fw : x1) - x0, ph, ph, Hex(kMania[i]), 0.35f + i * 0.001f);
+    }
+    snprintf(line, sizeof(line), "%u%%", (unsigned)(f * 100));
+    // The number white, then black over it where the bar is filled (its middle row ends at px + fw)
+    Text(line, W / 2.0f, py + 1, 0.48f, Rgb(255, 255, 255), C2D_AlignCenter, 0.4f);
+    if (fw > 0) {
+        ScissorColumns(0, px + fw);
+        Text(line, W / 2.0f, py + 1, 0.48f, Rgb(0, 0, 0), C2D_AlignCenter, 0.45f);
+        ScissorOff();
+    }
+    const float secs = (float)(svcGetSystemTick() - sLoad.start) / SYSCLOCK_ARM11;
+    snprintf(line, sizeof(line), "%.1f S", secs);
+    Text(line, W - 10, by + bh + 6, 0.38f, Rgb(150, 150, 170), C2D_AlignRight, 0.4f);
+    Text("SONIC MANIA 3DS", W / 2.0f, H - 18, 0.42f, Rgb(150, 150, 170), C2D_AlignCenter);
+}
+
 static void DrawLoading()
 {
     if (!sReady)
@@ -2935,25 +3674,31 @@ static void DrawLoading()
     C3D_StencilTest(false, GPU_ALWAYS, 0, 0xFF, 0xFF);
     C3D_AlphaTest(false, GPU_ALWAYS, 0);
     C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_SRC_ALPHA, GPU_ONE_MINUS_SRC_ALPHA, GPU_SRC_ALPHA, GPU_ONE_MINUS_SRC_ALPHA);
-    C2D_TargetClear(sTarget, T().loadBg);
+    C2D_TargetClear(sTarget, T().slant ? Rgb(0, 0, 0) : T().loadBg); // MANIA MENU: black, as the game's dialogs
     C2D_SceneBegin(sTarget);
-    DrawBackdrop(0);
+    sShear.on = false;
+    if (!T().slant)
+        DrawBackdrop(0);
 
     const float bx = 20, by = 62, bw = W - 40, bh = 116;
-    Panel(bx - 1, by - 1, 0.3f, bw + 2, bh + 2, T().noteEdge, T().noteFill, 1);
-    Text(Tr(sLoad.title), W / 2.0f, by + 10, 0.55f, T().accent, C2D_AlignCenter, 0.4f);
-    Text(Tr(sLoad.step), W / 2.0f, by + 34, 0.5f, T().text, C2D_AlignCenter, 0.4f);
-    Text(sLoad.file, W / 2.0f, by + 52, 0.4f, T().dim, C2D_AlignCenter, 0.4f);
-    const float px = bx + 14, py = by + 72, pw = bw - 28, ph = 16;
-    C2D_DrawRectSolid(px, py, 0.35f, pw, ph, Rgb(44, 54, 70));
-    const float f = sLoad.progress < 0 ? 0 : sLoad.progress > 1 ? 1 : sLoad.progress;
-    C2D_DrawRectSolid(px, py, 0.36f, pw * f, ph, Rgb(60, 160, 100));
-    snprintf(line, sizeof(line), "%u%%", (unsigned)(f * 100));
-    Text(line, W / 2.0f, py + 1, 0.45f, Rgb(255, 255, 255), C2D_AlignCenter, 0.4f);
-    const float secs = (float)(svcGetSystemTick() - sLoad.start) / SYSCLOCK_ARM11;
-    snprintf(line, sizeof(line), "%.1f S", secs);
-    Text(line, bx + bw - 8, by + bh - 14, 0.38f, T().footer, C2D_AlignRight, 0.4f);
-    Text("SONIC MANIA 3DS", W / 2.0f, H - 18, 0.42f, T().footer, C2D_AlignCenter);
+    if (T().slant)
+        DrawLoadingDialog(by, bh);
+    else {
+        Panel(bx - 1, by - 1, 0.3f, bw + 2, bh + 2, T().noteEdge, T().noteFill, 1);
+        Text(Tr(sLoad.title), W / 2.0f, by + 10, 0.55f, T().accent, C2D_AlignCenter, 0.4f);
+        Text(Tr(sLoad.step), W / 2.0f, by + 34, 0.5f, T().text, C2D_AlignCenter, 0.4f);
+        Text(sLoad.file, W / 2.0f, by + 52, 0.4f, T().dim, C2D_AlignCenter, 0.4f);
+        const float px = bx + 14, py = by + 72, pw = bw - 28, ph = 16;
+        const float f = sLoad.progress < 0 ? 0 : sLoad.progress > 1 ? 1 : sLoad.progress;
+        C2D_DrawRectSolid(px, py, 0.35f, pw, ph, Rgb(44, 54, 70));
+        C2D_DrawRectSolid(px, py, 0.36f, pw * f, ph, Rgb(60, 160, 100));
+        snprintf(line, sizeof(line), "%u%%", (unsigned)(f * 100));
+        Text(line, W / 2.0f, py + 1, 0.45f, Rgb(255, 255, 255), C2D_AlignCenter, 0.4f);
+        const float secs = (float)(svcGetSystemTick() - sLoad.start) / SYSCLOCK_ARM11;
+        snprintf(line, sizeof(line), "%.1f S", secs);
+        Text(line, bx + bw - 8, by + bh - 14, 0.38f, T().footer, C2D_AlignRight, 0.4f);
+        Text("SONIC MANIA 3DS", W / 2.0f, H - 18, 0.42f, T().footer, C2D_AlignCenter);
+    }
     // The top screen's GPU target is made by the first frame the game presents, after this load: made here if not yet
     if (sLoad.boot && DEV_SW_GPUPRESENT && (C3DPresent::Ready() || C3DPresent::Init())) {
         C3D_RenderTarget *top = (C3D_RenderTarget *)C3DPresent::Target();
@@ -3175,6 +3920,7 @@ int BottomUi::Ask(const char *title, const char *const *lines, int lineCount, co
         C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_SRC_ALPHA, GPU_ONE_MINUS_SRC_ALPHA, GPU_SRC_ALPHA, GPU_ONE_MINUS_SRC_ALPHA);
         C2D_TargetClear(sTarget, T().bg);
         C2D_SceneBegin(sTarget);
+        sShear.on = false;
         DrawBackdrop(0);
         Panel(bx - 2, by - 2, 0.82f, bw + 4, bh + 4, T().popEdge, T().popFill, 2);
         Text(title, W / 2.0f, by + 10, 0.6f, T().accent, C2D_AlignCenter, 0.95f);
@@ -3267,6 +4013,10 @@ void BottomUi::Update()
     // The STAGES list, the same way (its own touches but the tab bar's)
     const bool pickOpen = Port::tab == TAB_EXTRAS && sPick && !UpdatePromptShown() && !sInfo.open && !((down & KEY_TOUCH) && t.py < HEADER_H);
     const int pickHit   = pickOpen ? PickInput(held, down, t) : -1;
+    // THEME MANIA MENU's lists (OPTIONS, EXTRAS), the same way
+    const bool maniaOn = ManiaList() && (Port::tab == TAB_OPTIONS || (Port::tab == TAB_EXTRAS && !sPick)) && !UpdatePromptShown() && !sInfo.open
+                         && !((down & KEY_TOUCH) && t.py < HEADER_H);
+    const int maniaHit = maniaOn ? ManiaInput(held, down, t) : -1;
     // The release notes, the same way (the buttons under them are hit below)
     if (!sInfo.open && (UpdatePromptShown() ? Updater_AutoPrompt() == UPDATE_PROMPT_ASK && sPromptNotes : Port::tab == TAB_UPDATES && sUpdNotes))
         NotesInput(held, down, t);
@@ -3299,8 +4049,8 @@ void BottomUi::Update()
             sDragBar = false;
 #endif
         }
-        else if (pickOpen)
-            ; // PickInput took it
+        else if (pickOpen || maniaOn)
+            ; // PickInput / ManiaInput took it
 #if MANIA_DEV_TOOLS
         else if (debugTab) {
             // The information is fixed. A touch that starts in the buttons' band scrolls it when it moves (on the bar: jumps
@@ -3374,8 +4124,8 @@ void BottomUi::Update()
             PromptTap(hit);
         else if (sInfo.open)
             sInfo.open = false; // OK
-        else if (achTab)
-            ; // AchInput acted already
+        else if (achTab || maniaOn)
+            ; // AchInput / ManiaInput acted already
 #if MANIA_DEV_TOOLS
         else if (debugTab)
             ; // the DEBUG buttons act on release (above)
@@ -3393,6 +4143,8 @@ void BottomUi::Update()
         hit = achHit;
     if (pickOpen)
         hit = pickHit;
+    if (maniaOn)
+        hit = maniaHit;
     if (hit >= 0 && hit != sPressed && (held & KEY_TOUCH))
         StartRipple(hit, t.px, t.py);
     if (sRipple.on && !sRipple.released && (hit != sRipple.hit || !(held & KEY_TOUCH)))
