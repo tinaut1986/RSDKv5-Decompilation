@@ -74,7 +74,7 @@ struct Theme {
     u32 bg, barLine, tabOnEdge, tabOnFill, tabOffEdge, tabOffFill, tabIcon;
     u32 cellEdge, cellFill, cellLine, pressEdge, pressFill, boxEdge, boxFill, noteEdge, noteFill, popEdge, popFill;
     u32 text, label, dim, footer, accent, clock, battery, loadBg;
-    bool slant; // the game's own menu buttons (MANIA MENU): Panel draws UIButton's slanted box (SlantPanel)
+    u8 slant; // the game's own menu buttons: Panel draws UIButton's slanted box (SlantPanel); 1 MANIA MENU, 2 PAUSE
 };
 static inline u32 Hex(u32 rgb) { return C2D_Color32(rgb >> 16, (rgb >> 8) & 0xFF, rgb & 0xFF, 255); }
 #define THEME(n, mu, cu, a, b, c, d, e, f, g, h, i, j, k, l, m, o, p, q, r, s, t, u, v, w, x, y, z, aa)                                          \
@@ -82,7 +82,10 @@ static inline u32 Hex(u32 rgb) { return C2D_Color32(rgb >> 16, (rgb >> 8) & 0xFF
       Hex(o), Hex(p), Hex(q), Hex(r), Hex(s), Hex(t), Hex(u), Hex(v), Hex(w), Hex(x), Hex(y), Hex(z), Hex(aa) }
 #define THEME_SLANT(n, mu, cu, a, b, c, d, e, f, g, h, i, j, k, l, m, o, p, q, r, s, t, u, v, w, x, y, z, aa)                                    \
     { n, mu, cu, Hex(a), Hex(b), Hex(c), Hex(d), Hex(e), Hex(f), Hex(g), Hex(h), Hex(i), Hex(j), Hex(k), Hex(l), Hex(m),                              \
-      Hex(o), Hex(p), Hex(q), Hex(r), Hex(s), Hex(t), Hex(u), Hex(v), Hex(w), Hex(x), Hex(y), Hex(z), Hex(aa), true }
+      Hex(o), Hex(p), Hex(q), Hex(r), Hex(s), Hex(t), Hex(u), Hex(v), Hex(w), Hex(x), Hex(y), Hex(z), Hex(aa), 1 }
+#define THEME_PAUSE(n, mu, cu, a, b, c, d, e, f, g, h, i, j, k, l, m, o, p, q, r, s, t, u, v, w, x, y, z, aa)                                    \
+    { n, mu, cu, Hex(a), Hex(b), Hex(c), Hex(d), Hex(e), Hex(f), Hex(g), Hex(h), Hex(i), Hex(j), Hex(k), Hex(l), Hex(m),                              \
+      Hex(o), Hex(p), Hex(q), Hex(r), Hex(s), Hex(t), Hex(u), Hex(v), Hex(w), Hex(x), Hex(y), Hex(z), Hex(aa), 2 }
 static const Theme kThemes[] = {
     //     name          multi  cut    bg        barLine   tabOnE    tabOnF    tabOffE   tabOffF   tabIcon   cellE     cellF     cellLine  pressE
     //                    pressF    boxE      boxF      noteE     noteF     popE      popF      text      label     dim       footer
@@ -113,7 +116,13 @@ static const Theme kThemes[] = {
     THEME_SLANT("MANIA MENU", true, true, 0x183090, 0x2A6CF0, 0xFFFFFF, 0x000000, 0x2A3C78, 0x000000, 0xB4C0E6, 0x2A6CF0, 0x000000, 0x7AA8FF, 0xD07CA0,
                                 0x000000, 0x2A6CF0, 0x000000, 0xF0F0F0, 0x000000, 0xF8C820, 0x000000, 0xFFFFFF, 0xE6ECFF, 0xB4C0E6, 0xB4C0E6,
                                 0xF8C820, 0xFFFFFF, 0xC8D2F0, 0x183090),
+    // As the Vita's THEME PAUSE: the game's pause menu (black, PauseMenu's red band with the name, a staircase of rows
+    // down the right, the yellow corner)
+    THEME_PAUSE("PAUSE", false, true, 0x2A2632, 0xE82858, 0xE82858, 0xB81E48, 0x5A1828, 0x000000, 0xC8B4BE, 0xE82858, 0x000000, 0xFF7896, 0xF0C818,
+                                0x000000, 0xE82858, 0x000000, 0xF0F0F0, 0x000000, 0xF0C818, 0x000000, 0xFFFFFF, 0xE6E6F0, 0xC8C8D2, 0xB4B4BE,
+                                0xFFE45C, 0xFFFFFF, 0xC8C8D2, 0x000000),
 };
+#undef THEME_PAUSE
 #undef THEME_SLANT
 #undef THEME
 enum { THEME_COUNT = sizeof(kThemes) / sizeof(kThemes[0]) };
@@ -244,6 +253,11 @@ static void Ring(float cx, float cy, float ro, float ri, u32 col)
 
 static void DrawBackdrop(float top, float width = 320)
 {
+    if (T().slant == 2) { // PAUSE: PauseMenu's yellow corner
+        const u32 y = Hex(0xF0C818);
+        C2D_DrawTriangle(W, H - 80, y, W, H, y, W - 104, H, y, 0.05f);
+        return;
+    }
     if (T().slant) { // UIBackground: two rings and the discs on them (the Vita's, at the 3DS's scale)
         (void)width;
         const u32 r1 = Hex(0x2444B0), r2 = Hex(0x203CA4);
@@ -644,7 +658,7 @@ static void DrawTabBar()
             fill = Hex(Mix(kMania[i & 3], 0x0A1438, on ? 0.45f : 0.85f));
         }
         if (T().slant) // MANIA MENU: the open tab filled with its colour, the others black
-            SlantPanel(x, y, 0.72f, TAB_W, TAB_H, edge, on ? Hex(Mix(kMania[i & 3], 0, 0.2f)) : Rgb(0, 0, 0));
+            SlantPanel(x, y, 0.72f, TAB_W, TAB_H, edge, on ? (T().multi ? Hex(Mix(kMania[i & 3], 0, 0.2f)) : T().tabOnFill) : Rgb(0, 0, 0));
         else
             Panel(x, y, 0.72f, TAB_W, TAB_H, edge, fill, 1);
         DrawTabIcon(tabs[i], x + TAB_W / 2.0f, y + TAB_H / 2.0f, on ? Rgb(255, 255, 255) : T().tabIcon, 0.74f);
@@ -2950,8 +2964,22 @@ static void ExtrasTap(int i)
 static bool ManiaList() { return T().slant && sGameFont; }
 
 enum { MSRC_OPTIONS, MSRC_EXTRAS, MSRC_COUNT };
-enum { ML_X = 12, ML_W = 296, ML_TOP = HEADER_H + 42, ML_ROW = 28, ML_STEP = 31, ML_HIT = 600, ML_UP = 590, ML_DOWN = 591 };
+enum { ML_HIT = 600, ML_UP = 590, ML_DOWN = 591 };
 enum { ML_ARROW_GAP = 5 };
+// THEME MANIA MENU: wide rows under UIHeading, the label at the bottom; THEME PAUSE: narrower rows down the right, each
+// `stair` pixels further left (PauseMenu's staircase), the names in the small capitals, the label under them
+struct MlLook {
+    float top, row, step, x, w, stair;
+    int nameSet;
+    bool pause;
+};
+static MlLook Look()
+{
+    if (T().slant == 2)
+        return { HEADER_H + 40, 20, 25, W - 8 - 232, 232, 5, GS_LETTERS, true };
+    return { HEADER_H + 42, 28, 31, 12, 296, 0, GS_SLIM, false };
+}
+static float RowX(const MlLook &L, int k) { return L.x - k * L.stair; }
 static const u32 kMlText = 0xFFFFFFFF;
 static u32 MlDim() { return Hex(0xC8D2F0); }
 static u32 MlAccent() { return Hex(0xFFE45C); }
@@ -3086,13 +3114,34 @@ static void DrawManiaHeading(int heading)
     GameText(ver, W - 8, by + 22, GS_SMALLFONT, MlDim(), C2D_AlignRight, 0.31f);
 }
 
+// PauseMenu's red band, its right end slanted back, the name on a black slanted box in it; the port's name at the right
+static void DrawPauseHeading(int heading)
+{
+    const char *title = heading ? Tr("EXTRAS") : Tr("OPTIONS");
+    const float tw = GameTextW(title, GS_MEDIUM), top = HEADER_H + 4, h = 26, cy = top + h / 2;
+    const float bandW = 8 + tw + 56;
+    const u32 red = Hex(0xE82858);
+    C2D_DrawTriangle(0, top, red, bandW, top, red, 0, top + h, red, 0.3f);
+    C2D_DrawTriangle(bandW, top, red, bandW - h, top + h, red, 0, top + h, red, 0.3f);
+    const float bh = h - 8;
+    SlantShape(8, top + 4, tw + 26 + bh / 2, bh, bh, Rgb(0, 0, 0), 0.31f);
+    GameText(title, 8 + bh / 2 + 10, cy, GS_MEDIUM, kMlText, 0, 0.32f);
+    char ver[32]; // the version without the build's commit
+    snprintf(ver, sizeof(ver), "V%s", PORT_VERSION_LABEL);
+    if (strchr(ver, '+'))
+        *strchr(ver, '+') = 0;
+    GameText("SONIC MANIA 3DS", W - 8, top + 7, GS_SMALLFONT, MlDim(), C2D_AlignRight, 0.31f);
+    GameText(ver, W - 8, top + 19, GS_SMALLFONT, MlDim(), C2D_AlignRight, 0.31f);
+}
+
 // UIInfoLabel: the chosen row's help (the system font: the game's small one is too wide to read in four lines), centred on a black slanted box at the bottom; returns its top
 enum { ML_LABEL_LINE = 12, ML_LABEL_PAD = 4, ML_LABEL_LINES = 4 };
-static float DrawManiaLabel(const char *text, bool measureOnly)
+static float DrawManiaLabel(const char *text, bool measureOnly, float py = 0)
 {
     if (!text || !text[0])
-        return H;
+        return 0;
     char lines[ML_LABEL_LINES][ML_WRAP_COLS];
+    const bool pause = Look().pause;
     const float maxW = W - 16;
     int n = 0;
     float bh = 0, room = 0;
@@ -3104,18 +3153,17 @@ static float DrawManiaLabel(const char *text, bool measureOnly)
         if (want == ML_LABEL_LINES || GameWrap(text, SET_SYSTEM, room, rest, want + 1) <= want)
             break;
     }
-    const float y = H - 3 - bh;
     if (measureOnly)
-        return y;
+        return bh;
     float tw = 0;
     for (int i = 0; i < n; ++i) tw = SysTextW(lines[i]) > tw ? SysTextW(lines[i]) : tw;
-    const float lean = SlantLean(bh), bw = tw + lean + 2 * 10, x = (W - bw) / 2;
+    const float lean = SlantLean(bh), bw = tw + lean + 2 * 10, x = pause ? 8 + lean / 2 : (W - bw) / 2, y = pause ? py : H - 3 - bh;
     SlantShape(x, y, bw, bh, lean, Rgb(0, 0, 0), 0.4f);
     sShear = { true, x, y, bw, bh, lean };
     for (int i = 0; i < n; ++i)
-        Text(lines[i], W / 2.0f, y + ML_LABEL_PAD + i * ML_LABEL_LINE - 1, ML_SYS_SCALE, kMlText, C2D_AlignCenter, 0.41f);
+        Text(lines[i], x + bw / 2, y + ML_LABEL_PAD + i * ML_LABEL_LINE - 1, ML_SYS_SCALE, kMlText, C2D_AlignCenter, 0.41f);
     sShear.on = false;
-    return y;
+    return bh;
 }
 
 // The rows' layout: as many as fit above the label (and the arrow under them)
@@ -3123,8 +3171,11 @@ static void MlLayout(int src, bool showChosen = false)
 {
     ManiaItem it;
     MlItem(src, sMlSel[src], &it);
-    const float labelTop = DrawManiaLabel(it.help, true);
-    int fit              = (int)((labelTop - ML_ARROW_GAP - 8 - ML_TOP + (ML_STEP - ML_ROW)) / ML_STEP);
+    const MlLook L       = Look();
+    const float lh       = DrawManiaLabel(it.help, true);
+    // MANIA: the label at the bottom (the arrow above it); PAUSE: the arrow and the label under the rows
+    const float room = L.pause ? H - 4 - (lh ? lh + 6 : 0) - 14 : H - 3 - lh - ML_ARROW_GAP - 8;
+    int fit          = (int)((room - L.top + (L.step - L.row)) / L.step);
     sMlVisible           = fit < 1 ? 1 : fit;
     const int n          = MlCount(src);
     int &scroll          = sMlScroll[src];
@@ -3138,34 +3189,40 @@ static void MlLayout(int src, bool showChosen = false)
         scroll = 0;
 }
 
-static void MlValueSpan(const ManiaItem &it, float *vcx, float *vw)
+// The value's centre and width on row k (MANIA: in the right quarter; PAUSE: at the right end, the arrow after it)
+static void MlValueSpan(const ManiaItem &it, int k, float *vcx, float *vw)
 {
-    *vcx = ML_X + ML_W * 3 / 4.0f;
-    *vw  = it.value[0] ? GameTextW(it.value, GS_LETTERS) : 0;
+    const MlLook L = Look();
+    *vw            = it.value[0] ? GameTextW(it.value, GS_LETTERS) : 0;
+    *vcx           = L.pause ? RowX(L, k) + L.w - SlantLean(L.row) / 2 - 22 - *vw / 2 : L.x + L.w * 3 / 4.0f;
 }
 
 static void DrawManiaList()
 {
     const int src = MlSource(), n = MlCount(src);
-    DrawManiaHeading(src == MSRC_EXTRAS ? 1 : 0);
+    const MlLook L = Look();
+    if (L.pause)
+        DrawPauseHeading(src == MSRC_EXTRAS ? 1 : 0);
+    else
+        DrawManiaHeading(src == MSRC_EXTRAS ? 1 : 0);
     MlLayout(src);
     const int scroll = sMlScroll[src], shown = n - scroll < sMlVisible ? n - scroll : sMlVisible;
-    const float lean = SlantLean(ML_ROW);
+    const float lean = SlantLean(L.row);
     for (int k = 0; k < shown; ++k) {
         const int r = scroll + k;
         ManiaItem it;
         MlItem(src, r, &it);
         const bool on = r == sMlSel[src], pressed = sPressed == ML_HIT + r;
-        const float y = ML_TOP + k * ML_STEP, cy = y + ML_ROW / 2.0f;
+        const float x = RowX(L, k), y = L.top + k * L.step, cy = y + L.row / 2.0f;
         if (on)
-            SlantShape(ML_X - 2, y - 2, ML_W, ML_ROW, lean, pressed ? Hex(0xE0B0E0) : MlPulse(), 0.3f);
-        SlantShape(ML_X, y, ML_W, ML_ROW, lean, Rgb(0, 0, 0), 0.31f);
-        sShear = { true, ML_X, y, ML_W, ML_ROW, lean };
-        GameText(it.name, ML_X + lean / 2 + 8, cy, GS_SLIM, on ? kMlText : MlDim(), 0, 0.32f);
+            SlantShape(x - 2, y - 2, L.w, L.row, lean, pressed ? Hex(0xE0B0E0) : MlPulse(), 0.3f);
+        SlantShape(x, y, L.w, L.row, lean, Rgb(0, 0, 0), 0.31f);
+        sShear = { true, x, y, L.w, L.row, lean };
+        GameText(it.name, x + lean / 2 + 8, cy, L.nameSet, on ? kMlText : MlDim(), 0, 0.32f);
         float vcx, vw;
-        MlValueSpan(it, &vcx, &vw);
+        MlValueSpan(it, k, &vcx, &vw);
         if (it.value[0])
-            GameText(it.value, vcx, cy, GS_LETTERS, on ? MlAccent() : MixC(MlAccent(), Hex(0x183090), 0.25f), C2D_AlignCenter, 0.32f);
+            GameText(it.value, vcx, cy, GS_LETTERS, on ? MlAccent() : MixC(MlAccent(), T().bg, 0.25f), C2D_AlignCenter, 0.32f);
         if (on && it.count >= 2) {
             DrawMenuArt(MART_ARROW, vcx - vw / 2 - 9 + ShearDx(vcx - vw / 2 - 9, cy), cy, 0.33f);
             DrawMenuArt(MART_ARROW + 1, vcx + vw / 2 + 9 + ShearDx(vcx + vw / 2 + 9, cy), cy, 0.33f);
@@ -3175,27 +3232,28 @@ static void DrawManiaList()
         sShear.on = false;
     }
     // more above or below: the game's arrows
-    const float bottom = ML_TOP + shown * ML_STEP - (ML_STEP - ML_ROW);
+    const float bottom = L.top + shown * L.step - (L.step - L.row), ax = L.x + L.w / 2.0f - (shown - 1) * L.stair / 2;
     if (scroll > 0)
-        DrawMenuArt(MART_ARROW + 2, ML_X + ML_W / 2.0f, ML_TOP - 4, 0.33f); // in the gap under the heading bar
+        DrawMenuArt(MART_ARROW + 2, ax, L.top - 4, 0.33f);
     if (scroll + shown < n)
-        DrawMenuArt(MART_ARROW + 3, ML_X + ML_W / 2.0f, bottom + ML_ARROW_GAP + 2, 0.33f);
+        DrawMenuArt(MART_ARROW + 3, ax, bottom + ML_ARROW_GAP + 2, 0.33f);
     ManiaItem it;
     MlItem(src, sMlSel[src], &it);
-    DrawManiaLabel(it.help, false);
+    DrawManiaLabel(it.help, false, bottom + 14);
 }
 
 // The row under a touch (or ML_UP / ML_DOWN, the arrows), -1: none
 static int MlHitAt(int src, int px, int py)
 {
+    const MlLook L = Look();
     const int n = MlCount(src), scroll = sMlScroll[src], shown = n - scroll < sMlVisible ? n - scroll : sMlVisible;
-    const float bottom = ML_TOP + shown * ML_STEP - (ML_STEP - ML_ROW);
-    if (scroll > 0 && Inside(px, py, ML_X + ML_W / 2.0f - 30, ML_TOP - 2 * ML_ARROW_GAP - 8, 60, 2 * ML_ARROW_GAP + 6))
+    const float bottom = L.top + shown * L.step - (L.step - L.row), ax = L.x + L.w / 2.0f - (shown - 1) * L.stair / 2;
+    if (scroll > 0 && Inside(px, py, ax - 30, L.top - 2 * ML_ARROW_GAP - 8, 60, 2 * ML_ARROW_GAP + 6))
         return ML_UP;
-    if (scroll + shown < n && Inside(px, py, ML_X + ML_W / 2.0f - 30, bottom, 60, 2 * ML_ARROW_GAP + 10))
+    if (scroll + shown < n && Inside(px, py, ax - 30, bottom, 60, 2 * ML_ARROW_GAP + 10))
         return ML_DOWN;
     for (int k = 0; k < shown; ++k)
-        if (Inside(px, py, ML_X - ML_ROW / 2.0f, ML_TOP + k * ML_STEP - 2, ML_W + ML_ROW, ML_ROW + 4))
+        if (Inside(px, py, RowX(L, k) - L.row / 2.0f, L.top + k * L.step - 2, L.w + L.row, L.row + 4))
             return ML_HIT + scroll + k;
     return -1;
 }
@@ -3214,7 +3272,7 @@ static int ManiaInput(u32 held, u32 down, const touchPosition &t)
             ManiaItem it;
             MlItem(src, sMlSel[src], &it);
             float vcx, vw;
-            MlValueSpan(it, &vcx, &vw);
+            MlValueSpan(it, sMlTouchRow - ML_HIT - sMlScroll[src], &vcx, &vw);
             sMlBack = it.count >= 2 && t.px >= vcx - vw / 2 - 22 && t.px < vcx - vw / 2 + 2;
         }
         if (sMlTouchRow < 0)
@@ -3224,7 +3282,7 @@ static int ManiaInput(u32 held, u32 down, const touchPosition &t)
         if (abs(t.py - sMlTouchStart) > 6 && sMlTouchRow >= ML_HIT)
             sMlDragging = true;
         if (sMlDragging) {
-            const int to = sMlTouchScroll + (sMlTouchStart - t.py) / ML_STEP;
+            const int to = sMlTouchScroll + (int)((sMlTouchStart - t.py) / Look().step);
             if (to != sMlScroll[src]) {
                 sMlScroll[src] = to;
                 MlLayout(src);
