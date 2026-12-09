@@ -26,6 +26,39 @@ int32 DummyUserStorage::TryInitStorage()
     }
     return storageStatus;
 }
+#if RETRO_PLATFORM == RETRO_VITA
+#include <psp2/apputil.h>
+#include <psp2/system_param.h>
+#include <string.h>
+
+// The console's user name (the PSN online ID or the local account's name, UTF-8), read once. The menu font has ASCII
+// only, so other characters are left out; 16 characters at most (an online ID's length); empty when nothing is left.
+static const char *ConsoleNickname()
+{
+    static char nick[17];
+    static bool read;
+    if (!read) {
+        read = true;
+        SceAppUtilInitParam init;
+        SceAppUtilBootParam boot;
+        memset(&init, 0, sizeof(init));
+        memset(&boot, 0, sizeof(boot));
+        sceAppUtilInit(&init, &boot); // an error when something already did it: the read below works either way
+        char name[SCE_SYSTEM_PARAM_USERNAME_MAXSIZE] = {};
+        if (sceAppUtilSystemParamGetString(SCE_SYSTEM_PARAM_ID_USERNAME, (SceChar8 *)name, sizeof(name)) >= 0) {
+            int len = 0;
+            for (int i = 0; name[i] && len < 16; ++i)
+                if ((unsigned char)name[i] >= 0x20 && (unsigned char)name[i] < 0x7F)
+                    nick[len++] = name[i];
+            while (len > 0 && nick[len - 1] == ' ')
+                --len;
+            nick[len] = 0;
+        }
+    }
+    return nick;
+}
+#endif
+
 #if RETRO_PLATFORM == RETRO_3DS
 // The nickname of the console's profile (config block 0xA0000: UTF-16, 10 characters at most), read once. The menu font
 // has ASCII only, so other characters are left out; empty when nothing is left.
@@ -58,7 +91,7 @@ bool32 DummyUserStorage::GetUsername(String *name)
 #if !RETRO_USE_ORIGINAL_CODE
     if (strlen(customSettings.username) > 0)
         InitString(name, customSettings.username, 0);
-#if RETRO_PLATFORM == RETRO_3DS
+#if RETRO_PLATFORM == RETRO_3DS || RETRO_PLATFORM == RETRO_VITA
     else if (ConsoleNickname()[0])
         InitString(name, ConsoleNickname(), 0);
 #endif
