@@ -69,11 +69,11 @@ static void Text(const char *s, float x, float y, float scale, u32 color, u32 fl
         C2D_DrawText(&t, C2D_WithColor | flags, x, y, z, scale, scale, color);
 }
 
-// Bottom-screen colour themes (OPTIONS > THEME, Port::theme, saved by position: append new ones; on 2026-10-24, before
-// any release had themes, the order changed once). MANIA (the default) mixes the four colours of the game's menus, a
-// different one for each tab and cell in turn (`multi`, kMania), over the navy of the menus with their diagonal stripes,
-// on filled panels with a cut corner (`cut`); MANIA OUTLINE is the same in framed boxes; CLASSIC is the first look; the
-// others are one colour of the game each: Sonic's blue, Knuckles' red, Super Sonic's gold, Green Hill's green.
+// Bottom-screen looks (kThemes; OPTIONS > THEME and ACCENT pick one: LookOf). The CLASSIC theme is the port's own cells,
+// filled panels with a cut corner (`cut`), in one of six accents: MANIA (the default) mixes the four colours of the game's
+// menus, a different one for each tab and cell in turn (`multi`, kMania), over the navy of the menus with their diagonal
+// stripes; the others are one colour each: Sonic's blue, Knuckles' red, Super Sonic's gold, Green Hill's green, and the
+// grey of the first look. OPTIONS, PAUSE and MAIN MENU are the game's own menus (`slant`), as the Vita's themes.
 struct Theme {
     const char *name;
     bool multi, cut; // cut: filled panels with the top-right corner cut (Panel)
@@ -102,27 +102,24 @@ static const Theme kThemes[] = {
     THEME("MANIA",       true, true, 0x0A1438, 0x2A6CF0, 0x2A6CF0, 0x1A3C8C, 0x2A3C78, 0x101C48, 0xB4C0E6, 0x2A6CF0, 0x12245C, 0x7AA8FF, 0xFFFFFF,
                                 0x3C78F0, 0xF8C820, 0x0E1A48, 0x2A6CF0, 0x070E28, 0xF8C820, 0x12245C, 0xFFFFFF, 0xE6ECFF, 0xC8D2F0, 0x8CA0D8,
                                 0xFFE45C, 0xE0E8FF, 0x9AAAD8, 0x0A1438),
-    THEME("MANIA OUTLINE", true, false, 0x0A1438, 0x2A6CF0, 0x2A6CF0, 0x1A3C8C, 0x2A3C78, 0x101C48, 0x9AAAD8, 0x2A6CF0, 0x12245C, 0x7AA8FF, 0xFFFFFF,
-                                0x3C78F0, 0xF8C820, 0x0E1A48, 0x2A6CF0, 0x070E28, 0xF8C820, 0x12245C, 0xF0F4FF, 0xC0CCF0, 0x9AAAD8, 0x7088C8,
-                                0xF8C820, 0xE0E8FF, 0x9AAAD8, 0x0A1438),
-    THEME("CLASSIC",     false, false,0x0E1218, 0x2C3440, 0x2D96F0, 0x124682, 0x32384B, 0x1A1E2A, 0x8C96AF, 0x325082, 0x182032, 0x5A82B4, 0xD2EBFF,
+    THEME("GREY",        false, true, 0x0E1218, 0x2C3440, 0x2D96F0, 0x124682, 0x32384B, 0x1A1E2A, 0x8C96AF, 0x325082, 0x182032, 0x5A82B4, 0xD2EBFF,
                          0x5A96DC, 0x3A4268, 0x181C30, 0x284678, 0x0A0E18, 0x5A78AA, 0x18202E, 0xE6E8F0, 0xAAB2C8, 0x8C94AA, 0x5A7391,
                          0xFFD700, 0xD2DCEB, 0x96A0B4, 0x0E101C),
-    THEME("SONIC",       false, false,0x0A1440, 0x2850B4, 0x3CA0FF, 0x1450B4, 0x28407C, 0x101E4C, 0x8CA0D2, 0x2E64D2, 0x10225C, 0x6EAAFF, 0xD2EBFF,
+    THEME("SONIC",       false, true, 0x0A1440, 0x2850B4, 0x3CA0FF, 0x1450B4, 0x28407C, 0x101E4C, 0x8CA0D2, 0x2E64D2, 0x10225C, 0x6EAAFF, 0xD2EBFF,
                          0x468CF0, 0x2C50A8, 0x0E1C50, 0x2C50A8, 0x08102E, 0x6EAAFF, 0x10225C, 0xEBF0FF, 0xB4C3EB, 0x96AAD7, 0x6482C8,
                          0xFFD700, 0xD2DCF5, 0x96AAD7, 0x0A1440),
-    THEME("KNUCKLES",    false, false,0x2C080C, 0x8C1E28, 0xF04646, 0xA0141E, 0x6E282D, 0x3C0E14, 0xD29696, 0xBE2D37, 0x4A0E16, 0xF06E6E, 0xFFDCDC,
+    THEME("KNUCKLES",    false, true, 0x2C080C, 0x8C1E28, 0xF04646, 0xA0141E, 0x6E282D, 0x3C0E14, 0xD29696, 0xBE2D37, 0x4A0E16, 0xF06E6E, 0xFFDCDC,
                          0xDC3C46, 0x962832, 0x3C0C12, 0x962832, 0x1E0608, 0xF06E6E, 0x4A0E16, 0xFAEBEB, 0xE6BEBE, 0xCD9696, 0xBE6E6E,
                          0xFFD700, 0xF5DCDC, 0xCD9696, 0x2C080C),
-    THEME("SUPER SONIC", false, false,0x2A2004, 0xA08014, 0xFFDC3C, 0xB4880A, 0x786020, 0x3E2E08, 0xDCC88C, 0xDCAF1E, 0x4A3808, 0xFFE16E, 0xFFFAD2,
+    THEME("SUPER SONIC", false, true, 0x2A2004, 0xA08014, 0xFFDC3C, 0xB4880A, 0x786020, 0x3E2E08, 0xDCC88C, 0xDCAF1E, 0x4A3808, 0xFFE16E, 0xFFFAD2,
                          0xEBBE28, 0xAA8214, 0x3C2C06, 0xAA8214, 0x1C1402, 0xFFE16E, 0x4A3808, 0xFFFAE6, 0xF0E1B4, 0xD7C38C, 0xC8AA5A,
                          0xFFFFFF, 0xFFF5D2, 0xD7C38C, 0x2A2004),
-    THEME("GREEN HILL",  false, false,0x082A10, 0x1E8C32, 0x5ADC64, 0x1E8C32, 0x2D6437, 0x0E3216, 0x96C8A0, 0x3CAA46, 0x103C1A, 0x82E68C, 0xDCFFDC,
+    THEME("GREEN HILL",  false, true, 0x082A10, 0x1E8C32, 0x5ADC64, 0x1E8C32, 0x2D6437, 0x0E3216, 0x96C8A0, 0x3CAA46, 0x103C1A, 0x82E68C, 0xDCFFDC,
                          0x46BE50, 0x328C3C, 0x0C3214, 0x328C3C, 0x06180A, 0x82E68C, 0x103C1A, 0xEBFAEB, 0xBEE6C3, 0x96C89B, 0x6EAA78,
                          0xFFD700, 0xDCF5DC, 0x96C89B, 0x082A10),
     // As the Vita's THEME MANIA: the game's OPTIONS menu (UIBackground's blue and rings, UIButton's slanted boxes: the
     // colour behind, a black body in front; the pressed one in the pink of UIWidgets->buttonColors)
-    THEME_SLANT("MANIA MENU", true, true, 0x183090, 0x2A6CF0, 0xFFFFFF, 0x000000, 0x2A3C78, 0x000000, 0xB4C0E6, 0x2A6CF0, 0x000000, 0x7AA8FF, 0xD07CA0,
+    THEME_SLANT("OPTIONS", true, true, 0x183090, 0x2A6CF0, 0xFFFFFF, 0x000000, 0x2A3C78, 0x000000, 0xB4C0E6, 0x2A6CF0, 0x000000, 0x7AA8FF, 0xD07CA0,
                                 0x000000, 0x2A6CF0, 0x000000, 0xF0F0F0, 0x000000, 0xF8C820, 0x000000, 0xFFFFFF, 0xE6ECFF, 0xB4C0E6, 0xB4C0E6,
                                 0xF8C820, 0xFFFFFF, 0xC8D2F0, 0x183090),
     // As the Vita's THEME PAUSE: the game's pause menu (black, PauseMenu's red band with the name, a staircase of rows
@@ -140,7 +137,17 @@ static const Theme kThemes[] = {
 #undef THEME_MENU
 #undef THEME_SLANT
 #undef THEME
-enum { THEME_COUNT = sizeof(kThemes) / sizeof(kThemes[0]) };
+// What OPTIONS offers: THEME, the look (CLASSIC: the port's own cells, in the ACCENT's colours; the other three as the
+// game's menus, without an accent), and ACCENT; each pair is one of kThemes
+enum { UI_THEME_COUNT = 4, ACCENT_COUNT = 6, LOOK_OPTIONS = 6 };
+static const char *const kThemeName[UI_THEME_COUNT] = { "CLASSIC", "OPTIONS", "PAUSE", "MAIN MENU" };
+static const unsigned char kAccentLook[ACCENT_COUNT] = { 0, 2, 3, 4, 5, 1 }; // MANIA, SONIC, KNUCKLES, SUPER SONIC, GREEN HILL, GREY
+static const Theme &LookOf(int theme, int accent)
+{
+    if (theme > 0 && theme < UI_THEME_COUNT)
+        return kThemes[LOOK_OPTIONS + theme - 1];
+    return kThemes[kAccentLook[accent >= 0 && accent < ACCENT_COUNT ? accent : 0]];
+}
 // While a dialog is drawn (sOnDialog) the slanted themes' colours for its light blue (DialogPanel): dark text where
 // they had pale, white for the accent
 static bool sOnDialog;
@@ -150,7 +157,7 @@ struct DialogScope {
 };
 static const Theme &T()
 {
-    const Theme &t = kThemes[Port::theme >= 0 && Port::theme < THEME_COUNT ? Port::theme : 0];
+    const Theme &t = LookOf(Port::theme, Port::accent);
     if (!sOnDialog || !t.slant)
         return t;
     static Theme d;
@@ -1587,17 +1594,20 @@ static void DrawGameTab()
 
 // ---------------------------------------------------------------- OPTIONS tab
 
-enum { OPT_FRAMES, OPT_FPS, OPT_HUD, OPT_THEME, OPT_DEPTH, OPT_PLUS, OPT_CAMERA, OPT_EXTRAS, OPT_VIDEOS, OPT_COUNT }; // the renderer is DEBUG's; the language the game's
+enum { OPT_FRAMES, OPT_FPS, OPT_HUD, OPT_THEME, OPT_DEPTH, OPT_PLUS, OPT_CAMERA, OPT_EXTRAS, OPT_VIDEOS, OPT_ACCENT, OPT_COUNT }; // the renderer is DEBUG's; the language the game's
 enum { OPT_W = 150, OPT_H = 30, OPT_PITCH = 34 };
 // THEME opens a list over the page (the dropdown); its rows are hits OPT_LIST + i, a touch elsewhere OPT_LIST_OUT.
 enum { OPT_LIST = 100, OPT_LIST_OUT = 99, LIST_ROW_H = 22 };
 static bool sThemeOpen;
 
-static void OptRect(int i, float *x, float *y)
+// The cells two to a row (slot i), the options' in their own order: THEME and ACCENT side by side
+static void SlotRect(int i, float *x, float *y)
 {
     *x = 8 + (i % 2) * 154;
     *y = HEADER_H + 8 + (i / 2) * OPT_PITCH;
 }
+static const unsigned char kOptSlot[OPT_COUNT] = { 0, 1, 2, 4, 3, 6, 7, 8, 9, 5 };
+static void OptRect(int i, float *x, float *y) { SlotRect(kOptSlot[i], x, y); }
 
 // FRAMES OFF: a warning sign at the right end of the FRAMES cell, its own hit (it explains, the rest of the cell
 // changes the option as always)
@@ -1705,8 +1715,12 @@ static void OptValue(int i, char *o, unsigned cap, u32 *col)
             break;
         }
         case OPT_THEME:
-            snprintf(o, cap, "%s", Tr(T().name));
+            snprintf(o, cap, "%s", Tr(kThemeName[Port::theme >= 0 && Port::theme < UI_THEME_COUNT ? Port::theme : 0]));
             *col = T().accent;
+            break;
+        case OPT_ACCENT: // the classic theme's only
+            snprintf(o, cap, "%s", Port::theme ? "-" : Tr(LookOf(0, Port::accent).name));
+            *col = Port::theme ? dim : T().accent;
             break;
         case OPT_DEPTH: {
             static const char *const k[] = { "50 %", "75 %", "100 %", "150 %", "200 %" };
@@ -1735,7 +1749,7 @@ static void OptValue(int i, char *o, unsigned cap, u32 *col)
     }
 }
 
-static const char *const kOptName[OPT_COUNT] = { "FRAMES", "SHOW FPS", "TOP HUD", "THEME", "3D DEPTH", "PLUS", "CAMERA", "EXTRAS", "VIDEOS" };
+static const char *const kOptName[OPT_COUNT] = { "FRAMES", "SHOW FPS", "TOP HUD", "THEME", "3D DEPTH", "PLUS", "CAMERA", "EXTRAS", "VIDEOS", "ACCENT" };
 static const char *const kOptHelp[OPT_COUNT] = {
     "AUTO SKIPS A LATE PICTURE TO KEEP THE SPEED, 30 FPS DRAWS EVERY OTHER ONE, OFF DRAWS THEM ALL (THE GAME SLOWS DOWN IF IT CANNOT KEEP UP)",
     "FRAME RATE ON THE TOP SCREEN: L LOGIC, R RENDER (MS)",
@@ -1746,6 +1760,7 @@ static const char *const kOptHelp[OPT_COUNT] = {
     "AHEAD MOVES THE VIEW AHEAD OF THE PLAYER AT HIGH SPEED AND BACK WHEN SLOWING DOWN",
     "A TAB WITH IMMORTAL, AIR JUMP AND A STAGE SELECT",
     "HOW MANY OF THE INTRO AND ENDING VIDEOS ARE CONVERTED FOR THE 3DS. THEY ARE CONVERTED ON A PC: SEE THE README",
+    "THE COLOURS OF THE CLASSIC THEME",
 };
 static int sLastOpt = -1;
 
@@ -1755,7 +1770,7 @@ static void ThemeListRect(float *x, float *y, float *w, float *h)
 {
     OptRect(OPT_THEME, x, y);
     *w = 150;
-    *h = THEME_COUNT * LIST_ROW_H + 4;
+    *h = UI_THEME_COUNT * LIST_ROW_H + 4;
     if (*y + *h > H - 4)
         *y = H - 4 - *h;
 }
@@ -1781,8 +1796,8 @@ static void DrawThemeList()
     }
     else
         Panel(x - 1, y - 1, 0.61f, w + 2, h + 2, T().popEdge, T().popFill, 1);
-    for (int i = 0; i < THEME_COUNT; ++i) {
-        const Theme &t = kThemes[i];
+    for (int i = 0; i < UI_THEME_COUNT; ++i) {
+        const Theme &t = LookOf(i, Port::accent);
         const float ry = y + 2 + i * LIST_ROW_H;
         const bool current = i == Port::theme, pressed = sPressed == OPT_LIST + i;
         if (pressed || current)
@@ -1796,14 +1811,14 @@ static void DrawThemeList()
             C2D_DrawRectSolid(x + 8, ry + 6, 0.65f, 10, 10, t.cellFill);
             C2D_DrawRectSolid(x + 10, ry + 8, 0.66f, 6, 6, t.accent);
         }
-        Text(Tr(t.name), x + 27, ry + 4, 0.48f, current ? T().accent : T().text, 0, 0.67f);
+        Text(Tr(kThemeName[i]), x + 27, ry + 4, 0.48f, current ? T().accent : T().text, 0, 0.67f);
     }
 }
 
 static void TapOption(int i)
 {
     if (sThemeOpen) { // a row picks its theme; any touch closes the list
-        if (i >= OPT_LIST && i < OPT_LIST + THEME_COUNT)
+        if (i >= OPT_LIST && i < OPT_LIST + UI_THEME_COUNT)
             Port::theme = i - OPT_LIST;
         sThemeOpen = false;
         sLastOpt   = OPT_THEME;
@@ -1830,6 +1845,10 @@ static void TapOption(int i)
         case OPT_FPS: Port::fps = (Port::fps + 1) % 5; break;
         case OPT_HUD: Port::hud = (Port::hud + 1) % 3; break;
         case OPT_THEME: sThemeOpen = true; break;
+        case OPT_ACCENT:
+            if (!Port::theme)
+                Port::accent = (Port::accent + 1) % ACCENT_COUNT;
+            break;
         case OPT_DEPTH: Port::depth3d = (Port::depth3d + 1) % 5; break;
         case OPT_EXTRAS:
             Port::SetExtras(!Port::extras);
@@ -1851,7 +1870,7 @@ static void DrawOptionsTab()
         OptRect(i, &x, &y);
         const bool pressed = PressedLook(i);
         // MANIA: the colours run along the rows and shift by one each row, so no two neighbours match
-        const int tint = i + i / 2;
+        const int tint = kOptSlot[i] + kOptSlot[i] / 2;
         Panel(x, y, 0.3f, OPT_W, OPT_H, pressed ? T().pressEdge : CellEdge(tint), pressed ? T().pressFill : CellFill(tint), 1);
         if (!T().cut)
             C2D_DrawRectSolid(x + 1, y + 1, 0.32f, 148, 1, CellLine(tint));
@@ -3135,7 +3154,7 @@ static void DrawExtrasTab()
     const u32 good = Rgb(110, 220, 130), dim = T().dim;
     for (int i = 0; i < EXT_COUNT; ++i) {
         float x, y;
-        OptRect(i, &x, &y);
+        SlotRect(i, &x, &y);
         const bool pressed = PressedLook(i);
         const int tint     = i + i / 2;
         Panel(x, y, 0.3f, OPT_W, OPT_H, pressed ? T().pressEdge : CellEdge(tint), pressed ? T().pressFill : CellFill(tint), 1);
@@ -3155,7 +3174,7 @@ static int ExtrasHit(int px, int py)
 {
     for (int i = 0; i < EXT_COUNT; ++i) {
         float x, y;
-        OptRect(i, &x, &y);
+        SlotRect(i, &x, &y);
         if (Inside(px, py, x, y, OPT_W, OPT_H))
             return i;
     }
@@ -3222,7 +3241,7 @@ static bool sMlDragging, sMlBack;
 static int MlSource() { return Port::tab == TAB_EXTRAS ? MSRC_EXTRAS : MSRC_OPTIONS; }
 static int MlCount(int src)
 {
-    return src == MSRC_ACH ? AchCount() : src == MSRC_PICK ? PickCount() : src == MSRC_EXTRAS ? (int)EXT_COUNT : (int)OPT_COUNT;
+    return src == MSRC_ACH ? AchCount() : src == MSRC_PICK ? PickCount() : src == MSRC_EXTRAS ? (int)EXT_COUNT : (int)OPT_ACCENT; // (ACCENT: the classic theme's, never a list)
 }
 
 static void MlItem(int src, int r, ManiaItem *it)
@@ -3259,7 +3278,7 @@ static void MlItem(int src, int r, ManiaItem *it)
             snprintf(it->value, sizeof(it->value), "%s", Tr(on ? "ON" : "OFF"));
         return;
     }
-    static const int kCount[OPT_COUNT] = { 3, 5, 3, THEME_COUNT, 5, 2, 2, 2, 0 };
+    static const int kCount[OPT_COUNT] = { 3, 5, 3, UI_THEME_COUNT, 5, 2, 2, 2, 0, ACCENT_COUNT };
     u32 col;
     it->name  = Tr(kOptName[r]);
     it->help  = Tr(kOptHelp[r]);
@@ -3283,7 +3302,7 @@ static void MlStep(int src, int r, int dir)
         return;
     }
     if (r == OPT_THEME) {
-        Port::theme = (Port::theme + (dir < 0 ? THEME_COUNT - 1 : 1)) % THEME_COUNT;
+        Port::theme = (Port::theme + (dir < 0 ? UI_THEME_COUNT - 1 : 1)) % UI_THEME_COUNT;
         return;
     }
     ManiaItem it;
@@ -3531,6 +3550,23 @@ static void DiagRow(int r, float *x, float *y)
 
 static void ScissorOff();
 
+// More rows past the ends: the game's arrows in the room the diagonal leaves, the up one at the top left of the rows,
+// the down one at the bottom right (each shown while a row is cut off on its side)
+static bool DiagArrow(int src, bool down, float clipTop, float clipBottom, float *x, float *y)
+{
+    const int n = MlCount(src);
+    if (!n)
+        return false;
+    float rx, ry;
+    DiagRow(down ? n - 1 : 0, &rx, &ry);
+    if (down ? ry + DG_H <= clipBottom + 1 : ry >= clipTop - 1)
+        return false;
+    *y = down ? clipBottom - 12 : clipTop + 12;
+    // the rows' left (right) ends at mid height lie on a line where x + y stays the same
+    *x = down ? DG_X + DG_W + DG_Y + DG_H / 2.0f - *y + 18 : DG_X + DG_Y + DG_H / 2.0f - *y - 18;
+    return true;
+}
+
 // The rows between clipTop and the label (clipBottom)
 static void DrawDiagList(int src, float clipTop, float clipBottom)
 {
@@ -3593,6 +3629,11 @@ static void DrawDiagList(int src, float clipTop, float clipBottom)
         sShear.on = false;
     }
     ScissorOff();
+    float ax, ay;
+    if (DiagArrow(src, false, clipTop, clipBottom, &ax, &ay))
+        DrawMenuArt(MART_ARROW + 2, ax, ay, 0.4f);
+    if (DiagArrow(src, true, clipTop, clipBottom, &ax, &ay))
+        DrawMenuArt(MART_ARROW + 3, ax, ay, 0.4f);
 }
 
 // The row under a touch in the diagonal list, -1: none
@@ -3600,6 +3641,11 @@ static int DiagHitAt(int src, int px, int py, float clipTop, float clipBottom)
 {
     if (py < clipTop || py > clipBottom)
         return -1;
+    float ax, ay;
+    if (DiagArrow(src, false, clipTop, clipBottom, &ax, &ay) && fabsf(px - ax) < 16 && fabsf(py - ay) < 14)
+        return ML_UP;
+    if (DiagArrow(src, true, clipTop, clipBottom, &ax, &ay) && fabsf(px - ax) < 16 && fabsf(py - ay) < 14)
+        return ML_DOWN;
     const int n = MlCount(src);
     for (int r = (int)floorf(sMenuAnim.pos) - 5; r <= (int)ceilf(sMenuAnim.pos) + 5; ++r) {
         if (r < 0 || r >= n)
@@ -3737,7 +3783,9 @@ static int DiagInput(int src, u32 held, u32 down, const touchPosition &t, float 
         }
         if (!(held & KEY_TOUCH) && sMlTouchY >= 0) {
             const int hit = sMlDragging ? -1 : sMlTouchRow;
-            if (hit >= ML_HIT && hit - ML_HIT < n) {
+            if ((hit == ML_UP && sMlSel[src] > 0) || (hit == ML_DOWN && sMlSel[src] < n - 1))
+                sMlSel[src] += hit == ML_UP ? -1 : 1;
+            else if (hit >= ML_HIT && hit - ML_HIT < n) {
                 const int r = hit - ML_HIT;
                 if (r != sMlSel[src])
                     sMlSel[src] = r;
@@ -3854,7 +3902,7 @@ static bool RippleRect(int hit, float *x, float *y, float *w, float *h)
         return true;
     }
     if (Port::tab == TAB_EXTRAS && !sPick && hit < EXT_COUNT) {
-        OptRect(hit, x, y);
+        SlotRect(hit, x, y);
         return true;
     }
     if (Port::tab == TAB_EXTRAS && sPick && hit >= 300 && hit < 300 + PickCount()) {
