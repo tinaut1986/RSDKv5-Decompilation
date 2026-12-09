@@ -132,6 +132,11 @@ int32 DummyCore::GetDefaultGamepadType()
     int32 platform = gameVerInfo.platform;
 #endif
 
+#if RETRO_PLATFORM == RETRO_VITA
+    (void)platform;
+    return (DEVICE_API_NONE << 16) | (DEVICE_TYPE_CONTROLLER << 8) | (DEVICE_PS4 << 0); // PlayStation prompts
+#endif
+
     switch (platform) {
         case PLATFORM_SWITCH:
 #if RETRO_INPUTDEVICE_NX

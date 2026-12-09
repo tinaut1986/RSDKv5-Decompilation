@@ -222,6 +222,13 @@ RSDK::SKU::InputDeviceSDL *RSDK::SKU::InitSDL2InputDevice(uint32 id, SDL_GameCon
 
     const char *name = SDL_GameControllerName(device->controllerPtr);
 
+#if RETRO_PLATFORM == RETRO_VITA
+    // The Vita's own buttons (and a DualShock paired to a PS TV) are PlayStation buttons: the game's PS4 prompts (cross,
+    // circle, square, triangle, L1/R1). SDL names the built-in pad "PS Vita Controller", which matched none of these.
+    controllerType = DEVICE_PS4;
+    name           = NULL;
+#endif
+
     if (name != NULL) {
         if (strstr(name, "Xbox"))
             controllerType = DEVICE_XBOX;
