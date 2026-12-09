@@ -1067,10 +1067,11 @@ struct TallLayerFill {
     int16 rampRow, rampFactor; // rampRow >= 0: the rows past `bottom` scroll sideways at rampFactor + 1 per row past
                                // rampRow, up to the camera's speed (the water's perspective goes on)
     bool low;                  // the 240 lines at the bottom of the screen (more sky above) instead of around the player
+    bool unwrap;               // the layer's position is not wrapped at its height (see ProcessParallax)
 };
 
 static const TallLayerFill tallLayerFills[] = {
-    { "GHZ", 512, 24, 109, 0, 64, 272, 64, 271, 230, false }, // act 1: clouds above, the lake below
+    { "GHZ", 512, 24, 109, 0, 64, 272, 64, 271, 230, false, true }, // act 1: clouds above, the lake below (all water lower down)
     { "GHZ", 32, 18, 66, 0, 16, 288, 64, 287, 158, false },   // act 2 (cave): its top rows above, the water below
     { "GHZ", 32, 18, 6, 0, 16, 288, 32, -1, 0, false },       // act 2's rocks in front: the ceiling's rock above
     { "MSZ", 48, 32, 27, 0, 48, 512, 128, -1, 0, false },     // sky with clouds above, the pillars below (128 rows)
@@ -1156,9 +1157,30 @@ void RSDK::ProcessParallax(TileLayer *layer)
                 // The lines are placed as the camera would see them: the player, in the middle of the screen, has the
                 // same row behind him as on a 240-line screen, and the rows above and below move at the layer's own
                 // parallax. Past the art's ends the rows of tallLayerFills are repeated.
+                // The layer's position wraps at its height (scrollPos is taken modulo pixelHeight). A 240-line screen
+                // never shows it, the art goes on across the seam; the fill would jump from one end of the art to the
+                // other (all water, then sky and hills, as Green Hill's camera went up a few lines).
+                // - unwrap (Green Hill): the position is not wrapped at all. The lower the camera, the lower the
+                //   background: past the lake's bottom only water, above the sky only sky, wherever the player is.
+                // - otherwise, of the positions that are the same modulo the height, the one nearest the last frame's.
+                static int32 lastPos[LAYER_COUNT];
+                static uint32 lastKey[LAYER_COUNT];
+                const int32 layerID = (int32)(layer - tileLayers);
+                const uint32 key    = ((uint32)sceneInfo.activeCategory << 16 | sceneInfo.listPos) + 1;
+                int32 pos           = scrollPos;
+                if (fill->unwrap)
+                    pos = FROM_FIXED((int32)((layer->scrollPos + (layer->parallaxFactor * currentScreen->position.y << 8)) & 0xFFFF0000));
+                else if (layerID >= 0 && layerID < LAYER_COUNT) {
+                    if (lastKey[layerID] == key) {
+                        const int32 turns = (lastPos[layerID] - pos + (lastPos[layerID] >= pos ? pixelHeight / 2 : -pixelHeight / 2)) / pixelHeight;
+                        pos += turns * pixelHeight;
+                    }
+                    lastKey[layerID] = key;
+                    lastPos[layerID] = pos;
+                }
                 const int32 shift = TallAnchor(*fill) - (currentScreen->size.y - SCREEN_YSIZE) * layer->parallaxFactor / 0x200;
                 for (int32 i = 0; i < currentScreen->size.y; ++i) {
-                    int32 row  = scrollPos + i - shift;
+                    int32 row  = pos + i - shift;
                     int32 ramp = -1, shiftX = 0;
                     if (row < fill->top) {
                         // Each copy of the top band (the sky) is moved sideways by its own amount, so the clouds do
