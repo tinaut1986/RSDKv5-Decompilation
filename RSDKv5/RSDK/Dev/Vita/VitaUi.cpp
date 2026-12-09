@@ -626,11 +626,11 @@ void Slant(int32 x, int32 y, int32 w, int32 h, int32 lean, uint32 col)
 }
 
 // A slanted button: its colour behind, the black body in front; lean -1: 45 degrees. Returns the lean.
-int32 SlantBox(int32 x, int32 y, int32 w, int32 h, uint32 col, int32 o = 4, int32 lean = -1)
+int32 SlantBox(int32 x, int32 y, int32 w, int32 h, uint32 col, int32 o = 4, int32 lean = -1, uint32 body = Rgba(0, 0, 0))
 {
     const int32 l = lean >= 0 ? lean : LeanOf(h - o);
     Slant(x, y, w - o, h - o, l, col);
-    Slant(x + o, y + o, w - o, h - o, l, Rgba(0, 0, 0));
+    Slant(x + o, y + o, w - o, h - o, l, body);
     return l;
 }
 
@@ -703,11 +703,15 @@ void PopBox(int32 x, int32 y, int32 w, int32 h)
     Outline(x, y, w, h, kPopEdge, 3);
 }
 
-// A panel that tells (the loading box, the toasts): as PopBox, wider in THEME MANIA and PAUSE so its layout stays
-int32 WidePanel(int32 x, int32 y, int32 w, int32 h, uint32 edge, uint32 fill)
+// A panel that tells (the loading box, the toasts): as PopBox, wider in THEME MANIA and PAUSE so its layout stays;
+// body: its colour there (black: the game's buttons')
+int32 WidePanel(int32 x, int32 y, int32 w, int32 h, uint32 edge, uint32 fill, uint32 body = Rgba(0, 0, 0))
 {
-    if (Styled())
-        return Panel(x - h / 2, y, w + h, h, edge, fill, 1, false);
+    if (Styled()) {
+        const int32 l = SlantBox(x - h / 2, y, w + h, h, edge, 4, -1, body);
+        ShearBox(y, h, l);
+        return l;
+    }
     return Panel(x, y, w, h, edge, fill, 1);
 }
 
@@ -2429,7 +2433,7 @@ void WarmManiaBackdrop()
 }
 
 const char *const kTabShort[TAB_COUNT] = { "GAME", "ACH.", "OPT.", "UPD.", "EXTRAS", "DEBUG" };
-enum { MANIA_TABS_Y = 88, MANIA_TOP = 128 };
+enum { MANIA_TABS_Y = 88, MANIA_TOP = 138 };
 
 // UIHeading: the game's bar with the name (the game's own OPTIONS / EXTRAS heading when the game's letters are on);
 // the hints at the right, the tabs under them
@@ -2525,10 +2529,16 @@ ListLook LookOf(int32 src)
 }
 
 // The rows from `scroll`, the chosen one kept in sight; returns the rows' bottom
-int32 DrawListRows(int32 src, int32 &sel, int32 &scroll)
+enum { ARROW_GAP = 9 }; // the list's arrows from the rows, and from what is next to them
+
+int32 DrawListRows(int32 src, int32 &sel, int32 &scroll, int32 maxBottom = H)
 {
     const int32 n = ItemCount(src);
-    const ListLook L = LookOf(src);
+    ListLook L    = LookOf(src);
+    // as many rows as fit above maxBottom (the info label's place), the arrow under them included
+    const int32 as = ManiaTheme() ? 2 : 1, fit = (maxBottom - (ARROW_GAP * 2 + 8 * as) - L.top + (L.step - L.rowH)) / L.step;
+    if (fit < L.visible)
+        L.visible = fit < 1 ? 1 : fit;
     const bool mania = ManiaTheme();
     if (sel >= n)
         sel = n ? n - 1 : 0;
@@ -2587,24 +2597,28 @@ int32 DrawListRows(int32 src, int32 &sel, int32 &scroll)
     // more above or below: the game's arrows
     const int32 ax = mania ? L.x + L.w / 2 : L.x + L.w / 2 - 12, s = mania ? 2 : 1, bottom = L.top + shown * L.step - (L.step - L.rowH);
     if (scroll > 0 && sArt[ART_ARROW + 2].pix)
-        DrawArtCentred(ART_ARROW + 2, ax, L.top - 6 - 4 * s, s);
+        DrawArtCentred(ART_ARROW + 2, ax, L.top - ARROW_GAP - 4 * s, s);
     if (scroll + shown < n && sArt[ART_ARROW + 3].pix)
-        DrawArtCentred(ART_ARROW + 3, ax, bottom + 6 + 4 * s, s);
+        DrawArtCentred(ART_ARROW + 3, ax, bottom + ARROW_GAP + 4 * s, s);
     return bottom;
 }
 
 // UIInfoLabel: PAUSE: under the rows from y, returns its bottom (y: none); MANIA: at the bottom of the screen (in its
 // middle unless maxW is given), returns its top (H: none). The lines centred, each moved along the slanted sides.
-int32 DrawInfoLabel(const char *text, int32 y, int32 x = M, int32 maxW = 0)
+enum { LABEL_PAD_X = 34, LABEL_PAD_Y = 14, LABEL_LINE_H = 20, LABEL_TOP = 2 * ARROW_GAP + 8 }; // PAUSE's: under the rows' arrow
+
+// measureOnly: the label's height (0: none), nothing drawn
+int32 DrawInfoLabel(const char *text, int32 y, int32 x = M, int32 maxW = 0, bool measureOnly = false)
 {
     const bool mania = ManiaTheme();
     if (!text || !text[0])
-        return mania ? H : y;
+        return measureOnly ? 0 : mania ? H : y;
     const bool centred = mania && !maxW;
     if (!maxW)
         maxW = W - 2 * M - (mania ? 0 : 200);
-    const int font = centred ? F_INFO : F_BODY, lineH = centred ? 28 : 20, maxLines = centred ? 3 : 5; // (beside UPDATES' notes: smaller)
-    enum { PAD_X = 34, PAD_Y = 14 };
+    // the small letters of the game's own info label (UIInfoLabel's SmallFont), in every theme
+    const int font = F_BODY, lineH = LABEL_LINE_H, maxLines = 4;
+    enum { PAD_X = LABEL_PAD_X, PAD_Y = LABEL_PAD_Y };
     // the fewest lines that fit: the box leans as far as it is tall, which takes from the lines' width
     int32 lines = 1, bh = 0, room = 0;
     for (;; ++lines) {
@@ -2613,6 +2627,8 @@ int32 DrawInfoLabel(const char *text, int32 y, int32 x = M, int32 maxW = 0)
         if (lines >= maxLines || Wrapped(0, 0, text, 0, room, maxLines, lineH, font, LEFT, true) <= lines)
             break;
     }
+    if (measureOnly)
+        return bh;
     const int32 tw = lines == 1 && TextW(text, font) < room ? TextW(text, font) : room, bw = tw + bh + 2 * PAD_X;
     if (centred)
         x = (W - bw) / 2;
@@ -2629,19 +2645,28 @@ void DrawListTab()
 {
     const int32 src = sPick ? SRC_PICK : sTab;
     int32 &sel = sPick ? sPickRow : sRow[sTab], &scroll = sPick ? sPickScroll : sScroll[sTab];
-    const int32 bottom = DrawListRows(src, sel, scroll);
+    // the chosen row's help first: the rows give it room (fewer of them shown), so it never covers them
     ListItem it;
     it.help = "";
     if (ItemCount(src) > 0)
         GetItem(src, sel, &it);
-    const bool mania = ManiaTheme();
-    if (src == TAB_UPDATES) { // the notes down the left, the help under the rows at the right
-        const ListLook L = LookOf(src);
-        DrawInfoLabel(it.help, bottom + 18, L.x - (mania ? 0 : 3 * 8), L.w + (mania ? 0 : 3 * 8));
+    const bool mania = ManiaTheme(), side = src == TAB_UPDATES;
+    const ListLook L0 = LookOf(src);
+    const int32 lx = side ? L0.x - (mania ? 0 : 3 * 8) : M, lw = side ? L0.w + (mania ? 0 : 3 * 8) : 0;
+    const int32 lh = DrawInfoLabel(it.help, 0, lx, lw, true);
+    // MANIA: the label at the bottom of the screen; PAUSE: under the rows, above the hints
+    const int32 maxBottom = lh ? (mania ? H - 14 - lh : FOOTER_Y - 10 - lh) : H; // (the rows' arrow kept above it)
+    const int32 sel0 = sel;
+    const int32 bottom = DrawListRows(src, sel, scroll, side || src == TAB_DEBUG ? H : maxBottom);
+    if (sel != sel0 && ItemCount(src) > 0)
+        GetItem(src, sel, &it);
+    if (side) { // the notes down the left, the help under the rows at the right
+        const ListLook &L = L0;
+        DrawInfoLabel(it.help, bottom + 18, lx, lw);
         DrawUpdatesNotes(M, NOTES_W, L.top - 4, mania ? H - 14 : FOOTER_Y - 12, false, 1);
         return;
     }
-    const int32 label = DrawInfoLabel(it.help, bottom + 14);
+    const int32 label = DrawInfoLabel(it.help, bottom + LABEL_TOP);
     // DEBUG's numbers: in a panel under the rows
     const int32 top = mania ? bottom + 30 : label + 12, end = mania ? label - 14 : FOOTER_Y - 12;
     if (src == TAB_DEBUG)
@@ -2742,7 +2767,7 @@ bool sBoxReady, sLastBoxOnly;
 
 void DrawLoadBoxStatic()
 {
-    WidePanel(BOX_X, BOX_Y, BOX_W, BOX_H, kNoteEdge, kNoteFill);
+    WidePanel(BOX_X, BOX_Y, BOX_W, BOX_H, kNoteEdge, kNoteFill, Hex(0x183090)); // (THEME MANIA's blue: seen on a black screen)
     char line[64];
     snprintf(line, sizeof(line), "%s", sLoad.title);
     for (char *c = line; *c; ++c) *c = (char)toupper((unsigned char)*c);
@@ -2760,13 +2785,25 @@ void DrawLoadBoxDynamic()
     Text(W / 2, by + 104, sLoad.detail, kDim, F_SMALL, CENTER, bw - 40);
     const int32 px = bx + 32, py = by + 126, pw = bw - 64, ph = 34;
     const float f = sLoad.frac < 0 ? 0 : sLoad.frac > 1 ? 1 : sLoad.frac;
-    Fill(px, py, pw, ph, Rgba(44, 54, 70));
-    // the bar in the game's four colours, one after another along it
+    // the bar in the game's four colours, one after another along it; THEME MANIA and PAUSE: slanted as the box (each
+    // piece a parallelogram, the next one along its edge)
     const int32 fw = (int32)(pw * f);
-    for (int32 i = 0; i < 4; ++i) {
-        const int32 x0 = pw * i / 4, x1 = pw * (i + 1) / 4;
-        if (fw > x0)
-            Fill(px + x0, py, (fw < x1 ? fw : x1) - x0, ph, Hex(kMania[i]));
+    if (Styled()) {
+        const int32 lean = ph, bx0 = px - lean / 2 + ShearAt(py + ph / 2);
+        Slant(bx0, py, pw + lean, ph, lean, Hex(0x0C1850));
+        for (int32 i = 0; i < 4; ++i) {
+            const int32 x0 = pw * i / 4, x1 = pw * (i + 1) / 4;
+            if (fw > x0)
+                Slant(bx0 + x0, py, (fw < x1 ? fw : x1) - x0 + lean, ph, lean, Hex(kMania[i]));
+        }
+    }
+    else {
+        Fill(px, py, pw, ph, Rgba(44, 54, 70));
+        for (int32 i = 0; i < 4; ++i) {
+            const int32 x0 = pw * i / 4, x1 = pw * (i + 1) / 4;
+            if (fw > x0)
+                Fill(px + x0, py, (fw < x1 ? fw : x1) - x0, ph, Hex(kMania[i]));
+        }
     }
     snprintf(line, sizeof(line), "%u%%", (unsigned)(f * 100));
     Text(W / 2, py + ph / 2, line, kText, F_HEAD, CENTER);
