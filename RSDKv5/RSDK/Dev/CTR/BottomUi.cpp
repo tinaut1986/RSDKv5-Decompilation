@@ -1452,13 +1452,27 @@ enum { UHIT_CHANNEL, UHIT_AUTO, UHIT_RELEASE, UHIT_ACTION, UHIT_PREV, UHIT_CLOSE
 enum { PHIT_LATER, PHIT_INSTALL, PHIT_NEWS, PHIT_PREV, PHIT_CLOSE, PHIT_NEXT };
 
 static bool sUpdConfirm, sUpdNotes, sPromptNotes;
-static unsigned sNotePage, sDrawnRevision = ~0u;
+static unsigned sDrawnRevision = ~0u;
 static const char *sUpdHint; // what the last tap did, when it did nothing visible
 
-enum { NOTE_COLS = 42, NOTE_MAX = 256, NOTE_ROW_H = 11 };
-static unsigned sNoteRows = 12; // rows a page holds: set by the box the notes are drawn in (the tab's, the prompt's)
+enum { NOTE_COLS = 42, NOTE_MAX = 256 };
 static char sNotes[NOTE_MAX][NOTE_COLS + 1];
 static unsigned sNoteCount, sNoteRevision = ~0u;
+
+// The notes as shown: Update_FormatNotes' 42-column lines joined back into paragraphs (a bullet, a numbered item, a
+// heading or a blank line starts one) and wrapped again to the box's width in the system font; a bullet's other lines
+// start under its text. The box scrolls (a drag, the New 3DS's C-stick, PREV / NEXT a box at a time).
+static const float NOTE_SCALE = 0.42f, NOTE_LINE_H = 13;
+enum { WRAP_MAX = 520, WRAP_COLS = 95 };
+static char sWrap[WRAP_MAX][WRAP_COLS + 1];
+static bool sWrapHead[WRAP_MAX];
+static float sWrapIndent[WRAP_MAX];
+static unsigned sWrapCount, sWrapRevision = ~0u;
+static float sWrapWidth = -1;
+static float sNoteScroll;                         // pixels the notes are scrolled
+static float sNoteBoxX, sNoteBoxY, sNoteBoxW, sNoteBoxH; // the box last drawn (where a drag scrolls it)
+static int sNoteTouchY = -1;
+static bool sNoteBar; // the touch is on the bar: the notes go where it points
 
 static void UpperCopy(char *dst, unsigned cap, const char *src)
 {
@@ -1481,7 +1495,126 @@ static void LoadNotes(const UpdateStatus &st)
         UpperCopy(sNotes[i], sizeof(sNotes[i]), sNotes[i]);
 }
 
-static unsigned NotePages() { return sNoteCount ? (sNoteCount + sNoteRows - 1) / sNoteRows : 1; }
+static float NoteCharW(char c)
+{
+    const charWidthInfo_s *i = fontGetCharWidthInfo(NULL, fontGlyphIndexFromCodePoint(NULL, (u8)c));
+    return i ? i->charWidth * NOTE_SCALE : 6 * NOTE_SCALE;
+}
+
+static float NoteTextW(const char *s, int n)
+{
+    float w = 0;
+    for (int i = 0; i < n; ++i) w += NoteCharW(s[i]);
+    return w;
+}
+
+// One paragraph wrapped to `width`, its lines after the first `indent` pixels in
+static void WrapPara(const char *t, int len, bool head, float width)
+{
+    float indent = 0;
+    if (!head) {
+        int lead = 0;
+        if (len > 1 && t[0] == '-' && t[1] == ' ')
+            lead = 2;
+        else if (t[0] >= '0' && t[0] <= '9') {
+            while (lead < len && t[lead] >= '0' && t[lead] <= '9') ++lead;
+            lead = lead < len && t[lead] == '.' ? lead + 1 : 0;
+            while (lead && lead < len && t[lead] == ' ') ++lead;
+        }
+        indent = NoteTextW(t, lead);
+    }
+    int off = 0;
+    bool first = true;
+    while (off < len && sWrapCount < WRAP_MAX) {
+        const float lineW = width - (first ? 0 : indent);
+        int end = off, i = off;
+        while (i < len) {
+            int j = i;
+            while (j < len && t[j] == ' ') ++j;
+            while (j < len && t[j] != ' ') ++j;
+            if (j - off > WRAP_COLS || (end > off && NoteTextW(t + off, j - off) > lineW))
+                break;
+            end = i = j;
+        }
+        if (end == off) // a word wider than the line: cut it
+            end = off + (len - off > WRAP_COLS ? WRAP_COLS : len - off);
+        memcpy(sWrap[sWrapCount], t + off, end - off);
+        sWrap[sWrapCount][end - off] = 0;
+        sWrapHead[sWrapCount]        = head;
+        sWrapIndent[sWrapCount++]    = first ? 0 : indent;
+        first                        = false;
+        off                          = end;
+        while (off < len && t[off] == ' ') ++off;
+    }
+}
+
+static void WrapNotes(float width)
+{
+    if (sWrapRevision == sNoteRevision && sWrapWidth == width)
+        return;
+    sWrapRevision = sNoteRevision, sWrapWidth = width, sWrapCount = 0;
+    static char para[4096];
+    int used     = 0;
+    bool open    = false, lastBlank = true;
+    auto flush = [&]() {
+        if (used)
+            WrapPara(para, used, false, width);
+        used = 0, open = false;
+    };
+    auto blank = [&]() {
+        if (!lastBlank && sWrapCount < WRAP_MAX)
+            sWrap[sWrapCount][0] = 0, sWrapHead[sWrapCount] = false, sWrapIndent[sWrapCount++] = 0;
+        lastBlank = true;
+    };
+    for (unsigned i = 0; i < sNoteCount; ++i) {
+        const char *l   = sNotes[i];
+        const bool head = l[0] == UPDATE_NOTES_HEADING;
+        if (head)
+            ++l;
+        const int len = (int)strlen(l);
+        if (!len) {
+            flush();
+            blank();
+            continue;
+        }
+        const bool item = (l[0] == '-' && l[1] == ' ') || (l[0] >= '0' && l[0] <= '9' && strchr(l, '.') && strchr(l, '.') - l <= 2);
+        if (head) {
+            flush();
+            blank(); // a blank line before a release's heading
+            WrapPara(l, len, true, width);
+            lastBlank = false;
+            continue;
+        }
+        if (open && !item && used + len + 1 < (int)sizeof(para)) { // the line goes on the last paragraph
+            para[used++] = ' ';
+            memcpy(para + used, l, len);
+            used += len;
+            continue;
+        }
+        flush();
+        memcpy(para, l, len < (int)sizeof(para) ? len : sizeof(para) - 1);
+        used      = len < (int)sizeof(para) ? len : sizeof(para) - 1;
+        open      = true;
+        lastBlank = false;
+    }
+    if (sNoteCount < NOTE_MAX)
+        flush(); // else the notes were cut there: their last paragraph is left out rather than shown half
+    while (sWrapCount && !sWrap[sWrapCount - 1][0]) --sWrapCount; // no blank line at the end
+}
+
+static float NoteMaxScroll()
+{
+    const float m = sWrapCount * NOTE_LINE_H - (sNoteBoxH - 8);
+    return m > 0 ? m : 0;
+}
+
+static void ClampNoteScroll()
+{
+    if (sNoteScroll > NoteMaxScroll())
+        sNoteScroll = NoteMaxScroll();
+    if (sNoteScroll < 0)
+        sNoteScroll = 0;
+}
 
 static void Button(float x, float y, float w, float h, const char *label, bool pressed, u32 edge, u32 textCol, float z)
 {
@@ -1506,33 +1639,41 @@ static void KeyBadge(float x, float y, float h, char key, float z)
 
 static bool Inside(int px, int py, float x, float y, float w, float h) { return px >= x && px < x + w && py >= y && py < y + h; }
 
-// The notes, paged, in the box (x, y, w) and its PREV / CLOSE / NEXT row at `by` (hit ids prev, prev + 1, prev + 2).
+// The notes in the box (x, y, w) above their PREV / CLOSE / NEXT row at `by` (hit ids prev, prev + 1, prev + 2).
 static void DrawNotes(const UpdateStatus &st, float x, float y, float w, float by, int prev, float z)
 {
     LoadNotes(st);
-    // As many rows as the box holds above the buttons (the prompt's box is shorter than the tab's)
-    sNoteRows = (unsigned)((by - y - 26) / NOTE_ROW_H);
-    if (sNoteRows < 1)
-        sNoteRows = 1;
-    const unsigned pages = NotePages();
-    if (sNotePage >= pages)
-        sNotePage = pages - 1;
+    sNoteBoxX = x, sNoteBoxY = y + 16, sNoteBoxW = w, sNoteBoxH = by - y - 20;
+    WrapNotes(w - 18); // 5 at the left, the bar at the right
+    ClampNoteScroll();
     char head[80], ver[48];
     UpperCopy(ver, sizeof(ver), st.version);
-    snprintf(head, sizeof(head), "%s %s   %u/%u", Tr("WHAT'S NEW"), ver, sNotePage + 1, pages);
+    snprintf(head, sizeof(head), "%s %s", Tr("WHAT'S NEW"), ver);
     Text(head, x + w / 2, y, 0.45f, T().accent, C2D_AlignCenter, z);
-    Panel(x, y + 16, z, w, by - y - 20, T().noteEdge, T().noteFill, 1);
-    for (unsigned i = sNotePage * sNoteRows; i < sNoteCount && i < (sNotePage + 1) * sNoteRows; ++i) {
-        // A release's heading (Update_FormatNotes) in the title colour
-        const bool head = sNotes[i][0] == UPDATE_NOTES_HEADING;
-        // 0.35: 42 columns of the system font fit the prompt's box (0.38 ran past its edge on the console)
-        Text(sNotes[i] + head, x + 5, y + 19 + (i - sNotePage * sNoteRows) * NOTE_ROW_H, 0.35f, head ? T().accent : Rgb(220, 224, 235), 0, z + 0.02f);
+    Panel(x, sNoteBoxY, z, w, sNoteBoxH, T().noteEdge, T().noteFill, 1);
+    // The lines inside the box: the first and last ones shown may be cut by the box's edge, so they are left out
+    const float top = sNoteBoxY + 3, bottom = sNoteBoxY + sNoteBoxH - 3;
+    const int first = (int)(sNoteScroll / NOTE_LINE_H);
+    for (int i = first; i < (int)sWrapCount; ++i) {
+        const float ly = top + i * NOTE_LINE_H - sNoteScroll;
+        if (ly + NOTE_LINE_H > bottom + 1)
+            break;
+        if (ly < top - 0.5f)
+            continue;
+        Text(sWrap[i], x + 5 + sWrapIndent[i], ly, NOTE_SCALE, sWrapHead[i] ? T().accent : Rgb(220, 224, 235), 0, z + 0.02f);
+    }
+    // The bar: where the box is in the notes
+    const float maxs = NoteMaxScroll();
+    if (maxs > 0) {
+        const float view = sNoteBoxH - 8, thumb = view * view / (view + maxs) < 14 ? 14 : view * view / (view + maxs);
+        C2D_DrawRectSolid(x + w - 8, sNoteBoxY + 4 + (view - thumb) * sNoteScroll / maxs, z + 0.03f, 4, thumb,
+                          sNoteTouchY >= 0 ? T().pressFill : T().cellLine);
     }
     const float bw = (w - 8) / 3;
-    Button(x, by, bw, 24, "PREV", sPressed == prev, T().cellEdge, sNotePage ? T().text : Rgb(90, 100, 115), z);
+    const u32 off = Rgb(90, 100, 115);
+    Button(x, by, bw, 24, "PREV", sPressed == prev, T().cellEdge, sNoteScroll > 0 ? T().text : off, z);
     Button(x + bw + 4, by, bw, 24, "CLOSE", sPressed == prev + 1, T().cellEdge, T().text, z);
-    Button(x + 2 * (bw + 4), by, bw, 24, "NEXT", sPressed == prev + 2, T().cellEdge,
-           sNotePage + 1 < pages ? T().text : Rgb(90, 100, 115), z);
+    Button(x + 2 * (bw + 4), by, bw, 24, "NEXT", sPressed == prev + 2, T().cellEdge, sNoteScroll < maxs ? T().text : off, z);
 }
 
 static int NotesHit(int px, int py, float x, float w, float by, int prev)
@@ -1544,12 +1685,46 @@ static int NotesHit(int px, int py, float x, float w, float by, int prev)
     return -1;
 }
 
-static void NotesTap(int which) // 0 prev, 1 close, 2 next
+static void NotesTap(int which) // 0 prev, 1 close, 2 next: a box less one line up or down
 {
-    if (which == 0 && sNotePage)
-        --sNotePage;
-    else if (which == 2 && sNotePage + 1 < NotePages())
-        ++sNotePage;
+    const float page = (int)((sNoteBoxH - 8) / NOTE_LINE_H - 1) * NOTE_LINE_H;
+    if (which == 0)
+        sNoteScroll -= page;
+    else if (which == 2)
+        sNoteScroll += page;
+    ClampNoteScroll();
+}
+
+static void NotesOpened() { sNoteScroll = 0, sNoteTouchY = -1, sNoteBar = false; }
+
+// While the notes are shown: a drag in their box scrolls them (on the bar: the notes follow the thumb), and so does the C-stick (the game does not read it).
+static void NotesInput(u32 held, u32 down, const touchPosition &t)
+{
+    if ((down & KEY_TOUCH) && Inside(t.px, t.py, sNoteBoxX, sNoteBoxY, sNoteBoxW, sNoteBoxH)) {
+        sNoteTouchY = t.py;
+        sNoteBar    = t.px >= sNoteBoxX + sNoteBoxW - 22 && NoteMaxScroll() > 0;
+    }
+    if ((held & KEY_TOUCH) && sNoteTouchY >= 0 && sNoteBar) {
+        // The thumb's middle under the finger
+        const float maxs = NoteMaxScroll(), view = sNoteBoxH - 8;
+        const float thumb = view * view / (view + maxs) < 14 ? 14 : view * view / (view + maxs);
+        sNoteScroll = (t.py - (sNoteBoxY + 4) - thumb / 2) * maxs / (view - thumb);
+        sNoteTouchY = t.py, sDirty = true;
+    }
+    else if ((held & KEY_TOUCH) && sNoteTouchY >= 0) {
+        if (t.py != sNoteTouchY)
+            sNoteScroll += sNoteTouchY - t.py, sDirty = true;
+        sNoteTouchY = t.py;
+    }
+    else if (!(held & KEY_TOUCH) && sNoteTouchY >= 0)
+        sNoteTouchY = -1, sNoteBar = false, sDirty = true;
+    circlePosition c;
+    hidCstickRead(&c);
+    if (c.dy > 20 || c.dy < -20) { // faster the further it is pushed
+        const float v = (c.dy > 0 ? c.dy - 20 : c.dy + 20) / 140.0f;
+        sNoteScroll -= v * 6, sDirty = true;
+    }
+    ClampNoteScroll();
 }
 
 // The page's geometry
@@ -1685,7 +1860,7 @@ static void UpdatesTap(int i)
             break;
         case UHIT_RELEASE:
             if (st.version[0])
-                sUpdNotes = true, sNotePage = 0;
+                sUpdNotes = true, NotesOpened();
             break;
         default: break;
     }
@@ -1864,7 +2039,7 @@ static void PromptTap(int i)
     }
     if (i == PHIT_NEWS) {
         sPromptNotes = true;
-        sNotePage    = 0;
+        NotesOpened();
         return;
     }
     Updater_AutoAnswer(i == PHIT_INSTALL);
@@ -3092,6 +3267,9 @@ void BottomUi::Update()
     // The STAGES list, the same way (its own touches but the tab bar's)
     const bool pickOpen = Port::tab == TAB_EXTRAS && sPick && !UpdatePromptShown() && !sInfo.open && !((down & KEY_TOUCH) && t.py < HEADER_H);
     const int pickHit   = pickOpen ? PickInput(held, down, t) : -1;
+    // The release notes, the same way (the buttons under them are hit below)
+    if (!sInfo.open && (UpdatePromptShown() ? Updater_AutoPrompt() == UPDATE_PROMPT_ASK && sPromptNotes : Port::tab == TAB_UPDATES && sUpdNotes))
+        NotesInput(held, down, t);
     int hit = -1;
     if (held & KEY_TOUCH) {
         if (UpdatePromptShown()) {
