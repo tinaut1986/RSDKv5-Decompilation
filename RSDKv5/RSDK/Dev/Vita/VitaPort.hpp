@@ -32,8 +32,10 @@ extern bool autoUpdate;  // UPDATES > AUTO CHECK: look for a newer release at bo
 extern bool betas;       // UPDATES > BETAS: the updater offers betas too (off by default; on in beta builds)
 // OPTIONS > THEME: how the SELECT menu looks. CLASSIC: the cut panels of the 3DS screen; MANIA: the game's OPTIONS menu
 // (its heading, its rings behind, every tab but GAME as a list of slanted buttons); PAUSE: the game's pause menu (the
-// game dimmed behind, the same lists as a staircase). Both use the game's button icons.
-enum { THEME_CLASSIC, THEME_MANIA, THEME_PAUSE, THEME_COUNT };
+// game dimmed behind, the same lists as a staircase); MAIN MENU: the game's main menu (THEME MANIA's layout in its
+// yellow, the lists down a diagonal beside a window onto the game, the chosen button bouncing in the pulsing colour).
+// All use the game's button icons.
+enum { THEME_CLASSIC, THEME_MANIA, THEME_PAUSE, THEME_MENU, THEME_COUNT };
 extern int theme;
 extern bool gameFont; // OPTIONS > FONT: the game's own letters (UI/SmallFont.bin, UI/UIElements.bin) instead of the console's
 
