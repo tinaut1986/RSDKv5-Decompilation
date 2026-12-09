@@ -108,8 +108,45 @@ void Mark(int32 y, int32 h)
         sDrawnHi = y + h > H ? H : y + h;
 }
 
+// ---- the shear of a slanted box's contents (THEME MANIA and PAUSE): what is drawn in a 45-degree box moves right the
+// higher it is, so that its lines follow the box's edges. Each element (a run of text, a sprite, a button, a shape)
+// moves as one by the shear at its middle, so the letters stay upright. ShearBox / ShearEnd around a box's contents.
+
+struct {
+    bool on;
+    int32 mid; // the line that does not move
+    float k;   // pixels right per pixel up
+} sShear;
+int32 sShearLock, sShearDx; // inside an element: its move, fixed
+
+inline int32 ShearAt(int32 y) { return sShear.on ? (int32)lroundf((sShear.mid - y) * sShear.k) : 0; }
+struct ShearElem {
+    explicit ShearElem(int32 cy)
+    {
+        if (!sShearLock++)
+            sShearDx = ShearAt(cy);
+    }
+    ~ShearElem()
+    {
+        if (!--sShearLock)
+            sShearDx = 0;
+    }
+};
+struct ShearNone { // the boxes themselves: not moved
+    int32 lock, dx;
+    ShearNone() : lock(sShearLock), dx(sShearDx) { sShearLock = 1, sShearDx = 0; }
+    ~ShearNone() { sShearLock = lock, sShearDx = dx; }
+};
+void ShearBox(int32 y, int32 h, int32 lean)
+{
+    sShear.on  = lean > 0;
+    sShear.mid = y + h / 2;
+    sShear.k   = h > 1 ? (float)lean / (h - 1) : 0;
+}
+void ShearEnd() { sShear.on = false; }
+
 // `c` over the canvas pixel (straight alpha)
-inline void Plot(int32 x, int32 y, uint32 c)
+inline void PlotRaw(int32 x, int32 y, uint32 c)
 {
     if ((unsigned)x >= W || (unsigned)y >= H)
         return;
@@ -124,9 +161,12 @@ inline void Plot(int32 x, int32 y, uint32 c)
     const int da = A(d) * (255 - sa) / 255, oa = sa + da;
     d            = Rgba((R(c) * sa + R(d) * da) / oa, (G(c) * sa + G(d) * da) / oa, (B(c) * sa + B(d) * da) / oa, oa);
 }
+inline void Plot(int32 x, int32 y, uint32 c) { PlotRaw(x + (sShearLock ? sShearDx : ShearAt(y)), y, c); }
 
 void Fill(int32 x, int32 y, int32 w, int32 h, uint32 c)
 {
+    ShearElem shear(y + h / 2);
+    x += sShearDx;
     if (x < 0)
         w += x, x = 0;
     if (y < 0)
@@ -146,7 +186,7 @@ void Fill(int32 x, int32 y, int32 w, int32 h, uint32 c)
         return;
     }
     for (int32 j = 0; j < h; ++j)
-        for (int32 i = 0; i < w; ++i) Plot(x + i, y + j, c);
+        for (int32 i = 0; i < w; ++i) PlotRaw(x + i, y + j, c);
 }
 
 // A filled triangle (pixel centres inside the edges)
@@ -157,6 +197,7 @@ void Tri(float x0, float y0, float x1, float y1, float x2, float y2, uint32 c)
     const float area = (x1 - x0) * (y2 - y0) - (y1 - y0) * (x2 - x0);
     if (area == 0)
         return;
+    ShearElem shear((minY + maxY) / 2);
     Mark(minY, maxY - minY + 1);
     for (int32 y = minY; y <= maxY; ++y)
         for (int32 x = minX; x <= maxX; ++x) {
@@ -174,6 +215,7 @@ void Tri(float x0, float y0, float x1, float y1, float x2, float y2, uint32 c)
 // A disc or a ring (inner > 0), with a soft edge
 void Ring(float cx, float cy, float outer, float inner, uint32 c)
 {
+    ShearElem shear((int32)cy);
     const int32 x0 = (int32)(cx - outer - 1), x1 = (int32)(cx + outer + 1), y0 = (int32)(cy - outer - 1), y1 = (int32)(cy + outer + 1);
     Mark(y0, y1 - y0 + 1);
     for (int32 y = y0; y <= y1; ++y)
@@ -193,6 +235,7 @@ void Line(float ax, float ay, float bx, float by, float t, uint32 c)
     const int32 x0 = (int32)(fminf(ax, bx) - t - 1), x1 = (int32)(fmaxf(ax, bx) + t + 1);
     const int32 y0 = (int32)(fminf(ay, by) - t - 1), y1 = (int32)(fmaxf(ay, by) + t + 1);
     const float dx = bx - ax, dy = by - ay, len2 = dx * dx + dy * dy;
+    ShearElem shear((y0 + y1) / 2);
     Mark(y0, y1 - y0 + 1);
     for (int32 y = y0; y <= y1; ++y)
         for (int32 x = x0; x <= x1; ++x) {
@@ -483,6 +526,7 @@ int32 Text(int32 x, int32 cy, const char *s, uint32 c, int font = F_BODY, int al
         strcpy(buf + n, "...");
     }
     const int32 w = TextW(buf, font);
+    ShearElem shear(cy);
     if (align == CENTER)
         x -= w / 2;
     else if (align == RIGHT)
@@ -565,41 +609,49 @@ void CutShape(int32 x, int32 y, int32 w, int32 h, int32 c, uint32 col)
 
 bool Styled() { return Port::theme != Port::THEME_CLASSIC; }
 const uint32 kPulse = Hex(0xD07CA0); // UIWidgets->buttonColors, half way through their cycle
-int32 LeanOf(int32 h) { return h <= 36 ? h / 2 : 16; }
+// As the game's UIWidgets_DrawParallelogram for its buttons, choices, info labels and the pause menu: 45 degrees (the
+// edge as wide as the shape is tall)
+int32 LeanOf(int32 h) { return h; }
 
 // A parallelogram leaning right: its top edge from x + lean to x + w, its bottom from x to x + w - lean
 void Slant(int32 x, int32 y, int32 w, int32 h, int32 lean, uint32 col)
 {
     if (h <= 0)
         return;
+    ShearNone still;
     for (int32 j = 0; j < h; ++j) {
         const int32 off = h > 1 ? lean * (h - 1 - j) / (h - 1) : 0;
         Fill(x + off, y + j, w - lean, 1, col);
     }
 }
 
-// A slanted button: its colour behind, the black body in front
-void SlantBox(int32 x, int32 y, int32 w, int32 h, uint32 col, int32 o = 4)
+// A slanted button: its colour behind, the black body in front; lean -1: 45 degrees. Returns the lean.
+int32 SlantBox(int32 x, int32 y, int32 w, int32 h, uint32 col, int32 o = 4, int32 lean = -1)
 {
-    const int32 l = LeanOf(h);
+    const int32 l = lean >= 0 ? lean : LeanOf(h - o);
     Slant(x, y, w - o, h - o, l, col);
     Slant(x + o, y + o, w - o, h - o, l, Rgba(0, 0, 0));
+    return l;
 }
 
-// The info label (UIInfoLabel): a black slanted box in a white one
-void SlantFrame(int32 x, int32 y, int32 w, int32 h, uint32 edge = Hex(0xF0F0F0))
+// The info label (UIInfoLabel): a black slanted box in a white one. Returns the lean.
+int32 SlantFrame(int32 x, int32 y, int32 w, int32 h, uint32 edge = Hex(0xF0F0F0))
 {
     const int32 l = LeanOf(h);
     Slant(x, y, w, h, l, edge);
     Slant(x + 4, y + 3, w - 8, h - 6, l * (h - 6) / h, Rgba(0, 0, 0));
+    return l;
 }
 
-// A cut panel with a shadow under it and a light top edge
-void Panel(int32 x, int32 y, int32 w, int32 h, uint32 edge, uint32 fill, int inset = 1, bool shadow = true)
+// A cut panel with a shadow under it and a light top edge. THEME MANIA and PAUSE: a slanted box, its contents sheared
+// to follow it (ShearBox; the caller ends it), which must fit lean / 2 in from each side (lean -1: 45 degrees). Returns
+// the lean (0 in CLASSIC).
+int32 Panel(int32 x, int32 y, int32 w, int32 h, uint32 edge, uint32 fill, int inset = 1, bool shadow = true, int32 lean = -1)
 {
     if (Styled()) {
-        SlantBox(x, y, w, h, edge);
-        return;
+        const int32 l = SlantBox(x, y, w, h, edge, 4, lean);
+        ShearBox(y, h, l);
+        return l;
     }
     const int32 c      = CutOf(h);
     const uint32 solid = Mix(edge, fill, inset > 1 ? 0.75f : 0.45f);
@@ -607,6 +659,7 @@ void Panel(int32 x, int32 y, int32 w, int32 h, uint32 edge, uint32 fill, int ins
         CutShape(x + 4, y + 4, w, h, c, Rgba(0, 0, 0, 110));
     CutShape(x, y, w, h, c, solid);
     Fill(x, y, w - c, 2, Mix(solid, Hex(0xFFFFFF), 0.45f));
+    return 0;
 }
 
 // The outline of a cut panel, `t` pixels thick (the chosen cell, a question's box)
@@ -624,6 +677,7 @@ void Outline(int32 x, int32 y, int32 w, int32 h, uint32 col, int32 t = 2)
 void Cell(int32 x, int32 y, int32 w, int32 h, int i, bool on, bool lit = true)
 {
     if (Styled()) {
+        x += ShearAt(y + h / 2); // a button in a sheared box
         SlantBox(x, y, w, h, on ? kPulse : lit ? CellEdge(i) : kTabOffE, on ? 6 : 4);
         return;
     }
@@ -637,15 +691,24 @@ void Cell(int32 x, int32 y, int32 w, int32 h, int i, bool on, bool lit = true)
         Panel(x, y, w, h, kTabOffE, kTabOffF);
 }
 
-// A box that asks or tells: the navy of the menus with a gold outline
+// A box that asks or tells: the navy of the menus with a gold outline. THEME MANIA and PAUSE: a slanted frame half its
+// height wider each side, so that what is laid out in (x, w) fits; its contents sheared (the caller ends it).
 void PopBox(int32 x, int32 y, int32 w, int32 h)
 {
     if (Styled()) {
-        SlantFrame(x, y, w, h);
+        ShearBox(y, h, SlantFrame(x - h / 2, y, w + h, h));
         return;
     }
     Panel(x, y, w, h, kPopFill, kPopFill, 2);
     Outline(x, y, w, h, kPopEdge, 3);
+}
+
+// A panel that tells (the loading box, the toasts): as PopBox, wider in THEME MANIA and PAUSE so its layout stays
+int32 WidePanel(int32 x, int32 y, int32 w, int32 h, uint32 edge, uint32 fill)
+{
+    if (Styled())
+        return Panel(x - h / 2, y, w + h, h, edge, fill, 1, false);
+    return Panel(x, y, w, h, edge, fill, 1);
 }
 
 // The navy of the game's menus over the whole canvas, with its diagonal stripes a shade lighter from top to bottom
@@ -695,6 +758,7 @@ bool DrawGameButton(int i, int32 cx, int32 cy); // the game's own PlayStation bu
 // The button `b` with its left edge at x, centred on cy; returns its width.
 int32 DrawBtn(int32 x, int32 cy, Btn b)
 {
+    ShearElem shear(cy);
     const float r = BTN_R_PX, cx = x + r + 0.5f, fy = (float)cy;
     const uint32 disc = Rgba(28, 30, 40), rim = Rgba(150, 156, 172);
     switch (b) {
@@ -927,6 +991,7 @@ void DrawArt(int id, int32 x, int32 y, int32 s, bool grey = false)
     if (!a.pix)
         return;
     x += a.px * s, y += a.py * s;
+    ShearElem shear(y + a.h * s / 2);
     Mark(y, a.h * s);
     for (int32 j = 0; j < a.h; ++j)
         for (int32 i = 0; i < a.w; ++i) {
@@ -1740,7 +1805,7 @@ const char *CharName(int id)
 
 enum { ART_S = 3, LABEL_S = 2 }; // the HUD's numbers, heads and icons at three times their size, its labels at two
 
-void BoxFrame(int i, int32 x, int32 y, int32 w, int32 h) { Panel(x, y, w, h, CellEdge(i), CellFill(i)); }
+int32 BoxFrame(int i, int32 x, int32 y, int32 w, int32 h) { return Panel(x, y, w, h, CellEdge(i), CellFill(i)) / 2; } // returns the inset
 // A HUD label's top left at (x, y)
 void LabelAt(int id, int32 x, int32 y) { DrawArt(id, x - sArt[id].px * LABEL_S, y - sArt[id].py * LABEL_S, LABEL_S); }
 
@@ -1775,15 +1840,20 @@ void DrawGameTab()
 
     // TIME, RINGS, SCORE, LIVES with the game's HUD art
     const bool inStage = gi.playerValid;
-    const int32 bw = (W - 2 * M - 16) / 2, bh = 96, s = ART_S, lx = M, rx = M + bw + 16;
+    // THEME MANIA and PAUSE: the slanted boxes side by side along their slanted edges, GAP apart, and the contents PAD in
+    enum { GAP = 12, PAD = 32 };
+    const bool st = Styled();
+    const int32 bh = st ? 100 : 96, s = ART_S, lx = M, gl = st ? LeanOf(bh - 4) : 0, pad = st ? PAD : 18, gap = st ? GAP : 16;
+    const int32 bw = (W - 2 * M - gap + gl) / 2, rx = lx + bw - gl + gap, vgap = st ? GAP : 14;
+    const int32 top = st ? 4 + pad / 2 : 14, bottom = st ? 2 + pad / 2 : 14; // the labels' top, the numbers' bottom
     int32 y = cy + 22, nx, ny;
     if (sArtReady) {
         // TIME as HUD_Draw lays it out: the marks +52,-2 from the label, the hundredths' last digit +97,+14
-        BoxFrame(0, lx, y, bw, bh);
-        LabelAt(sceneInfo.minutes == 9 && Flash() ? ART_TIME_RED : ART_TIME, lx + 18, y + 14);
+        int32 in = BoxFrame(0, lx, y, bw, bh); // (THEME MANIA and PAUSE: the contents in from the slanted sides)
+        LabelAt(sceneInfo.minutes == 9 && Flash() ? ART_TIME_RED : ART_TIME, lx + pad + in, y + top);
         if (inStage) {
             int32 ox, oy;
-            NumberAnchor(lx + bw - 22, y + bh - 14, s, &ox, &oy);
+            NumberAnchor(lx + bw - pad - 4 - in, y + bh - bottom, s, &ox, &oy);
             ox -= 97 * s, oy -= 14 * s;
             DrawArt(ART_MARKS, ox + 52 * s, oy - 2 * s, s);
             DrawNumber(sceneInfo.milliseconds, 2, ox + 97 * s, oy + 14 * s, s);
@@ -1791,28 +1861,28 @@ void DrawGameTab()
             DrawNumber(sceneInfo.minutes, sceneInfo.minutes > 9 ? 2 : 1, ox + (97 - 50) * s, oy + 14 * s, s);
         }
         // RINGS: a ring, the label (red, blinking, at none), the count
-        BoxFrame(2, rx, y, bw, bh);
-        DrawArtCentred(ART_RING, rx + 18 + sArt[ART_RING].w * s / 2, y + bh / 2, s);
-        LabelAt(inStage && !gi.rings && Flash() ? ART_RINGS_RED : ART_RINGS, rx + 36 + sArt[ART_RING].w * s, y + 14);
-        NumberAnchor(rx + bw - 22, y + bh - 14, s, &nx, &ny);
+        in = BoxFrame(2, rx, y, bw, bh);
+        DrawArtCentred(ART_RING, rx + pad + in + sArt[ART_RING].w * s / 2, y + bh / 2, s);
+        LabelAt(inStage && !gi.rings && Flash() ? ART_RINGS_RED : ART_RINGS, rx + 2 * pad + in + sArt[ART_RING].w * s, y + top);
+        NumberAnchor(rx + bw - pad - 4 - in, y + bh - bottom, s, &nx, &ny);
         if (inStage)
             DrawNumber(gi.rings, 0, nx, ny, s);
-        y += bh + 14;
+        y += bh + vgap;
         // SCORE
-        BoxFrame(1, lx, y, bw, bh);
-        LabelAt(ART_SCORE, lx + 18, y + 14);
-        NumberAnchor(lx + bw - 22, y + bh - 14, s, &nx, &ny);
+        in = BoxFrame(1, lx, y, bw, bh);
+        LabelAt(ART_SCORE, lx + pad + in, y + top);
+        NumberAnchor(lx + bw - pad - 4 - in, y + bh - bottom, s, &nx, &ny);
         if (inStage)
             DrawNumber(gi.score, 0, nx, ny, s);
         // LIVES: the head and the "x" as the HUD places them; Encore: the team's heads, the stock as small letters
-        BoxFrame(3, rx, y, bw, bh);
+        in = BoxFrame(3, rx, y, bw, bh);
         auto headOf = [](int id) {
             int h = -1;
             for (int c = id; c > 0; c >>= 1) ++h;
             return h < 0 || h >= 5 ? 0 : h;
         };
         if (gi.teamCount > 0) {
-            int32 hx = rx + 18;
+            int32 hx = rx + pad + in;
             for (int i = 0; i < gi.teamCount; ++i) {
                 const int hd  = headOf(gi.team[i]);
                 const int id  = i >= 2 && sArt[ART_STOCK + hd].pix ? ART_STOCK + hd : ART_LIFE + hd;
@@ -1824,39 +1894,40 @@ void DrawGameTab()
         else {
             const int hd   = headOf(gi.character);
             const Art &hf  = sArt[ART_LIFE + hd];
-            const int32 hx = rx + 18 - hf.px * s, hy = y + (bh - hf.h * s) / 2 - hf.py * s;
+            const int32 hx = rx + pad + in - hf.px * s, hy = y + (bh - hf.h * s) / 2 - hf.py * s;
             DrawArt(ART_LIFE + hd, hx, hy, s);
             DrawArt(ART_X, hx, hy, s);
-            NumberAnchor(rx + bw - 22, y + bh - 14, s, &nx, &ny);
+            NumberAnchor(rx + bw - pad - 4 - in, y + bh - bottom, s, &nx, &ny);
             if (inStage)
                 DrawNumber(gi.lives, 0, nx, ny, s);
         }
-        y += bh + 14;
+        y += bh + vgap;
     }
     else { // without the art (it could not be copied): in text
         static const char *const kLabel[4] = { "TIME", "RINGS", "SCORE", "LIVES" };
         static const int kTint[4]          = { 0, 2, 1, 3 };
         for (int32 i = 0; i < 4; ++i) {
-            const int32 bx = (i & 1) ? rx : lx, by = y + (i >> 1) * (bh + 14);
-            BoxFrame(kTint[i], bx, by, bw, bh);
-            Text(bx + 18, by + 24, kLabel[i], kDim, F_HEAD);
+            const int32 bx = (i & 1) ? rx : lx, by = y + (i >> 1) * (bh + vgap);
+            const int32 in = BoxFrame(kTint[i], bx, by, bw, bh);
+            Text(bx + pad + in, by + 24, kLabel[i], kDim, F_HEAD);
             switch (i) {
                 case 0: snprintf(line, sizeof(line), "%d'%02d\"%02d", sceneInfo.minutes, sceneInfo.seconds, sceneInfo.milliseconds); break;
                 case 1: snprintf(line, sizeof(line), "%d", gi.rings); break;
                 case 2: snprintf(line, sizeof(line), "%d", gi.score); break;
                 default: snprintf(line, sizeof(line), "%d", gi.lives); break;
             }
-            Text(bx + bw - 22, by + bh - 30, inStage ? line : "-", kText, F_TITLE, RIGHT);
+            Text(bx + bw - pad - 4 - in, by + bh - 30, inStage ? line : "-", kText, F_TITLE, RIGHT);
         }
-        y += 2 * (bh + 14);
+        y += 2 * (bh + vgap);
     }
 
     // The save's chaos emeralds, the save select's icons, and the item boxes picked lately, on one row
     const int32 rowCy = y + 34;
     static const uint32 kEmerald[7] = { Rgba(60, 200, 90),   Rgba(240, 210, 60), Rgba(70, 120, 240), Rgba(170, 90, 220),
                                         Rgba(190, 195, 205), Rgba(80, 220, 230), Rgba(235, 70, 70) };
-    Panel(lx, y, bw, 68, kNoteEdge, kNoteFill, 2);
-    const int32 ex0 = lx + 18 + Text(lx + 18, rowCy, "EMERALDS", kDim, F_BOLD) + 40, ex1 = lx + bw - 34;
+    const int32 el = st ? LeanOf(68 - 4) : 0, ew = (W - 2 * M - gap + el) / 2, erx = lx + ew - el + gap;
+    int32 in        = Panel(lx, y, ew, 68, kNoteEdge, kNoteFill, 2) / 2;
+    const int32 ex0 = lx + pad + in + Text(lx + pad + in, rowCy, "EMERALDS", kDim, F_BOLD) + 40, ex1 = lx + ew - (st ? pad + 16 : 34) - in;
     for (int32 i = 0; i < 7; ++i) {
         const int32 ex = ex0 + i * (ex1 - ex0) / 6, ey = rowCy;
         const bool got = gi.emeralds > 0 && (gi.emeralds & (1 << i));
@@ -1868,19 +1939,20 @@ void DrawGameTab()
         Tri((float)ex, (float)(ey - 12), (float)(ex - 12), (float)ey, (float)(ex + 12), (float)ey, col);
         Tri((float)(ex - 12), (float)ey, (float)(ex + 12), (float)ey, (float)ex, (float)(ey + 12), col);
     }
-    Panel(rx, y, bw, 68, kNoteEdge, kNoteFill, 2);
-    const int32 ix0 = rx + 18 + Text(rx + 18, rowCy, "ITEMS", kDim, F_BOLD) + 24;
+    in              = Panel(erx, y, ew, 68, kNoteEdge, kNoteFill, 2) / 2;
+    const int32 ix0 = erx + pad + in + Text(erx + pad + in, rowCy, "ITEMS", kDim, F_BOLD) + 24;
     ExpireItems(gi);
     if (sArtReady) {
         int32 x = ix0;
         for (int32 i = 0; i < sItemCount; ++i) {
             const Art &a = sArt[ART_ITEM + sItems[i].type];
-            if (!a.pix || x + a.w * 2 > rx + bw - 12)
+            if (!a.pix || x + a.w * 2 > erx + ew - (st ? pad : 12) - in)
                 continue;
             DrawArt(ART_ITEM + sItems[i].type, x - a.px * 2, rowCy - a.h - a.py * 2, 2);
             x += a.w * 2 + 8;
         }
     }
+    ShearEnd();
 }
 
 // ---- ACHIEVEMENTS tab: a grid of two columns
@@ -1946,6 +2018,33 @@ void DrawAchDetail()
     if (sAchDetail >= 0 && sAchDetail < n) {
         const AchievementInfo &a = achievementList[sAchDetail];
         Fill(0, HEADER_H, W, H - HEADER_H, Rgba(0, 0, 0, 150));
+        if (Styled()) {
+            // THEME MANIA and PAUSE: across the screen, as tall as its text: the ring at the left, the name, the
+            // description and when at its right, each line along the slanted sides
+            enum { PAD = 22, RING_W = 110, NAME_H = 34, LINE_H = 26, LAST_H = 34 };
+            int32 lines = 1, bh = 0, bw = 0;
+            for (;; ++lines) {
+                bh = 2 * PAD + NAME_H + lines * LINE_H + LAST_H;
+                bw = W - 2 * M - bh; // PopBox adds bh
+                if (lines >= 4 || Wrapped(0, 0, a.description.c_str(), 0, bw - RING_W - 40, 4, LINE_H, F_BODY, LEFT, true) <= lines)
+                    break;
+            }
+            const int32 bx = M + bh / 2, by = HEADER_H + (H - HEADER_H - bh) / 2, tx = bx + RING_W;
+            PopBox(bx, by, bw, bh);
+            AchMark(bx + RING_W / 2, by + bh / 2, 4, a.achieved);
+            Text(tx, by + PAD + NAME_H / 2, a.name.c_str(), a.achieved ? kAccent : kDim, F_HEAD, LEFT, bw - RING_W - 20);
+            Wrapped(tx, by + PAD + NAME_H + LINE_H / 2, a.description.c_str(), kText, bw - RING_W - 40, lines, LINE_H, F_BODY);
+            AchDateText(sAchDetail, line, sizeof(line));
+            char status[64];
+            snprintf(status, sizeof(status), "%s%s%s", a.achieved ? "UNLOCKED" : "LOCKED", line[0] ? "  " : "", line);
+            const int32 ly = by + bh - PAD - LAST_H / 2;
+            Text(tx, ly, status, a.achieved ? kGreen : kDim, F_BOLD);
+            const Hint h[] = { { BTN_CIRCLE, BTN_CIRCLE, "CLOSE" } };
+            Hints(bx + bw - 20 - HintsW(h, 1) / 2, ly, h, 1, kText);
+            ShearEnd();
+            AddHit(0, 0, W, H, HIT_CLOSE);
+            return;
+        }
         const int32 bw = 620, bh = 330, bx = (W - bw) / 2, by = HEADER_H + (H - HEADER_H - bh) / 2;
         PopBox(bx, by, bw, bh);
         AchMark(W / 2, by + 64, 4, a.achieved);
@@ -2018,18 +2117,20 @@ void DrawGrid(int32 tab, int32 y0, bool infoBox)
 // The performance line and the last loads, in two panels from y down to `bottom`
 void DrawDebugPanels(int32 y, int32 bottom)
 {
-    Panel(M, y, W - 2 * M, 94, kNoteEdge, kNoteFill, 2);
-    Text(M + 20, y + 22, "PERFORMANCE (5 S)", kAccent, F_BOLD);
-    Wrapped(M + 20, y + 48, sPerfLine, kText, W - 2 * M - 40, 2, 22, F_SMALL);
+    int32 in = Panel(M, y, W - 2 * M, 94, kNoteEdge, kNoteFill, 2) / 2; // (in from the slanted sides)
+    Text(M + 20 + in, y + 22, "PERFORMANCE (5 S)", kAccent, F_BOLD);
+    Wrapped(M + 20 + in, y + 48, sPerfLine, kText, W - 2 * M - 40 - 2 * in, 2, 22, F_SMALL);
+    ShearEnd();
     y += 108;
     const int32 bh = bottom - y;
     if (bh < 60)
         return;
-    Panel(M, y, W - 2 * M, bh, kNoteEdge, kNoteFill, 2);
+    in = Panel(M, y, W - 2 * M, bh, kNoteEdge, kNoteFill, 2) / 2;
     // name, how its files were read, how many read whole (+ left to a FILE), ms reading and decrypting them, total ms
-    static const int32 kCol[5] = { W - M - 470, W - M - 360, W - M - 240, W - M - 120, W - M - 20 };
+    const int32 right = W - M - in;
+    const int32 kCol[5] = { right - 470, right - 360, right - 240, right - 120, right - 20 };
     static const char *const kHead[5] = { "READ", "FILES", "READ MS", "DECRYPT MS", "MS" };
-    Text(M + 20, y + 22, "LOADS", kAccent, F_BOLD);
+    Text(M + 20 + in, y + 22, "LOADS", kAccent, F_BOLD);
     for (int32 c = 0; c < 5; ++c) Text(kCol[c], y + 22, kHead[c], kDim, F_SMALL, RIGHT);
     for (int32 i = 0; i < sLoadTimeCount && 46 + i * 21 + 8 < bh; ++i) {
         const LoadTime &l = sLoadTimes[i];
@@ -2041,9 +2142,10 @@ void DrawDebugPanels(int32 y, int32 bottom)
         snprintf(v[2], sizeof(v[2]), "%.0f", l.readMs);
         snprintf(v[3], sizeof(v[3]), l.whole ? "%.0f" : "-", l.decryptMs);
         snprintf(v[4], sizeof(v[4]), "%.0f", l.ms);
-        Text(M + 20, ly, l.name, col, F_BODY, LEFT, kCol[0] - 90 - M - 20);
+        Text(M + 20 + in, ly, l.name, col, F_BODY, LEFT, kCol[0] - 90 - M - 20 - in);
         for (int32 c = 0; c < 5; ++c) Text(kCol[c], ly, v[c], col, F_BODY, RIGHT);
     }
+    ShearEnd();
 }
 
 void DrawDebugTab()
@@ -2068,16 +2170,23 @@ struct ScrollBox {
 } sScrollBox;
 
 // Registers the box [x, y, w, h] as the one that scrolls, and draws its bar from barTop to barBottom at its right
-void SetScrollBox(int32 x, int32 y, int32 w, int32 h, int32 barTop, int32 barBottom, float *pos, int32 max, int32 lineH, int32 first,
-                  int32 shown, int32 count)
+// A bar `w` wide whose left edge is at x on the box's middle line, from top down h lines, slanted with the box's shear
+void ShearBar(int32 x, int32 top, int32 w, int32 h, uint32 col)
 {
-    sScrollBox = { true, x, y, w, h, lineH, max, pos };
-    const int32 bx = x + w - 12, track = barBottom - barTop;
-    int32 thumb    = track * shown / count;
+    const int32 lean = ShearAt(top) - ShearAt(top + h - 1);
+    Slant(x + ShearAt(top + h - 1), top, w + lean, h, lean, col);
+}
+
+void SetScrollBox(int32 x, int32 y, int32 w, int32 h, int32 barX, int32 barTop, int32 barBottom, float *pos, int32 max, int32 lineH,
+                  int32 first, int32 shown, int32 count)
+{
+    sScrollBox        = { true, x, y, w, h, lineH, max, pos };
+    const int32 track = barBottom - barTop;
+    int32 thumb       = track * shown / count;
     if (thumb < 16)
         thumb = 16;
-    Fill(bx, barTop, 4, track, Mix(kNoteEdge, kNoteFill, 0.6f));
-    Fill(bx, barTop + (track - thumb) * first / max, 4, thumb, kNoteEdge);
+    ShearBar(barX, barTop, 4, track, Mix(kNoteEdge, kNoteFill, 0.6f));
+    ShearBar(barX, barTop + (track - thumb) * first / max, 4, thumb, kNoteEdge);
 }
 
 // The right stick (anywhere) or a finger dragged on the box moves the scrolling text
@@ -2115,7 +2224,24 @@ void DrawUpdatesNotes(int32 x, int32 w, int32 y, int32 bottom, bool help, int32 
     const int32 bh = bottom - y;
     if (bh < 60)
         return;
-    Panel(x, y, w, bh, kNoteEdge, kNoteFill, 2);
+    static char notes[12289];
+    static char lines[NOTES_MAX][43];
+    Updater_GetNotes(notes, sizeof(notes));
+    const int32 count = notes[0] ? (int32)Update_FormatNotes(notes, lines, NOTES_MAX) : 0;
+    // THEME MANIA and PAUSE (one column): the box leans as far as its longest line leaves room for, the lines with it
+    int32 lean = -1;
+    if (cols == 1 && Styled() && count) {
+        int32 widest = 0;
+        for (int32 i = 0; i < count; ++i) {
+            const bool head = lines[i][0] == UPDATE_NOTES_HEADING;
+            const int32 lw  = TextW(lines[i] + (head ? 1 : 0), head ? F_BOLD : F_SMALL);
+            widest          = lw > widest ? lw : widest;
+        }
+        lean = w - 4 - 2 * 18 - 22 - widest; // the margins, the scroll bar
+        lean = lean < 0 ? 0 : lean > bh - 4 ? bh - 4 : lean;
+    }
+    const int32 in = Panel(x, y, w, bh, kNoteEdge, kNoteFill, 2, true, lean) / 2;
+    x += in, w -= 2 * in; // (the contents in from the slanted sides)
     int32 top = y + 30;
     if (help) {
         CellText chosen;
@@ -2124,18 +2250,17 @@ void DrawUpdatesNotes(int32 x, int32 w, int32 y, int32 bottom, bool help, int32 
         Wrapped(x + 20, y + 48, chosen.help, kDim, w - 40, 1, 22, F_SMALL);
         top = y + 78;
     }
-    static char notes[12289];
-    static char lines[NOTES_MAX][43];
-    Updater_GetNotes(notes, sizeof(notes));
-    if (!notes[0]) {
+    if (!count) {
         if (!help)
             Wrapped(x + 20, y + 26, "NO RELEASE NOTES: CROSS ON VERSION LOOKS FOR A NEWER BUILD", kDim, w - 40, 3, 22, F_BOLD);
+        ShearEnd();
         return;
     }
-    const int32 count = (int32)Update_FormatNotes(notes, lines, NOTES_MAX);
     const int32 lineH = 22, perCol = (y + bh - 10 - top) / lineH, colW = (w - 40 - 20 * (cols - 1)) / cols - (cols == 1 ? 16 : 0);
-    if (perCol <= 0)
+    if (perCol <= 0) {
+        ShearEnd();
         return;
+    }
     if (help)
         Fill(x + 20, top - 12, w - 40, 1, kNoteEdge);
     // more than fits: (two columns read as one,) moved a line at a time by the right stick or the finger (ScrollInput)
@@ -2150,7 +2275,8 @@ void DrawUpdatesNotes(int32 x, int32 w, int32 y, int32 bottom, bool help, int32 
              LEFT, colW);
     }
     if (maxScroll > 0)
-        SetScrollBox(x, y, w, bh, top - 12, y + bh - 8, &sNotesScroll, maxScroll, lineH, first, shown, count);
+        SetScrollBox(x - in, y, w + 2 * in, bh, x + w - 14, top - 12, y + bh - 8, &sNotesScroll, maxScroll, lineH, first, shown, count);
+    ShearEnd();
 }
 
 void DrawUpdatesTab()
@@ -2251,7 +2377,7 @@ void DrawPauseHeader()
     // the red band, its right end slanted back, and the black slanted box behind the name
     const int32 bandW = M + tw + 120;
     for (int32 j = 0; j < h; ++j) Fill(0, top + j, bandW - j, 1, kPauseRed);
-    Slant(M, top + 9, tw + 52, h - 18, (h - 18) / 2, Rgba(0, 0, 0));
+    Slant(M, top + 9, tw + 52 + (h - 18) / 2, h - 18, h - 18, Rgba(0, 0, 0));
     Text(M + 26, cy, title, kText, F_TITLE);
     // the tabs either side
     int32 x = bandW + 14;
@@ -2467,22 +2593,35 @@ int32 DrawListRows(int32 src, int32 &sel, int32 &scroll)
     return bottom;
 }
 
-// UIInfoLabel: PAUSE: under the rows from y, returns its bottom (y: none); MANIA: at the bottom of the screen, returns
-// its top (H: none)
+// UIInfoLabel: PAUSE: under the rows from y, returns its bottom (y: none); MANIA: at the bottom of the screen (in its
+// middle unless maxW is given), returns its top (H: none). The lines centred, each moved along the slanted sides.
 int32 DrawInfoLabel(const char *text, int32 y, int32 x = M, int32 maxW = 0)
 {
     const bool mania = ManiaTheme();
     if (!text || !text[0])
         return mania ? H : y;
+    const bool centred = mania && !maxW;
     if (!maxW)
         maxW = W - 2 * M - (mania ? 0 : 200);
-    const int font = mania ? F_INFO : F_BODY, lineH = mania ? 28 : 20;
-    const int32 lines = Wrapped(0, 0, text, 0, maxW - 60, mania ? 3 : 4, lineH, font, LEFT, true);
-    const int32 bh = 24 + lines * lineH, bw = lines > 1 ? maxW : TextW(text, font) + 60;
+    const int font = centred ? F_INFO : F_BODY, lineH = centred ? 28 : 20, maxLines = centred ? 3 : 5; // (beside UPDATES' notes: smaller)
+    enum { PAD_X = 34, PAD_Y = 14 };
+    // the fewest lines that fit: the box leans as far as it is tall, which takes from the lines' width
+    int32 lines = 1, bh = 0, room = 0;
+    for (;; ++lines) {
+        bh   = 2 * PAD_Y + lines * lineH;
+        room = maxW - bh - 2 * PAD_X;
+        if (lines >= maxLines || Wrapped(0, 0, text, 0, room, maxLines, lineH, font, LEFT, true) <= lines)
+            break;
+    }
+    const int32 tw = lines == 1 && TextW(text, font) < room ? TextW(text, font) : room, bw = tw + bh + 2 * PAD_X;
+    if (centred)
+        x = (W - bw) / 2;
     if (mania)
         y = H - 14 - bh;
-    SlantFrame(x, y, bw, bh);
-    Wrapped(x + 30, y + 12 + lineH / 2, text, kText, maxW - 60, lines, lineH, font);
+    const int32 lean = SlantFrame(x, y, bw, bh);
+    ShearBox(y, bh, lean);
+    Wrapped(x + lean / 2 + PAD_X, y + PAD_Y + lineH / 2, text, kText, tw, lines, lineH, font, CENTER);
+    ShearEnd();
     return mania ? y : y + bh;
 }
 
@@ -2565,10 +2704,18 @@ void DrawAsk()
 {
     sHitCount = 0;
     Backdrop(0, H, 245);
-    const int32 bw = 680, lineH = 26;
-    int32 textH    = 0;
-    for (int32 i = 0; i < sAskLineCount; ++i) textH += Wrapped(0, 0, sAskLines[i], 0, bw - 80, 4, lineH, F_BODY, LEFT, true) * lineH + 10;
-    const int32 bh = 84 + textH + 86, bx = (W - bw) / 2, by = (H - bh) / 2;
+    const int32 lineH = 26;
+    // THEME MANIA and PAUSE: PopBox adds the box's height to its width (its slanted sides), so it fits the screen
+    int32 bw = 680, textH = 0, bh = 0;
+    for (int pass = 0; pass < 2; ++pass) {
+        textH = 0;
+        for (int32 i = 0; i < sAskLineCount; ++i) textH += Wrapped(0, 0, sAskLines[i], 0, bw - 80, 4, lineH, F_BODY, LEFT, true) * lineH + 10;
+        bh = 84 + textH + 86;
+        if (!Styled() || bw + bh <= W - 2 * M)
+            break;
+        bw = W - 2 * M - bh;
+    }
+    const int32 bx = (W - bw) / 2, by = (H - bh) / 2;
     PopBox(bx, by, bw, bh);
     Text(W / 2, by + 40, sAskTitle, kAccent, F_TITLE, CENTER);
     int32 y = by + 92;
@@ -2583,6 +2730,7 @@ void DrawAsk()
         Hints(x + btnW / 2, btnY + btnH / 2, h, 1, kText);
         AddHit(x, btnY, btnW, btnH, b ? HIT_NO : HIT_YES);
     }
+    ShearEnd();
 }
 
 // In the middle of the screen, as the 3DS bottom screen shows it. Drawn whole once a load (DrawLoadBoxStatic) and kept:
@@ -2594,17 +2742,19 @@ bool sBoxReady, sLastBoxOnly;
 
 void DrawLoadBoxStatic()
 {
-    Panel(BOX_X, BOX_Y, BOX_W, BOX_H, kNoteEdge, kNoteFill, 2);
+    WidePanel(BOX_X, BOX_Y, BOX_W, BOX_H, kNoteEdge, kNoteFill);
     char line[64];
     snprintf(line, sizeof(line), "%s", sLoad.title);
     for (char *c = line; *c; ++c) *c = (char)toupper((unsigned char)*c);
     Text(W / 2, BOX_Y + 40, line, kAccent, F_TITLE, CENTER, BOX_W - 40);
     Text(BOX_X + 26, BOX_Y + BOX_H - 30, "SONIC MANIA VITA", kFooter, F_BOLD);
+    ShearEnd();
 }
 
 void DrawLoadBoxDynamic()
 {
     const int32 bx = BOX_X, by = BOX_Y, bw = BOX_W, bh = BOX_H;
+    ShearBox(by, bh, Styled() ? LeanOf(bh - 4) : 0); // as DrawLoadBoxStatic's (WidePanel)
     char line[64];
     Text(W / 2, by + 80, sLoad.step, kText, F_BOLD, CENTER, bw - 40);
     Text(W / 2, by + 104, sLoad.detail, kDim, F_SMALL, CENTER, bw - 40);
@@ -2622,6 +2772,7 @@ void DrawLoadBoxDynamic()
     Text(W / 2, py + ph / 2, line, kText, F_HEAD, CENTER);
     snprintf(line, sizeof(line), "%.1f S", (NowUs() - sLoad.start) / 1e6);
     Text(bx + bw - 26, by + bh - 30, line, kFooter, F_BOLD, RIGHT);
+    ShearEnd();
 }
 
 void DrawFps()
@@ -2644,20 +2795,22 @@ void DrawToast()
 {
     if (sUpdateToastUntil && sToastAch < 0) {
         const int32 w = 560, h = 80, x = (W - w) / 2, y = 12;
-        Panel(x, y, w, h, kAccent, kPopFill, 1);
+        WidePanel(x, y, w, h, kAccent, kPopFill);
         Text(x + 24, y + 26, "UPDATE AVAILABLE", kAccent, F_HEAD);
         char line[96];
         snprintf(line, sizeof(line), "%s: SELECT > UPDATES", sUpdateToast);
         Text(x + 24, y + 56, line, kText, F_BOLD, LEFT, w - 48);
+        ShearEnd();
         return;
     }
     if (sToastAch < 0)
         return;
     const int32 w = 560, h = 80, x = (W - w) / 2, y = 12;
-    Panel(x, y, w, h, kAccent, kPopFill, 1);
+    WidePanel(x, y, w, h, kAccent, kPopFill);
     AchMark(x + 44, y + h / 2, 3, true);
     Text(x + 88, y + 26, "ACHIEVEMENT!", kAccent, F_HEAD);
     Text(x + 88, y + 56, achievementList[sToastAch].name.c_str(), kText, F_BOLD, LEFT, w - 104);
+    ShearEnd();
 }
 
 void Redraw()
@@ -2680,6 +2833,7 @@ void Redraw()
         return;
     }
     sLastBoxOnly = boxOnly;
+    ShearEnd();
     const SceInt64 redrawStart = NowUs();
     const int32 oldLo = sDrawnLo, oldHi = sDrawnHi;
     if (oldLo < oldHi)
