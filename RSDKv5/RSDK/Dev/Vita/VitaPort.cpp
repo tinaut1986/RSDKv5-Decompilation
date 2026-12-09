@@ -32,6 +32,8 @@ bool Port::airJump     = false;
 bool Port::cameraAhead = false;
 bool Port::autoUpdate  = true;
 bool Port::betas       = PORT_IS_BETA != 0;
+int Port::theme        = Port::THEME_CLASSIC;
+bool Port::gameFont    = false;
 
 static void SettingsPath(char *out, size_t size) { snprintf(out, size, "%sport-settings.ini", BASE_PATH); }
 
@@ -66,6 +68,10 @@ void Port::Load()
                 airJump = v != 0;
             else if (!strcmp(key, "camera"))
                 cameraAhead = v != 0;
+            else if (!strcmp(key, "theme"))
+                theme = v < 0 || v >= THEME_COUNT ? THEME_CLASSIC : v;
+            else if (!strcmp(key, "font"))
+                gameFont = v != 0;
         }
         fclose(f);
     }
@@ -80,8 +86,8 @@ void Port::Save()
     FILE *f = fopen(path, "w");
     if (!f)
         return;
-    fprintf(f, "fps=%d\nscale=%d\nplus=%d\nplusasked=%d\nextras=%d\nimmortal=%d\nairjump=%d\ncamera=%d\nframeskip=%d\nautoupdate=%d\nbetas=%d\n", fps, scale, (int)plus, (int)plusAsked,
-            (int)extras, (int)(extras && immortal), (int)(extras && airJump), (int)cameraAhead, (int)frameSkip, (int)autoUpdate, (int)betas);
+    fprintf(f, "fps=%d\nscale=%d\nplus=%d\nplusasked=%d\nextras=%d\nimmortal=%d\nairjump=%d\ncamera=%d\nframeskip=%d\nautoupdate=%d\nbetas=%d\ntheme=%d\nfont=%d\n", fps, scale, (int)plus, (int)plusAsked,
+            (int)extras, (int)(extras && immortal), (int)(extras && airJump), (int)cameraAhead, (int)frameSkip, (int)autoUpdate, (int)betas, theme, (int)gameFont);
     fclose(f);
 }
 
