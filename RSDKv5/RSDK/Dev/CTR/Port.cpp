@@ -27,6 +27,7 @@ int Port::tab         = 0;
 bool Port::autoUpdate = true;
 bool Port::betas      = false;
 int Port::theme       = 0;
+int Port::accent      = 0;
 int Port::depth3d     = 2;
 bool Port::plus       = false;
 bool Port::plusAsked  = false;
@@ -66,8 +67,16 @@ static bool ReadSettings(const char *path)
             Port::autoUpdate = v != 0;
         else if (!strcmp(key, "betas"))
             Port::betas = v != 0;
-        else if (!strcmp(key, "theme"))
-            Port::theme = v < 0 || v > 15 ? 0 : v;
+        else if (!strcmp(key, "theme")) { // before "look" and "accent": one list of ten (MANIA, MANIA OUTLINE, CLASSIC,
+                                          // SONIC, KNUCKLES, SUPER SONIC, GREEN HILL, MANIA MENU, PAUSE, MAIN MENU)
+            static const signed char kLook[10] = { 0, 0, 0, 0, 0, 0, 0, 1, 2, 3 }, kAccent[10] = { 0, 0, 5, 1, 2, 3, 4, 0, 0, 0 };
+            if (v >= 0 && v < 10)
+                Port::theme = kLook[v], Port::accent = kAccent[v];
+        }
+        else if (!strcmp(key, "look"))
+            Port::theme = v < 0 || v > 3 ? 0 : v;
+        else if (!strcmp(key, "accent"))
+            Port::accent = v < 0 || v > 5 ? 0 : v;
         else if (!strcmp(key, "depth3d"))
             Port::depth3d = v < 0 || v > 4 ? 2 : v;
         else if (!strcmp(key, "plus"))
@@ -105,9 +114,9 @@ void Port::Save()
     FILE *f = fopen(kSettings, "w");
     if (!f)
         return;
-    fprintf(f, "frameskip=%d\nlock30=%d\ngpumode=%d\nfps=%d\nhud=%d\ntab=%d\nautoupdate=%d\nbetas=%d\ntheme=%d\nplus=%d\nplusasked=%d\n"
+    fprintf(f, "frameskip=%d\nlock30=%d\ngpumode=%d\nfps=%d\nhud=%d\ntab=%d\nautoupdate=%d\nbetas=%d\nlook=%d\naccent=%d\nplus=%d\nplusasked=%d\n"
                "achnotice=%d\nachsound=%d\ndepth3d=%d\nextras=%d\nimmortal=%d\nairjump=%d\ncamera=%d\n",
-            (int)frameSkip, (int)lock30, (int)GpuMode(), fps, hud, tab, (int)autoUpdate, (int)betas, theme, (int)plus, (int)plusAsked,
+            (int)frameSkip, (int)lock30, (int)GpuMode(), fps, hud, tab, (int)autoUpdate, (int)betas, theme, accent, (int)plus, (int)plusAsked,
             achNotice, (int)achSound, depth3d, (int)extras, (int)(extras && immortal), (int)(extras && airJump),
             (int)cameraAhead);
 #if MANIA_DEV_TOOLS

@@ -106,10 +106,11 @@ bool C3DPresent::InitCore()
     // overflowed 32 KB in the Special Stage (GPUCMD_AddInternal panics: svcBreak, a frozen console); one eye takes up
     // to ~70 KB there and stereoscopic 3D draws everything twice (128 KB froze the 2DS with FORCE 3D). Every glyph of
     // the bottom screen is a 2D object; past the limit citro2d reuses its vertex buffer mid-frame and only the last
-    // objects show (256 left the bottom screen blank). 768 objects are ~150 KB of linear memory.
+    // objects show (256 left the bottom screen blank). THEME MANIA MENU's game letters are two images each and its rings
+    // a few hundred triangles: 768 was passed and the GPU hung. 2048 objects are ~400 KB of linear memory.
     if (!C3D_Init(0x40000))
         return false;
-    if (!C2D_Init(768))
+    if (!C2D_Init(2048))
         return false;
     aptHook(&sAptCookie, AptHook, NULL);
     sCore       = true;
