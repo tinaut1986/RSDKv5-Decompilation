@@ -33,6 +33,12 @@ static bool sReady;
 static C3D_RenderTarget *sTarget;
 static C2D_TextBuf sTextBuf;
 static bool sDirty = true;
+// The lists THEME MANIA MENU and PAUSE draw as the game's (OPTIONS, EXTRAS); MAIN MENU's diagonal also ACHIEVEMENTS and
+// EXTRAS > STAGES
+enum { MSRC_OPTIONS, MSRC_EXTRAS, MSRC_ACH, MSRC_PICK, MSRC_COUNT };
+static void DrawDiagScreen(int src, float clipTop);
+static int DiagInput(int src, u32 held, u32 down, const touchPosition &t, float clipTop);
+static void DiagReset(int sel = 0);
 
 static inline u32 Rgb(int r, int g, int b) { return C2D_Color32(r, g, b, 255); }
 
@@ -74,7 +80,7 @@ struct Theme {
     u32 bg, barLine, tabOnEdge, tabOnFill, tabOffEdge, tabOffFill, tabIcon;
     u32 cellEdge, cellFill, cellLine, pressEdge, pressFill, boxEdge, boxFill, noteEdge, noteFill, popEdge, popFill;
     u32 text, label, dim, footer, accent, clock, battery, loadBg;
-    u8 slant; // the game's own menu buttons: Panel draws UIButton's slanted box (SlantPanel); 1 MANIA MENU, 2 PAUSE
+    u8 slant; // the game's own menu buttons: Panel draws UIButton's slanted box (SlantPanel); 1 MANIA MENU, 2 PAUSE, 3 MAIN MENU
 };
 static inline u32 Hex(u32 rgb) { return C2D_Color32(rgb >> 16, (rgb >> 8) & 0xFF, rgb & 0xFF, 255); }
 #define THEME(n, mu, cu, a, b, c, d, e, f, g, h, i, j, k, l, m, o, p, q, r, s, t, u, v, w, x, y, z, aa)                                          \
@@ -83,6 +89,9 @@ static inline u32 Hex(u32 rgb) { return C2D_Color32(rgb >> 16, (rgb >> 8) & 0xFF
 #define THEME_SLANT(n, mu, cu, a, b, c, d, e, f, g, h, i, j, k, l, m, o, p, q, r, s, t, u, v, w, x, y, z, aa)                                    \
     { n, mu, cu, Hex(a), Hex(b), Hex(c), Hex(d), Hex(e), Hex(f), Hex(g), Hex(h), Hex(i), Hex(j), Hex(k), Hex(l), Hex(m),                              \
       Hex(o), Hex(p), Hex(q), Hex(r), Hex(s), Hex(t), Hex(u), Hex(v), Hex(w), Hex(x), Hex(y), Hex(z), Hex(aa), 1 }
+#define THEME_MENU(n, mu, cu, a, b, c, d, e, f, g, h, i, j, k, l, m, o, p, q, r, s, t, u, v, w, x, y, z, aa)                                     \
+    { n, mu, cu, Hex(a), Hex(b), Hex(c), Hex(d), Hex(e), Hex(f), Hex(g), Hex(h), Hex(i), Hex(j), Hex(k), Hex(l), Hex(m),                              \
+      Hex(o), Hex(p), Hex(q), Hex(r), Hex(s), Hex(t), Hex(u), Hex(v), Hex(w), Hex(x), Hex(y), Hex(z), Hex(aa), 3 }
 #define THEME_PAUSE(n, mu, cu, a, b, c, d, e, f, g, h, i, j, k, l, m, o, p, q, r, s, t, u, v, w, x, y, z, aa)                                    \
     { n, mu, cu, Hex(a), Hex(b), Hex(c), Hex(d), Hex(e), Hex(f), Hex(g), Hex(h), Hex(i), Hex(j), Hex(k), Hex(l), Hex(m),                              \
       Hex(o), Hex(p), Hex(q), Hex(r), Hex(s), Hex(t), Hex(u), Hex(v), Hex(w), Hex(x), Hex(y), Hex(z), Hex(aa), 2 }
@@ -121,8 +130,14 @@ static const Theme kThemes[] = {
     THEME_PAUSE("PAUSE", false, true, 0x2A2632, 0xE82858, 0xE82858, 0xB81E48, 0x5A1828, 0x000000, 0xC8B4BE, 0xE82858, 0x000000, 0xFF7896, 0xF0C818,
                                 0x000000, 0xE82858, 0x000000, 0xF0F0F0, 0x000000, 0xF0C818, 0x000000, 0xFFFFFF, 0xE6E6F0, 0xC8C8D2, 0xB4B4BE,
                                 0xFFE45C, 0xFFFFFF, 0xC8C8D2, 0x000000),
+    // As the Vita's THEME MAIN MENU: THEME MANIA MENU's layout in the game's main menu colours (UIBackground's yellow
+    // and rings), its lists down a diagonal, the chosen row always at one place
+    THEME_MENU("MAIN MENU", true, true, 0xF0C800, 0x000000, 0xFFFFFF, 0x000000, 0x000000, 0x000000, 0x8C96C8, 0x2A6CF0, 0x000000, 0x7AA8FF, 0xD07CA0,
+                                0x000000, 0x2A6CF0, 0x000000, 0xF0F0F0, 0x000000, 0xF8C820, 0x000000, 0xFFFFFF, 0xE6ECFF, 0xB4C0E6, 0x3A2A00,
+                                0xF8C820, 0xFFFFFF, 0xC8D2F0, 0xF0C800),
 };
 #undef THEME_PAUSE
+#undef THEME_MENU
 #undef THEME_SLANT
 #undef THEME
 enum { THEME_COUNT = sizeof(kThemes) / sizeof(kThemes[0]) };
@@ -304,9 +319,10 @@ static void DrawBackdrop(float top, float width = 320)
         C2D_DrawTriangle(W, H - 80, y, W, H, y, W - 104, H, y, 0.05f);
         return;
     }
-    if (T().slant) { // UIBackground: two rings and the discs on them (the Vita's, at the 3DS's scale)
+    if (T().slant) { // UIBackground: two rings and the discs on them (the Vita's, at the 3DS's scale); MAIN MENU's yellow
         (void)width;
-        const u32 r1 = Hex(0x2444B0), r2 = Hex(0x203CA4);
+        const bool menu = T().slant == 3;
+        const u32 r1 = Hex(menu ? 0xF08C18 : 0x2444B0), r2 = Hex(menu ? 0x80A0B0 : 0x203CA4);
         const float cx = 160, cy = 120 + top / 2;
         Ring(cx, cy, 102, 95, r1);
         Ring(cx, cy, 130, 123, r2);
@@ -1419,6 +1435,8 @@ static void StatBox(int i, float x, float y, float w, float h, const char *label
     Text(value, x + w - 8, y + 15, 0.85f, valueCol, C2D_AlignRight, 0.32f);
 }
 
+static void Tail(const char *s, float x, float y, float scale, u32 align);
+
 static void DrawGameTab()
 {
     PortGameInfo gi;
@@ -1434,9 +1452,12 @@ static void DrawGameTab()
     snprintf(line, sizeof(line), "%s", scene);
     for (char *c = line; *c; ++c)
         *c = (char)toupper((unsigned char)*c);
+    Tail(line, 10, y, 0.62f, 0);
     Text(line, 10, y, 0.62f, T().accent);
     static const char *const kModes[] = { "MANIA MODE", "ENCORE MODE", "TIME ATTACK", "COMPETITION" };
-    Text(gi.gameMode >= 0 && gi.gameMode < 4 ? Tr(kModes[gi.gameMode]) : "", W - 10, y + 3, 0.45f, T().dim, C2D_AlignRight);
+    const char *mode = gi.gameMode >= 0 && gi.gameMode < 4 ? Tr(kModes[gi.gameMode]) : "";
+    Tail(mode, W - 10, y + 3, 0.45f, C2D_AlignRight);
+    Text(mode, W - 10, y + 3, 0.45f, T().dim, C2D_AlignRight);
     y += 20;
 
     // Who
@@ -1445,11 +1466,13 @@ static void DrawGameTab()
         snprintf(line, sizeof(line), "%s & %s", lead, side);
     else
         snprintf(line, sizeof(line), "%s", lead ? lead : ""); // nobody (the title screen): nothing
+    Tail(line, 10, y, 0.5f, 0);
     Text(line, 10, y, 0.5f, Rgb(100, 220, 255));
     if (gi.saveSlot >= 0)
         snprintf(line, sizeof(line), "%s %d", Tr("SAVE"), gi.saveSlot + 1);
     else
         snprintf(line, sizeof(line), "%s", Tr("NO SAVE"));
+    Tail(line, W - 10, y + 1, 0.45f, C2D_AlignRight);
     Text(line, W - 10, y + 1, 0.45f, T().dim, C2D_AlignRight);
     y += 20;
 
@@ -1528,6 +1551,7 @@ static void DrawGameTab()
     }
 
     // Chaos emeralds of the save, in the game's order
+    Tail(Tr("EMERALDS"), 10, y + 3, 0.42f, 0);
     Text(Tr("EMERALDS"), 10, y + 3, 0.42f, T().dim);
     static const u32 kEmerald[7] = { Rgb(60, 200, 90),  Rgb(240, 210, 60), Rgb(70, 120, 240), Rgb(170, 90, 220),
                                      Rgb(190, 195, 205), Rgb(80, 220, 230), Rgb(235, 70, 70) };
@@ -2373,6 +2397,19 @@ static float DlgText(const Dlg &d, const char *s, float y, float scale, u32 col,
     return y;
 }
 
+// THEME MAIN MENU: a line of text on the yellow, over a black slanted tail from the side of the screen it is on
+// (the Vita's TailText); nothing in the other themes
+static void Tail(const char *s, float x, float y, float scale, u32 align = 0)
+{
+    if (T().slant != 3 || !s || !s[0])
+        return;
+    const float tw = SysTextWAt(s, scale), h = 30 * scale + 4, top = y - 1;
+    if (align & C2D_AlignRight)
+        SlantShape(x - tw - 10, top, W - (x - tw - 10) + h, h, h, Rgb(0, 0, 0), 0.06f);
+    else
+        SlantShape(-h, top, x + tw + 10 + h, h, h, Rgb(0, 0, 0), 0.06f);
+}
+
 // The middle of the blue between the rows y0 and y1
 static float DlgCentre(const Dlg &d, float y0, float y1)
 {
@@ -2687,7 +2724,9 @@ static void DrawAchievementsTab()
         sAchScroll = 0;
 
     // The list, under the header row (which covers what scrolls up past it)
-    for (int i = 0; i < n; ++i) {
+    if (T().slant == 3)
+        DrawDiagScreen(MSRC_ACH, ACH_TOP);
+    for (int i = 0; i < n && T().slant != 3; ++i) {
         const float y = ACH_TOP + 2 + i * ACH_ROW - sAchScroll;
         if (y + ACH_ROW < ACH_TOP || y > H)
             continue;
@@ -2703,7 +2742,7 @@ static void DrawAchievementsTab()
         TextFit(Tr(a.description.c_str()), 38, y + 16, 0.36f, got ? T().text : T().dim, W - 20 - 38 - 4, 0.33f);
     }
     // Scroll bar
-    if (AchMaxScroll() > 0) {
+    if (AchMaxScroll() > 0 && T().slant != 3) {
         const float view = H - ACH_TOP, total = view + AchMaxScroll(), thumb = view * view / total;
         C2D_DrawRectSolid(W - 8, ACH_TOP, 0.4f, 4, view, T().tabOffFill);
         C2D_DrawRectSolid(W - 8, ACH_TOP + (view - thumb) * sAchScroll / AchMaxScroll(), 0.41f, 4, thumb,
@@ -2716,6 +2755,10 @@ static void DrawAchievementsTab()
     for (int i = 0; i < n; ++i)
         got += achievementList[i].achieved ? 1 : 0;
     snprintf(line, sizeof(line), "%d/%d", got, n);
+    if (T().slant == 3) { // MAIN MENU: the count and the word on one black tail
+        const float a = SysTextWAt(line, 0.7f), b = SysTextWAt(Tr("UNLOCKED"), 0.36f);
+        SlantShape(-30, HEADER_H + 3, 10 + (a > b ? a : b) + 40, 30, 30, Rgb(0, 0, 0), 0.54f);
+    }
     Text(line, 10, HEADER_H + 5, 0.7f, T().accent, 0, 0.55f);
     Text(Tr("UNLOCKED"), 10, HEADER_H + 22, 0.36f, T().dim, 0, 0.55f);
     static const char *const kNotice[3] = { "OFF", "TOP", "BOTTOM" };
@@ -2785,6 +2828,10 @@ static int AchInput(u32 held, u32 down, const touchPosition &t)
             }
             return -1;
         }
+    }
+    if (T().slant == 3)
+        return DiagInput(MSRC_ACH, held, down, t, ACH_TOP);
+    if (down & KEY_TOUCH) {
         sAchTouchY = sAchTouchStart = t.py;
         sAchDragging = false;
         sAchBar      = t.px >= W - 20 && AchMaxScroll() > 0;
@@ -2879,7 +2926,7 @@ static void DrawDebugTab()
     }
 
     // The information's cover, then the information over it
-    C2D_DrawRectSolid(0, VIEW_TOP, 0.4f, W, sInfoH, T().bg);
+    C2D_DrawRectSolid(0, VIEW_TOP, 0.4f, W, sInfoH, T().slant == 3 ? Rgb(0, 0, 0) : T().bg); // MAIN MENU: black under the numbers
     sInfoH = DrawInfo(VIEW_TOP) + 2;
 }
 
@@ -2965,7 +3012,9 @@ static void DrawStagePicker()
     if (sPickScroll < 0)
         sPickScroll = 0;
     const int n = PickCount();
-    for (int i = 0; i < n; ++i) {
+    if (T().slant == 3)
+        DrawDiagScreen(MSRC_PICK, PICK_TOP);
+    for (int i = 0; i < n && T().slant != 3; ++i) {
         float x, y;
         PickRowRect(i, &x, &y);
         if (y + PICK_ROW < PICK_TOP || y > H)
@@ -2977,7 +3026,7 @@ static void DrawStagePicker()
         PickLabel(i, line, sizeof(line));
         TextFit(line, x + 6, y + 3, 0.42f, here ? T().accent : T().text, PICK_W - 10, 0.33f);
     }
-    if (PickMaxScroll() > 0) {
+    if (PickMaxScroll() > 0 && T().slant != 3) {
         const float view = H - PICK_TOP, total = view + PickMaxScroll(), thumb = view * view / total;
         C2D_DrawRectSolid(W - 7, PICK_TOP, 0.4f, 4, view, T().tabOffFill);
         C2D_DrawRectSolid(W - 7, PICK_TOP + (view - thumb) * sPickScroll / PickMaxScroll(), 0.41f, 4, thumb,
@@ -2985,10 +3034,31 @@ static void DrawStagePicker()
     }
     // Header row, over what scrolls up past it: the title, BACK (in a category) and CLOSE
     C2D_DrawRectSolid(0, HEADER_H, 0.5f, W, PICK_TOP - HEADER_H, T().bg);
-    Text(sPick == 1 ? Tr("STAGES") : sceneInfo.listCategory[sPickCat].name, 10, HEADER_H + 7, 0.5f, T().accent, 0, 0.55f);
+    const char *pickTitle = sPick == 1 ? Tr("STAGES") : sceneInfo.listCategory[sPickCat].name;
+    if (T().slant == 3)
+        SlantShape(-30, HEADER_H + 3, 10 + SysTextWAt(pickTitle, 0.5f) + 40, 24, 24, Rgb(0, 0, 0), 0.54f);
+    Text(pickTitle, 10, HEADER_H + 7, 0.5f, T().accent, 0, 0.55f);
     if (sPick == 2)
         Button(W - 2 * PICK_BTN_W - 10, HEADER_H + 3, PICK_BTN_W, 24, "BACK", sPressed == 200, T().cellEdge, T().text, 0.55f);
     Button(W - PICK_BTN_W - 6, HEADER_H + 3, PICK_BTN_W, 24, "CLOSE", sPressed == 201, T().cellEdge, T().text, 0.55f);
+}
+
+// A row chosen: a category opens, a scene loads
+static void PickChoose(int row)
+{
+    if (sPick == 1) {
+        sPick       = 2;
+        sPickCat    = row;
+        sPickScroll = 0;
+        DiagReset();
+        return;
+    }
+    const int scenes = sceneInfo.listCategory[sPickCat].sceneCount;
+    if (row >= scenes)
+        Port::PlayIntro(row > scenes);
+    else
+        Port::LoadScene(sPickCat, row);
+    sPick = 0;
 }
 
 // Touch on the list; returns what is pressed, for the highlight.
@@ -2999,6 +3069,7 @@ static int PickInput(u32 held, u32 down, const touchPosition &t)
             if (sPick == 2 && Inside(t.px, t.py, W - 2 * PICK_BTN_W - 10, HEADER_H + 3, PICK_BTN_W, 24)) {
                 sPick       = 1;
                 sPickScroll = 0;
+                DiagReset(sPickCat); // MAIN MENU: back on the category
                 sDirty      = true;
                 return 200;
             }
@@ -3009,6 +3080,10 @@ static int PickInput(u32 held, u32 down, const touchPosition &t)
             }
             return -1;
         }
+    }
+    if (T().slant == 3)
+        return DiagInput(MSRC_PICK, held, down, t, PICK_TOP);
+    if (down & KEY_TOUCH) {
         sPickTouchX = t.px;
         sPickTouchY = sPickTouchStart = t.py;
         sPickDrag   = false;
@@ -3032,21 +3107,8 @@ static int PickInput(u32 held, u32 down, const touchPosition &t)
                 row = i;
         }
     if (!(held & KEY_TOUCH) && sPickTouchY >= 0) { // released
-        if (row >= 0) {
-            if (sPick == 1) {
-                sPick       = 2;
-                sPickCat    = row;
-                sPickScroll = 0;
-            }
-            else {
-                const int scenes = sceneInfo.listCategory[sPickCat].sceneCount;
-                if (row >= scenes)
-                    Port::PlayIntro(row > scenes);
-                else
-                    Port::LoadScene(sPickCat, row);
-                sPick = 0;
-            }
-        }
+        if (row >= 0)
+            PickChoose(row);
         sPickTouchY = -1;
         sPickDrag   = false;
         sDirty      = true;
@@ -3108,6 +3170,7 @@ static void ExtrasTap(int i)
         case EXT_STAGES:
             sPick       = 1;
             sPickScroll = 0;
+            DiagReset();
             break;
         default: return;
     }
@@ -3123,7 +3186,6 @@ static void ExtrasTap(int i)
 
 static bool ManiaList() { return T().slant && sGameFont; }
 
-enum { MSRC_OPTIONS, MSRC_EXTRAS, MSRC_COUNT };
 enum { ML_HIT = 600, ML_UP = 590, ML_DOWN = 591 };
 enum { ML_ARROW_GAP = 5 };
 // THEME MANIA MENU: wide rows under UIHeading, the label at the bottom; THEME PAUSE: narrower rows down the right, each
@@ -3149,17 +3211,45 @@ struct ManiaItem {
     const char *name, *help;
     char value[32];
     int count; // >= 2: a choice (arrows when chosen); 0: an action; 1: a state
+    int mark = -1; // an achievement's ring: 0 locked, 1 unlocked
+    bool here = false; // EXTRAS > STAGES: the scene being played
+    char nameBuf[96];
 };
 static int sMlSel[MSRC_COUNT], sMlScroll[MSRC_COUNT], sMlVisible = 5;
 static int sMlTouchRow = -1, sMlTouchY, sMlTouchStart, sMlTouchScroll;
 static bool sMlDragging, sMlBack;
 
 static int MlSource() { return Port::tab == TAB_EXTRAS ? MSRC_EXTRAS : MSRC_OPTIONS; }
-static int MlCount(int src) { return src == MSRC_EXTRAS ? (int)EXT_COUNT : (int)OPT_COUNT; }
+static int MlCount(int src)
+{
+    return src == MSRC_ACH ? AchCount() : src == MSRC_PICK ? PickCount() : src == MSRC_EXTRAS ? (int)EXT_COUNT : (int)OPT_COUNT;
+}
 
 static void MlItem(int src, int r, ManiaItem *it)
 {
     it->value[0] = 0;
+    it->mark     = -1;
+    it->here     = false;
+    if (src == MSRC_ACH) {
+        const AchievementInfo &a = achievementList[r];
+        it->name                 = a.name.c_str();
+        it->help                 = Tr(a.description.c_str());
+        it->count                = 0;
+        it->mark                 = a.achieved ? 1 : 0;
+        AchDateText(r, it->value, sizeof(it->value));
+        if (!it->value[0])
+            snprintf(it->value, sizeof(it->value), "%s", Tr(a.achieved ? "UNLOCKED" : "LOCKED"));
+        return;
+    }
+    if (src == MSRC_PICK) {
+        PickLabel(r, it->nameBuf, sizeof(it->nameBuf));
+        it->name  = it->nameBuf;
+        it->help  = "";
+        it->count = 0;
+        it->here  = sPick == 2 && sceneInfo.activeCategory == sPickCat
+                   && sceneInfo.listPos == sceneInfo.listCategory[sPickCat].sceneOffsetStart + r;
+        return;
+    }
     if (src == MSRC_EXTRAS) {
         const bool on = r == EXT_IMMORTAL ? Port::immortal : r == EXT_AIRJUMP ? Port::airJump : false;
         it->name      = Tr(kExtName[r]);
@@ -3180,6 +3270,14 @@ static void MlItem(int src, int r, ManiaItem *it)
 // The chosen row changed: forward, or back (a choice of n goes n - 1 steps forward)
 static void MlStep(int src, int r, int dir)
 {
+    if (src == MSRC_ACH) {
+        sAchDetail = r;
+        return;
+    }
+    if (src == MSRC_PICK) {
+        PickChoose(r);
+        return;
+    }
     if (src == MSRC_EXTRAS) {
         ExtrasTap(r);
         return;
@@ -3256,7 +3354,8 @@ static void DrawMenuArt(int id, float cx, float cy, float z)
 static void DrawManiaHeading(int heading)
 {
     const ArtFrame &bar = sMenuArt[MART_HEADBAR];
-    const float bx = 4, by = HEADER_H + 3;
+    const bool menu     = T().slant == 3; // MAIN MENU: the bar in the middle
+    const float bx = menu ? (W - (bar.w ? bar.w : 214)) / 2.0f : 4, by = HEADER_H + 3;
     if (bar.w)
         C2D_DrawImageAt(bar.img, bx, by, 0.3f, NULL, 1, 1);
     else
@@ -3266,6 +3365,8 @@ static void DrawManiaHeading(int heading)
         DrawMenuArt(MART_HEADING + heading, cx, cy, 0.31f);
     else
         GameText(heading ? "EXTRAS" : "OPTIONS", cx, cy, GS_MEDIUM, MlAccent(), C2D_AlignCenter, 0.31f);
+    if (menu)
+        return;
     GameText("SONIC MANIA 3DS", W - 8, by + 10, GS_SMALLFONT, MlDim(), C2D_AlignRight, 0.31f);
     char ver[32]; // the version without the build's commit
     snprintf(ver, sizeof(ver), "V%s", PORT_VERSION_LABEL);
@@ -3357,8 +3458,190 @@ static void MlValueSpan(const ManiaItem &it, int k, float *vcx, float *vw)
     *vcx           = L.pause ? RowX(L, k) + L.w - SlantLean(L.row) / 2 - 22 - *vw / 2 : L.x + L.w * 3 / 4.0f;
 }
 
+// ---- THEME MAIN MENU's lists: the rows down a diagonal (each a row lower and as far to the left, their slanted ends
+// in a line), the chosen one always at the same place, the list gliding to it; the chosen button's bounce and the colour
+// behind it (UIButton_State_HandleButtonEnter / Leave), in the game's pixels at about the 3DS's scale
+enum { DG_H = 28, DG_STEP = 36, DG_W = 224, DG_X = 64, DG_Y = HEADER_H + 72 };
+struct MenuAnim {
+    int src = -1, cur = -1, prev = -1;
+    float off = 0, vel = 0, text = 0, tvel = 0; // the chosen one: its button and its text
+    bool moving = false, tmoving = false;       // (a speed passes through 0 at the top of the bounce)
+    float prevOff = 0, prevText = 0;            // the one left: back a pixel a frame
+    float pos = 0;                              // the list's place, in rows
+    u64 last = 0;
+};
+static MenuAnim sMenuAnim;
+
+static void MenuAnimStep(int src, int sel)
+{
+    MenuAnim &a   = sMenuAnim;
+    const u64 now = svcGetSystemTick(), frame = SYSCLOCK_ARM11 / 60;
+    if (a.src != src) {
+        a      = MenuAnim();
+        a.src  = src;
+        a.pos  = (float)sel;
+        a.last = now;
+    }
+    if (a.cur != sel) {
+        a.prev = a.cur, a.prevOff = a.off, a.prevText = a.text;
+        a.cur = sel, a.off = 0, a.vel = -2, a.text = 0, a.tvel = -2, a.moving = a.tmoving = true;
+        if (a.pos == (float)a.prev || a.prev < 0)
+            a.last = now; // still since the last redraw (a few a second): the bounce starts now, not done at once
+    }
+    int steps = (int)((now - a.last) / frame);
+    a.last += (u64)steps * frame;
+    if (steps > 30)
+        steps = 30;
+    for (; steps > 0; --steps) {
+        if (a.tmoving) {
+            a.tvel += 0.25f, a.text += a.tvel;
+            if (a.text >= 0 && a.tvel > 0)
+                a.text = 0, a.tvel = 0, a.tmoving = false;
+        }
+        if (a.moving) {
+            a.vel += 0.28125f, a.off += a.vel;
+            if (a.off >= -2 && a.vel > 0)
+                a.off = -2, a.vel = 0, a.moving = false;
+        }
+        a.prevOff  = a.prevOff < -1 ? a.prevOff + 1 : a.prevOff > 1 ? a.prevOff - 1 : 0;
+        a.prevText = a.prevText < -1 ? a.prevText + 1 : a.prevText > 1 ? a.prevText - 1 : 0;
+        a.pos += (sel - a.pos) * 0.25f;
+        if (fabsf(sel - a.pos) < 0.01f)
+            a.pos = (float)sel;
+    }
+}
+
+static bool MenuAnimating()
+{
+    const MenuAnim &a = sMenuAnim;
+    return T().slant == 3 && a.src >= 0 && (a.moving || a.tmoving || a.prevOff != 0 || a.prevText != 0 || a.pos != (float)a.cur);
+}
+
+static void DiagReset(int sel)
+{
+    sMlSel[MSRC_PICK] = sel;
+    sMenuAnim.src     = -1; // another list: no glide from the last one
+}
+
+static void DiagRow(int r, float *x, float *y)
+{
+    const float k = (r - sMenuAnim.pos) * DG_STEP;
+    *x = DG_X - k, *y = DG_Y + k;
+}
+
+static void ScissorOff();
+
+// The rows between clipTop and the label (clipBottom)
+static void DrawDiagList(int src, float clipTop, float clipBottom)
+{
+    const int n = MlCount(src);
+    if (sMlSel[src] >= n)
+        sMlSel[src] = n ? n - 1 : 0;
+    const int sel = sMlSel[src];
+    MenuAnimStep(src, sel);
+    const MenuAnim &a = sMenuAnim;
+    const float lean = SlantLean(DG_H), scale = 1.5f;
+    const bool sys   = src == MSRC_ACH || src == MSRC_PICK; // names in the system font (small letters, accents)
+    C2D_Flush();
+    C3D_SetScissor(GPU_SCISSOR_NORMAL, (u32)(H - clipBottom), 0, (u32)(H - clipTop), W); // (the screen's rows upside down)
+    for (int r = (int)floorf(a.pos) - 5; r <= (int)ceilf(a.pos) + 5; ++r) {
+        if (r < 0 || r >= n)
+            continue;
+        float bx, by;
+        DiagRow(r, &bx, &by);
+        if (by + DG_H < clipTop || by > clipBottom)
+            continue;
+        ManiaItem it;
+        MlItem(src, r, &it);
+        const bool on = r == sel, pressed = sPressed == ML_HIT + r;
+        const float off = r == a.cur ? a.off : r == a.prev ? a.prevOff : 0, txt = r == a.cur ? a.text : r == a.prev ? a.prevText : 0;
+        const float d = roundf(-off * scale);
+        // UIButton_Draw: the colour behind moved down-right by the bounce, the black body up-left by as much
+        if (d)
+            SlantShape(bx + d, by + d, DG_W, DG_H, lean, pressed ? Hex(0xE0B0E0) : MlPulse(), 0.3f);
+        SlantShape(bx - d, by - d, DG_W, DG_H, lean, Rgb(0, 0, 0), 0.31f);
+        const float x = bx - d, y = by - d, cy = y + DG_H / 2.0f + roundf(txt * scale);
+        sShear = { true, x, y, DG_W, DG_H, lean };
+        float tx = x + lean / 2 + 6;
+        if (it.mark >= 0) {
+            DrawAchMark(tx + 7 + ShearDx(tx + 7, cy), cy, 1, it.mark != 0, 0.32f);
+            tx += 18;
+        }
+        if (tx + ShearDx(tx, cy) < 8) // a row gone out at the left: its name stays on the screen
+            tx = 8 - ShearDx(tx, cy);
+        if (sys) { // the name, and the value under it in small letters
+            const float right = x + DG_W - lean / 2 - 6;
+            TextFit(it.name, tx, cy - (it.value[0] ? 12 : 8), 0.45f, it.here ? MlAccent() : kMlText, right - tx, 0.32f);
+            if (it.value[0])
+                TextFit(it.value, tx, cy + 1, 0.36f, it.mark > 0 ? MlAccent() : MlDim(), right - tx, 0.32f);
+            if (on)
+                DrawMenuArt(MART_ARROW + 1, right - 4 + ShearDx(right - 4, cy), cy, 0.33f);
+        }
+        else
+            GameText(it.name, tx, cy, GS_SLIM, kMlText, 0, 0.32f);
+        if (!sys && (it.value[0] || on)) {
+            const float vw = it.value[0] ? GameTextW(it.value, GS_LETTERS) : 0, vcx = x + DG_W * 3 / 4.0f;
+            if (it.value[0])
+                GameText(it.value, vcx, cy, GS_LETTERS, on ? MlAccent() : MixC(MlAccent(), Hex(0x000000), 0.25f), C2D_AlignCenter, 0.32f);
+            if (on && it.count >= 2) {
+                DrawMenuArt(MART_ARROW, vcx - vw / 2 - 9 + ShearDx(vcx - vw / 2 - 9, cy), cy, 0.33f);
+                DrawMenuArt(MART_ARROW + 1, vcx + vw / 2 + 9 + ShearDx(vcx + vw / 2 + 9, cy), cy, 0.33f);
+            }
+            else if (on && it.count == 0)
+                DrawMenuArt(MART_ARROW + 1, vcx + (vw ? vw / 2 + 9 : 0) + ShearDx(vcx, cy), cy, 0.33f);
+        }
+        sShear.on = false;
+    }
+    ScissorOff();
+}
+
+// The row under a touch in the diagonal list, -1: none
+static int DiagHitAt(int src, int px, int py, float clipTop, float clipBottom)
+{
+    if (py < clipTop || py > clipBottom)
+        return -1;
+    const int n = MlCount(src);
+    for (int r = (int)floorf(sMenuAnim.pos) - 5; r <= (int)ceilf(sMenuAnim.pos) + 5; ++r) {
+        if (r < 0 || r >= n)
+            continue;
+        float bx, by;
+        DiagRow(r, &bx, &by);
+        if (py < by - 2 || py >= by + DG_H + 2)
+            continue;
+        const float d = SlantLean(DG_H) * (0.5f - (py - by) / DG_H); // along the slant
+        if (px >= bx + d - 4 && px < bx + d + DG_W + 4)
+            return ML_HIT + r;
+    }
+    return -1;
+}
+
+static float DiagClipBottom(int src)
+{
+    ManiaItem it;
+    MlItem(src, sMlSel[src], &it);
+    const float lh = DrawManiaLabel(it.help, true);
+    return H - 3 - lh - (lh ? 4 : 0);
+}
+
+// MAIN MENU: a list from clipTop down a diagonal, the chosen row's help under it
+static void DrawDiagScreen(int src, float clipTop)
+{
+    DrawDiagList(src, clipTop, DiagClipBottom(src));
+    if (src == MSRC_OPTIONS || src == MSRC_EXTRAS)
+        DrawManiaHeading(src == MSRC_EXTRAS ? 1 : 0);
+    if (!MlCount(src))
+        return;
+    ManiaItem it;
+    MlItem(src, sMlSel[src], &it);
+    DrawManiaLabel(it.help, false);
+}
+
 static void DrawManiaList()
 {
+    if (T().slant == 3) {
+        DrawDiagScreen(MlSource(), HEADER_H + 40);
+        return;
+    }
     const int src = MlSource(), n = MlCount(src);
     const MlLook L = Look();
     if (L.pause)
@@ -3419,9 +3702,62 @@ static int MlHitAt(int src, int px, int py)
 }
 
 // The touches of a list: returns what looks pressed
+// MAIN MENU's diagonal: a tap chooses a row (the list glides to it) or steps (opens) the chosen one; a drag up or down
+// goes through the rows. Returns what looks pressed.
+static int DiagInput(int src, u32 held, u32 down, const touchPosition &t, float clipTop)
+{
+    const int n = MlCount(src);
+    {
+        if (down & KEY_TOUCH) {
+            sMlTouchRow = n ? DiagHitAt(src, t.px, t.py, clipTop, DiagClipBottom(src)) : -1;
+            sMlTouchY = sMlTouchStart = t.py;
+            sMlTouchScroll            = sMlSel[src];
+            sMlDragging               = false;
+            sMlBack                   = false;
+            if (sMlTouchRow >= ML_HIT && sMlTouchRow - ML_HIT == sMlSel[src]) {
+                ManiaItem it;
+                MlItem(src, sMlSel[src], &it);
+                float bx, by;
+                DiagRow(sMlSel[src], &bx, &by);
+                const float vw = it.value[0] ? GameTextW(it.value, GS_LETTERS) : 0, vcx = bx + DG_W * 3 / 4.0f; // (the slant moves nothing at the middle row)
+                sMlBack = it.count >= 2 && t.px < vcx - vw / 2 + 2;
+            }
+        }
+        if ((held & KEY_TOUCH) && sMlTouchY >= 0) {
+            if (abs(t.py - sMlTouchStart) > 6)
+                sMlDragging = true;
+            if (sMlDragging) {
+                int to = sMlTouchScroll + (int)((sMlTouchStart - t.py) / DG_STEP);
+                to     = to < 0 ? 0 : to >= n ? n - 1 : to;
+                if (to != sMlSel[src])
+                    sMlSel[src] = to, sDirty = true;
+            }
+            sMlTouchY = t.py;
+            return sMlDragging ? -1 : sMlTouchRow;
+        }
+        if (!(held & KEY_TOUCH) && sMlTouchY >= 0) {
+            const int hit = sMlDragging ? -1 : sMlTouchRow;
+            if (hit >= ML_HIT && hit - ML_HIT < n) {
+                const int r = hit - ML_HIT;
+                if (r != sMlSel[src])
+                    sMlSel[src] = r;
+                else
+                    MlStep(src, r, sMlBack ? -1 : 1);
+                SaveAll();
+            }
+            sMlTouchY   = -1;
+            sMlDragging = false;
+            sDirty      = true;
+        }
+        return -1;
+    }
+}
+
 static int ManiaInput(u32 held, u32 down, const touchPosition &t)
 {
     const int src = MlSource(), n = MlCount(src);
+    if (T().slant == 3)
+        return DiagInput(src, held, down, t, HEADER_H + 40);
     if (down & KEY_TOUCH) {
         sMlTouchRow = MlHitAt(src, t.px, t.py);
         sMlTouchY = sMlTouchStart = t.py;
@@ -4369,7 +4705,7 @@ void BottomUi::Update()
         sPressed = hit;
         sDirty   = true;
     }
-    if (sRipple.on)
+    if (sRipple.on || MenuAnimating())
         sDirty = true; // a frame of the animation each pass while it runs
     (void)debugTab;
     const u64 now = svcGetSystemTick();
