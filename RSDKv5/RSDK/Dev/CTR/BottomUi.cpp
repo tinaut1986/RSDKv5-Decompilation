@@ -1037,7 +1037,7 @@ static void DrawGameTab()
     if (lead && side)
         snprintf(line, sizeof(line), "%s & %s", lead, side);
     else
-        snprintf(line, sizeof(line), "%s", lead ? lead : "-");
+        snprintf(line, sizeof(line), "%s", lead ? lead : ""); // nobody (the title screen): nothing
     Text(line, 10, y, 0.5f, Rgb(100, 220, 255));
     if (gi.saveSlot >= 0)
         snprintf(line, sizeof(line), "%s %d", Tr("SAVE"), gi.saveSlot + 1);
