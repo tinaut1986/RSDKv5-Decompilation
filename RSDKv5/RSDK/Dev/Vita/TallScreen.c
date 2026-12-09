@@ -159,6 +159,7 @@ static void Wide_UFO_Decoration_LateUpdate(void)
 
 void Port_SetLateUpdate(unsigned short classID, void (*lateUpdate)(void)); // Scene/Object.cpp
 void Port_SetDraw(unsigned short classID, void (*draw)(void));
+void Port_SetUpdate(unsigned short classID, void (*update)(void));
 int Port_TallBackgroundAnchor(void); // Scene/Scene.cpp
 
 static void FixDecorations(void)
@@ -194,6 +195,59 @@ static void FixParallaxSprites(void)
         Port_SetDraw(ParallaxSprite->classID, Tall_ParallaxSprite_Draw);
 }
 
+// ---- Mania Mode's intro over the sea (AIZSetup.c, AIZTornadoPath.c): two tests made for a 424-wide screen.
+// - AIZSetup_CutsceneSonic_EnterAIZ puts the camera at x = the screen's width every frame while the Tornado is left of
+//   it. The Tornado moves with the camera, so 960 wide the camera went back to 960 each frame and the intro stayed on
+//   the empty sea. The same step, at 424: the cutscene's state is swapped for it.
+// - AIZTornadoPath's HandleMoveSpeed has the camera follow the path once its x is at least the width: its Update sees a
+//   424-wide screen (nothing else there reads the width).
+
+static bool32 Wide_AIZSetup_CutsceneSonic_EnterAIZ(EntityCutsceneSeq *host)
+{
+    MANIA_GET_PLAYER(player1, player2, camera);
+    EntityAIZTornado *tornado = AIZSetup->tornado;
+
+    if (!host->timer) {
+        CutsceneSeq_LockAllPlayerControl();
+        player1->stateInput = StateMachine_None;
+    }
+    Zone->playerBoundActiveL[0] = false;
+
+    if (player2->classID == Player->classID)
+        player2->state = AIZSetup_PlayerState_Static;
+
+    const int32 width = ScreenInfo->size.x > 424 ? 424 : ScreenInfo->size.x;
+    if (tornado->position.x < width << 16)
+        camera->position.x = width << 16;
+
+    return tornado->disableInteractions;
+}
+
+static void Wide_AIZTornadoPath_Update(void)
+{
+    const int32 width = ScreenInfo->size.x;
+    if (width > 424)
+        ScreenInfo->size.x = 424;
+    AIZTornadoPath_Update();
+    ScreenInfo->size.x = width;
+}
+
+static void FixAIZIntro(void)
+{
+    if (AIZTornadoPath && AIZTornadoPath->classID)
+        Port_SetUpdate(AIZTornadoPath->classID, Wide_AIZTornadoPath_Update);
+    if (!AIZSetup || !AIZSetup->classID || !CutsceneSeq || !CutsceneSeq->classID)
+        return;
+    foreach_all(CutsceneSeq, seq)
+    {
+        if (seq->currentState == AIZSetup_CutsceneSonic_EnterAIZ)
+            seq->currentState = Wide_AIZSetup_CutsceneSonic_EnterAIZ;
+        for (int32 i = 0; i < 0x40; ++i)
+            if (seq->cutsceneStates[i] == AIZSetup_CutsceneSonic_EnterAIZ)
+                seq->cutsceneStates[i] = Wide_AIZSetup_CutsceneSonic_EnterAIZ;
+    }
+}
+
 // ----
 
 void PortGame_TallScreen(void)
@@ -201,6 +255,7 @@ void PortGame_TallScreen(void)
     FixCameras();
     FixDecorations();
     FixParallaxSprites();
+    FixAIZIntro();
 
     static const struct {
         void (*from)(ScanlineInfo *);
