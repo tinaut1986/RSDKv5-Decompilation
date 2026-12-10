@@ -11,6 +11,7 @@
 
 #if RETRO_PLATFORM == RETRO_VITA
 
+#include <algorithm>
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
@@ -122,22 +123,67 @@ const char *const kTileOpaqueF = "half4 main(float2 vUv : TEXCOORD0, half4 vColo
                                  "            uniform sampler2D tiles : TEXUNIT0, uniform sampler2D pal : TEXUNIT1, uniform sampler2D lines : TEXUNIT2) : COLOR\n"
                                  "{\n"
                                  "    float idx = tex2D(tiles, vUv * (1.0f / 1024.0f) + 0.5f / 1024.0f).x;\n" PALETTE_LOOKUP "}\n";
+// The same with the tileset's and the line bank's coordinates made by the vertex program (as kFlatV: reads the GPU
+// fetches before the fragment program runs); kTileF and kTileOpaqueF stay for "flatvert 0" (compare).
+const char *const kTileV = "void main(float3 aPos, float2 aUv, float4 aBounds, float4 aColor, uniform float4 uScreen,\n"
+                           "          out float4 oPos : POSITION, out float2 oTile : TEXCOORD0, out float4 oBounds : TEXCOORD1,\n"
+                           "          out half4 oColor : TEXCOORD2, out float2 oLine : TEXCOORD3)\n"
+                           "{\n"
+                           "    oPos    = float4(aPos.x * uScreen.x + uScreen.z, aPos.y * uScreen.y + uScreen.w, aPos.z, 1.0f);\n"
+                           "    oTile   = aUv * (1.0f / 1024.0f) + 0.5f / 1024.0f;\n"
+                           "    oBounds = aBounds;\n"
+                           "    oColor  = (half4)aColor;\n"
+                           "    oLine   = float2(aPos.y * (1.0f / 1024.0f), 0.5f);\n"
+                           "}\n";
+#define TILE_SOURCE                                                                                                                                  \
+    "half4 main(float2 vTile : TEXCOORD0, half4 vColor : TEXCOORD2, float2 vLine : TEXCOORD3,\n"                                                 \
+    "            uniform sampler2D tiles : TEXUNIT0, uniform sampler2D pal : TEXUNIT1, uniform sampler2D lines : TEXUNIT2) : COLOR\n"            \
+    "{\n"                                                                                                                                          \
+    "    float idx = tex2D(tiles, vTile).x;\n"                                                                                                     \
+    "    float bank = tex2D(lines, vLine).x;\n"
 
 // Rotozoom lines from the layer's flat window (FlatWin): the layer pixel's index in a repeating texture (uWin.xy: one
 // over its size), whose size divides the map's, so the map's wrap comes with the texture's.
-const char *const kFlatF = "half4 main(float2 vUv : TEXCOORD0, half4 vColor : TEXCOORD2, float vY : TEXCOORD3,\n"
-                           "            uniform sampler2D win : TEXUNIT0, uniform sampler2D pal : TEXUNIT1, uniform sampler2D lines : TEXUNIT2,\n"
-                           "            uniform float4 uWin) : COLOR\n"
+// The window's and the line bank's texture coordinates are made by the vertex program (kFlatV), so both reads take an
+// unchanged varying and the GPU fetches them before the program runs (a coordinate worked out in the fragment program
+// makes a dependent read: the window read waited on the floor arithmetic, the palette read waits on both). The point
+// filter floors the window coordinate as the layer program's floor did; 1/64 texel keeps an integer from rounding down.
+const char *const kFlatV = "void main(float3 aPos, float2 aUv, float4 aBounds, float4 aColor, uniform float4 uScreen, uniform float4 uWinV,\n"
+                           "          out float4 oPos : POSITION, out float2 oWin : TEXCOORD0, out float4 oBounds : TEXCOORD1,\n"
+                           "          out half4 oColor : TEXCOORD2, out float2 oLine : TEXCOORD3)\n"
                            "{\n"
-                           "    float idx = tex2D(win, (floor(vUv + 1.0f / 128.0f) + 0.5f) * uWin.xy).x;\n"
-                           "    if (idx < 0.5f / 255.0f)\n"
-                           "        discard;\n" PALETTE_LOOKUP "}\n";
+                           "    oPos    = float4(aPos.x * uScreen.x + uScreen.z, aPos.y * uScreen.y + uScreen.w, aPos.z, 1.0f);\n"
+                           "    oWin    = (aUv + 1.0f / 64.0f) * uWinV.xy;\n"
+                           "    oBounds = aBounds;\n"
+                           "    oColor  = (half4)aColor;\n"
+                           "    oLine   = float2(aPos.y * (1.0f / 1024.0f), 0.5f);\n"
+                           "}\n";
+#define FLAT_SOURCE                                                                                                                                  \
+    "half4 main(float2 vWin : TEXCOORD0, half4 vColor : TEXCOORD2, float2 vLine : TEXCOORD3,\n"                                                  \
+    "            uniform sampler2D win : TEXUNIT0, uniform sampler2D pal : TEXUNIT1, uniform sampler2D lines : TEXUNIT2) : COLOR\n"              \
+    "{\n"                                                                                                                                          \
+    "    float idx = tex2D(win, vWin).x;\n"                                                                                                        \
+    "    float bank = tex2D(lines, vLine).x;\n"
+#define FLAT_PALETTE                                                                                                                                 \
+    "    half4 c = tex2D(pal, float2(idx * (255.0f / 256.0f) + 0.5f / 256.0f, bank * (255.0f / 8.0f) + 0.5f / 8.0f));\n"                           \
+    "    return half4(abs((1 - vColor.rgb) - c.rgb), vColor.a);\n"                                                                              \
+    "}\n"
+const char *const kFlatF = FLAT_SOURCE "    if (idx < 0.5f / 255.0f)\n"
+                                       "        discard;\n" FLAT_PALETTE;
 // The same without discard: an opaque rotozoom layer in a depth frame's first pass (RotoOpaque)
-const char *const kFlatOpaqueF = "half4 main(float2 vUv : TEXCOORD0, half4 vColor : TEXCOORD2, float vY : TEXCOORD3,\n"
-                                 "            uniform sampler2D win : TEXUNIT0, uniform sampler2D pal : TEXUNIT1, uniform sampler2D lines : TEXUNIT2,\n"
-                                 "            uniform float4 uWin) : COLOR\n"
-                                 "{\n"
-                                 "    float idx = tex2D(win, (floor(vUv + 1.0f / 128.0f) + 0.5f) * uWin.xy).x;\n" PALETTE_LOOKUP "}\n";
+const char *const kFlatOpaqueF = FLAT_SOURCE FLAT_PALETTE;
+// (dev, "flatvert 0": the coordinates worked out in the fragment program, as before)
+const char *const kFlatOldF = "half4 main(float2 vUv : TEXCOORD0, half4 vColor : TEXCOORD2, float vY : TEXCOORD3,\n"
+                              "            uniform sampler2D win : TEXUNIT0, uniform sampler2D pal : TEXUNIT1, uniform sampler2D lines : TEXUNIT2,\n"
+                              "            uniform float4 uWin) : COLOR\n"
+                              "{\n"
+                              "    float idx = tex2D(win, (floor(vUv + 1.0f / 128.0f) + 0.5f) * uWin.xy).x;\n"
+                              "    if (idx < 0.5f / 255.0f)\n"
+                              "        discard;\n" PALETTE_LOOKUP "}\n";
+
+const char *const kTileVF       = TILE_SOURCE "    if (idx < 0.5f / 255.0f)\n"
+                                              "        discard;\n" FLAT_PALETTE;
+const char *const kTileOpaqueVF = TILE_SOURCE FLAT_PALETTE;
 
 // Deformed sprites (DrawDeformedSprite: the special stages' plasma) as one box: each screen line's source position and
 // step (ScanlineInfo position and deform, in pixels) come from `scan`, four rows of one texel a line; vUv.x is the
@@ -199,14 +245,16 @@ const char *const kPictureTintF = "half4 main(float2 vUv : TEXCOORD0, uniform sa
                                   "    return half4(o.rgb, 1.0f);\n"
                                   "}\n";
 
+Gxm::Program sFlatOld, sTileV, sTileOpaqueV;
 Gxm::Program sSheet, sLayer, sColor, sPictureCmp, sLayerOpaque, sPictureTint, sTile, sTileOpaqueProg, sFlatProg, sFlatOpaqueProg, sDeformProg, sDeformSolidProg;
 struct Params {
-    const SceGxmProgramParameter *screen, *a, *b, *mask;
-} sSheetP, sLayerP, sColorP, sPictureCmpP, sLayerOpaqueP, sPictureTintP, sTileP, sTileOpaqueProgP, sFlatProgP, sFlatOpaqueProgP, sDeformProgP, sDeformSolidProgP;
+    const SceGxmProgramParameter *screen, *a, *b, *mask, *vert; // (vert: a vertex uniform, set from the batch's uniA)
+} sFlatOldP, sTileVP, sTileOpaqueVP, sSheetP, sLayerP, sColorP, sPictureCmpP, sLayerOpaqueP, sPictureTintP, sTileP, sTileOpaqueProgP, sFlatProgP, sFlatOpaqueProgP, sDeformProgP, sDeformSolidProgP;
 bool sDeformReady; // the deformed sprites' program compiled (else they draw as a box a line)
 bool sDeformSolidReady; // and the one without transparent pixels
 bool sFlatOpaqueReady; // its variant without discard (opaque rotozoom layers in a depth frame's first pass)
 bool sFlatReady; // the flat window program compiled (else rotozoom layers draw with the layer program)
+bool sTileVReady; // the tile programs with vertex-made coordinates (kTileV)
 bool sTileReady; // both tile programs compiled (else the layers draw as layer boxes)
 bool sTintReady;      // the tint program compiled (else tint frames go to the software renderer)
 bool sPictureStale;   // something was drawn since the picture was last in memory (a tint draw must close the scene)
@@ -227,6 +275,9 @@ const Params &ParamsOf(const Gxm::Program *program)
            : program == &sTile        ? sTileP
            : program == &sTileOpaqueProg ? sTileOpaqueProgP
            : program == &sFlatProg       ? sFlatProgP
+           : program == &sFlatOld        ? sFlatOldP
+           : program == &sTileV          ? sTileVP
+           : program == &sTileOpaqueV    ? sTileOpaqueVP
            : program == &sFlatOpaqueProg ? sFlatOpaqueProgP
            : program == &sDeformProg     ? sDeformProgP
            : program == &sDeformSolidProg ? sDeformSolidProgP
@@ -342,6 +393,8 @@ void CopyTile(uint8 *dst, unsigned t)
 
 // Base tiles without a transparent pixel (index 0), whatever the flip; brought up to date with the tileset.
 uint8 sTileOpaque[TILE_COUNT];
+uint8 sTileSolid[TILE_COUNT]; // the one palette index of a tile of a single colour, 0 for the others
+uint8 sTileClear[TILE_COUNT]; // base tiles with no pixel but index 0
 uint32 sOpaqueDirty[TILE_COUNT / 32];
 
 // Rotozoom layers with no transparent pixel anywhere in their map (an empty entry reads tile 0xFFF, as the software
@@ -357,16 +410,21 @@ struct RotoOpacity {
 };
 RotoOpacity sRotoOpacity[LAYER_COUNT];
 
+void BlocksStale(int32 layer, int32 lo, int32 hi);
+
 void RotoRowsChanged(int32 layer, int32 lo, int32 hi)
 {
     RotoOpacity &o = sRotoOpacity[layer];
     o.dirtyLo      = lo < o.dirtyLo ? lo : o.dirtyLo;
     o.dirtyHi      = hi > o.dirtyHi ? hi : o.dirtyHi;
+    BlocksStale(layer, lo, hi);
 }
+
 
 void RotoTilesChanged()
 {
     for (RotoOpacity &o : sRotoOpacity) o.dirtyLo = 0, o.dirtyHi = o.rows;
+    for (int32 l = 0; l < LAYER_COUNT; ++l) BlocksStale(l, 0, 1 << 30);
 }
 
 void UpdateTileOpacity()
@@ -377,9 +435,19 @@ void UpdateTileOpacity()
         while (bits) {
             const unsigned t = i * 32 + __builtin_ctz(bits);
             bits &= bits - 1;
-            const uint8 opaque = !memchr(&tilesetPixels[t * TILE_DATASIZE], 0, TILE_DATASIZE);
+            const uint8 *px    = &tilesetPixels[t * TILE_DATASIZE];
+            const uint8 opaque = !memchr(px, 0, TILE_DATASIZE);
             changed |= opaque != sTileOpaque[t];
             sTileOpaque[t] = opaque;
+            uint8 solid    = px[0];
+            for (int32 k = 1; k < TILE_DATASIZE && solid; ++k)
+                if (px[k] != solid)
+                    solid = 0;
+            sTileSolid[t] = solid;
+            uint8 clear   = 1;
+            for (int32 k = 0; k < TILE_DATASIZE && clear; ++k)
+                clear = px[k] == 0;
+            sTileClear[t] = clear;
         }
         sOpaqueDirty[i] = 0;
     }
@@ -716,6 +784,8 @@ int32 sSpanMode;
 
 SceGxmTexture *sPalTex;  // the palette of the commands being emitted
 SceGxmTexture *sLineTex; // their line banks
+const uint16 (*sPalData)[256]; // what those two hold (the stream's own copies; colour boxes resolve the colour here)
+const uint8 *sLineData;
 SceGxmTexture *sTilesTex;
 
 bool SameBatch(const Batch &b)
@@ -736,6 +806,8 @@ void DrawBatch(SceGxmContext *ctx, Gxm::Program *program, Gxm::Blend blend, unsi
     sceGxmReserveVertexDefaultUniformBuffer(ctx, &buffer);
     const float screen[4] = { 2.0f / sGameW, -2.0f / sGameH, -1.0f, 1.0f };
     sceGxmSetUniformDataF(buffer, p.screen, 0, 4, screen);
+    if (p.vert)
+        sceGxmSetUniformDataF(buffer, p.vert, 0, 4, sBatch.uniA);
     if (p.a || p.b || p.mask) {
         sceGxmReserveFragmentDefaultUniformBuffer(ctx, &buffer);
         if (p.a)
@@ -912,7 +984,7 @@ void Box(const Batch &b, float x0, float y0, float x1, float y1, const int16 *cl
     // the source value at the (first) picture pixel's centre is the value of its integer position: the corner reads half
     // a picture pixel back. The tile programs round to the nearest texel instead of flooring: theirs reads half a game
     // pixel back, which puts every picture pixel of a game pixel within a quarter of the texel's centre.
-    const float half = b.program == &sTile || b.program == &sTileOpaqueProg ? 0.5f : sHalf;
+    const float half = b.program == &sTile || b.program == &sTileOpaqueProg || b.program == &sTileV || b.program == &sTileOpaqueV ? 0.5f : sHalf;
     for (int32 i = 0; i < 4; ++i) {
         const float px = xs[i] - half - ax, py = ys[i] - half - ay;
         v[i].x = xs[i];
@@ -1327,10 +1399,19 @@ void LayerSpans(const Batch &b, const TileLayer *layer, int32 wrapW, int32 wrapH
     if (quads) {
         memset(&tb, 0, sizeof(tb));
         tb.program = sSpanMode == 1 ? &sTileOpaqueProg : &sTile;
+        if (VitaDev::flatVert && sTileVReady)
+            tb.program = sSpanMode == 1 ? &sTileOpaqueV : &sTileV;
         tb.blend   = b.blend;
         tb.tex[0]  = sTilesTex;
         tb.tex[1]  = b.tex[1];
         tb.tex[2]  = b.tex[2];
+    }
+    Batch cb;
+    const bool solid = quads && VitaDev::solidTiles && sPalData && sLineData && b.blend == Gxm::BLEND_OPAQUE;
+    if (solid) {
+        memset(&cb, 0, sizeof(cb));
+        cb.program = &sColor;
+        cb.blend   = b.blend;
     }
     const int32 cols = 1 << layer->widthShift;
     for (int32 y = y0; y < y1;) {
@@ -1346,6 +1427,26 @@ void LayerSpans(const Batch &b, const TileLayer *layer, int32 wrapW, int32 wrapH
         if (srcX < 0)
             srcX += wrapW;
         const bool rowQuads = quads && rowEnd - y >= VitaDev::tileQuadMin;
+        // single-colour tiles: colour boxes, a run of the same colour one box, when the row's lines share a bank
+        int32 bank = -1;
+        if (rowQuads && solid) {
+            bank = sLineData[y] & 7;
+            for (int32 l = y + 1; l < rowEnd && bank >= 0; ++l)
+                if ((sLineData[l] & 7) != bank)
+                    bank = -1;
+        }
+        int32 solidStart = -1, solidEnd = -1;
+        uint8 solidIndex = 0;
+        auto flushSolid  = [&]() {
+            if (solidStart < 0)
+                return;
+            const uint16 c       = sPalData[bank][solidIndex];
+            const uint8 rgb[4]   = { Expand5(c >> 11), Expand6((c >> 5) & 63), Expand5(c & 31), 255 };
+            const int16 clip[4]  = { (int16)solidStart, (int16)y, (int16)solidEnd, (int16)rowEnd };
+            Box(cb, (float)solidStart, (float)y, (float)solidEnd, (float)rowEnd, clip, (float)solidStart, (float)y, kZero2, kZero2, kZero2, kNoBounds,
+                rgb);
+            solidStart = -1;
+        };
         int32 spanStart = -1;
         for (int32 x = x0; x < x1;) {
             int32 colEnd = x + TILE_SIZE - (srcX & (TILE_SIZE - 1));
@@ -1355,7 +1456,15 @@ void LayerSpans(const Batch &b, const TileLayer *layer, int32 wrapW, int32 wrapH
             const uint16 e      = row && tileCol < cols ? row[tileCol] : 0xFFFF;
             const bool empty    = e == 0xFFFF || (sSpanMode && (sTileOpaque[e & 0x3FF] != 0) != (sSpanMode == 1));
             if (rowQuads) {
-                if (!empty) {
+                const uint8 si = bank >= 0 && !empty ? sTileSolid[e & 0x3FF] : 0;
+                if (si && solidStart >= 0 && si == solidIndex && solidEnd == x)
+                    solidEnd = colEnd;
+                else {
+                    flushSolid();
+                    if (si)
+                        solidStart = x, solidEnd = colEnd, solidIndex = si;
+                }
+                if (!empty && !si) {
                     // the tile pixel of the quad's first pixel (Box gives a pixel centre its integer position; the program adds the
                     // half texel): its place in the tileset (the flips are copies of their own)
                     const unsigned t      = e & 0xFFF;
@@ -1382,6 +1491,7 @@ void LayerSpans(const Batch &b, const TileLayer *layer, int32 wrapW, int32 wrapH
                 srcX -= wrapW;
             x = colEnd;
         }
+        flushSolid();
         if (spanStart >= 0) {
             const int16 clip[4] = { (int16)spanStart, (int16)y, (int16)x1, (int16)rowEnd };
             Box(b, (float)spanStart, (float)y, (float)x1, (float)rowEnd, clip, (float)x0, (float)y0, a0, one, down, kNoBounds, kOpaque);
@@ -1474,6 +1584,190 @@ void CornerBox(const Batch &b, float x0, float y0, float x1, float y1, const flo
     for (int32 i = 0; i < 6; ++i) idx[i] = (uint16)(base + q[i]);
 }
 
+// Rotozoom maps by blocks of kBlockTiles x kBlockTiles entries: OPAQUE (0) when every entry reads a tile with no
+// transparent pixel, CLEAR (1) when every one reads a tile with nothing else, MIXED (2); 3: not known yet (worked out
+// when a line reads it: rows the engine rewrites and tile changes make theirs unknown again). RotoLineSpans walks the
+// blocks and only a mixed one tile by tile: the Special Stage 4+ floor's far lines cross hundreds of tiles.
+const int32 kBlockTiles = 8;
+struct RotoBlocks {
+    const uint16 *layout = NULL;
+    int32 cols = 0, rows = 0; // in blocks
+    uint8 *kind = NULL;
+};
+RotoBlocks sRotoBlocks[LAYER_COUNT];
+
+RotoBlocks *Blocks(const TileLayer *layer)
+{
+    const int32 index = (int32)(layer - tileLayers);
+    if (index < 0 || index >= LAYER_COUNT || layer->widthShift < 3 || layer->heightShift < 3)
+        return NULL;
+    RotoBlocks &b    = sRotoBlocks[index];
+    const int32 cols = 1 << (layer->widthShift - 3), rows = 1 << (layer->heightShift - 3);
+    if (b.layout != layer->layout || b.cols != cols || b.rows != rows) {
+        free(b.kind);
+        b      = RotoBlocks{};
+        b.kind = (uint8 *)malloc((size_t)cols * rows);
+        if (!b.kind)
+            return NULL;
+        memset(b.kind, 3, (size_t)cols * rows);
+        b.layout = layer->layout, b.cols = cols, b.rows = rows;
+    }
+    return &b;
+}
+
+uint8 BlockKind(RotoBlocks &b, const TileLayer *layer, int32 col, int32 row)
+{
+    col &= b.cols - 1, row &= b.rows - 1;
+    uint8 &k = b.kind[row * b.cols + col];
+    if (k == 3) {
+        const int32 stride = 1 << layer->widthShift;
+        const uint16 *at   = layer->layout + (row * kBlockTiles) * stride + col * kBlockTiles;
+        bool opaque = true, clear = true;
+        for (int32 y = 0; y < kBlockTiles && (opaque || clear); ++y)
+            for (int32 x = 0; x < kBlockTiles; ++x) {
+                const uint16 e   = at[y * stride + x];
+                const unsigned t = (e == 0xFFFF ? 0xFFFu : e) & 0x3FF;
+                opaque &= sTileOpaque[t] != 0;
+                clear &= sTileClear[t] != 0;
+            }
+        k = opaque ? 0 : clear ? 1 : 2;
+    }
+    return k;
+}
+
+// tile rows lo..hi of a layer's map rewritten: their blocks unknown again
+void BlocksStale(int32 layer, int32 lo, int32 hi)
+{
+    RotoBlocks &b = sRotoBlocks[layer];
+    if (!b.kind || hi <= lo)
+        return;
+    int32 r0 = lo / kBlockTiles, r1 = (hi + kBlockTiles - 1) / kBlockTiles;
+    r0 = r0 < 0 ? 0 : r0, r1 = r1 > b.rows ? b.rows : r1;
+    if (r1 > r0)
+        memset(b.kind + r0 * b.cols, 3, (size_t)(r1 - r0) * b.cols);
+}
+
+struct LineSpan {
+    int16 x0, x1;
+    uint16 run;
+    bool opaque;
+};
+LineSpan sLineSpans[2048];
+unsigned sLineSpanCount;
+
+// A grid walk along a rotozoom line over cells of `size` map pixels, from screen x sa to sb (s, from the line's
+// start, reads u0 + s * du, v0 + s * dv): cell(col, row, s0, s1) for each, false to stop. The cell edges come from
+// the same u0/v0 at every size, so a block's tiles end where it does.
+template <class F> bool GridWalk(float u0, float v0, float du, float dv, int32 size, float sa, float sb, F &&cell)
+{
+    const float in = sa + 1.0f / 256.0f;
+    int32 col = (int32)floorf((u0 + in * du) / (float)size), row = (int32)floorf((v0 + in * dv) / (float)size);
+    const int32 stepC = du > 0 ? 1 : -1, stepR = dv > 0 ? 1 : -1;
+    const float deltaC = du != 0 ? (float)size / fabsf(du) : 1e30f, deltaR = dv != 0 ? (float)size / fabsf(dv) : 1e30f;
+    float maxC = du > 0 ? ((float)((col + 1) * size) - u0) / du : du < 0 ? ((float)(col * size) - u0) / du : 1e30f;
+    float maxR = dv > 0 ? ((float)((row + 1) * size) - v0) / dv : dv < 0 ? ((float)(row * size) - v0) / dv : 1e30f;
+    float at = sa;
+    while (at < sb) {
+        float next = maxC < maxR ? maxC : maxR;
+        if (next > sb)
+            next = sb;
+        if (next > at && !cell(col, row, at, next))
+            return false;
+        at = next > at ? next : at;
+        if (maxC < maxR)
+            col += stepC, maxC += deltaC;
+        else
+            row += stepR, maxR += deltaR;
+    }
+    return true;
+}
+
+// One rotozoom line (a run of one line) split by what it reads: the stretches over tiles with no transparent pixel
+// drawn without discard (the GPU's hidden-surface removal works under them), those over tiles with nothing but
+// transparent pixels not drawn, the rest with discard. A program that discards costs the GPU far more than its pixels
+// (the Special Stage 4+ floor, mostly void: 6 of 17 ms). Where the kind changes, the pixels within a quarter pixel of
+// the tile edge keep the discard, so rounding cannot draw a pixel with the wrong program. The stretches go to
+// sLineSpans (drawn by EmitRotoRuns, the opaque ones first: one batch each); false: not worth it (too many tiles across
+// the line, or little to gain), the line is drawn whole.
+bool RotoLineSpans(const RotoRun &r, unsigned run, const TileLayer *layer, int32 x0, int32 x1)
+{
+    const int32 w  = x1 - x0;
+    const float du = r.dx[0], dv = r.dx[1];
+    if ((fabsf(du) + fabsf(dv)) * (float)w > (float)(VitaDev::spanTiles * TILE_SIZE))
+        return false;
+    const int32 colMask = (1 << layer->widthShift) - 1, rowMask = (1 << layer->heightShift) - 1;
+    const float u0 = r.a0[0] + 1.0f / 64.0f, v0 = r.a0[1] + 1.0f / 64.0f;
+    enum { OPAQUE, CLEAR, MIXED };
+    struct Part {
+        float s0, s1;
+        uint8 kind;
+    };
+    static Part parts[256];
+    const int32 maxParts = VitaDev::spanParts < 256 ? VitaDev::spanParts : 256;
+    int32 count = 0;
+    int32 kept = 0;                             // pixels drawn without discard or not at all
+    float mixed = 0, mixedMax = (float)w * 0.75f; // (more than that: not worth it, stop there)
+    auto part  = [&](float a, float b, uint8 kind) {
+        if (kind != MIXED)
+            kept += (int32)(b - a);
+        else if ((mixed += b - a) > mixedMax)
+            return false;
+        if (count && parts[count - 1].kind == kind)
+            parts[count - 1].s1 = b;
+        else if (count == maxParts)
+            return false;
+        else
+            parts[count++] = { a, b, kind };
+        return true;
+    };
+    RotoBlocks *blocks = Blocks(layer);
+    auto tile = [&](int32 col, int32 row, float a, float b) {
+        const uint16 e   = layer->layout[((row & rowMask) << layer->widthShift) + (col & colMask)];
+        const unsigned t = (e == 0xFFFF ? 0xFFFu : e) & 0x3FF;
+        return part(a, b, sTileOpaque[t] ? OPAQUE : sTileClear[t] ? CLEAR : MIXED);
+    };
+    bool ok;
+    if (blocks)
+        ok = GridWalk(u0, v0, du, dv, TILE_SIZE * kBlockTiles, 0, (float)w, [&](int32 bc, int32 br, float a, float b) {
+            const uint8 k = BlockKind(*blocks, layer, bc, br);
+            return k != MIXED ? part(a, b, k) : GridWalk(u0, v0, du, dv, TILE_SIZE, a, b, tile);
+        });
+    else
+        ok = GridWalk(u0, v0, du, dv, TILE_SIZE, 0, (float)w, tile);
+    if (!ok)
+        return false;
+    if (count == 1 && parts[0].kind == MIXED)
+        return false;
+    if (kept * 4 < w || sLineSpanCount + 2 * (unsigned)count + 1 > sizeof(sLineSpans) / sizeof(sLineSpans[0]))
+        return false;
+    // to whole pixels (pixel x reads the source at s = x - x0): a guard with discard where the kind changes
+    auto add = [&](int32 a, int32 b, bool opaque) {
+        if (b <= a)
+            return;
+        if (sLineSpanCount) {
+            LineSpan &l = sLineSpans[sLineSpanCount - 1];
+            if (l.run == run && l.opaque == opaque && l.x1 == x0 + a) {
+                l.x1 = (int16)(x0 + b);
+                return;
+            }
+        }
+        sLineSpans[sLineSpanCount++] = { (int16)(x0 + a), (int16)(x0 + b), (uint16)run, opaque };
+    };
+    int32 at = 0;
+    for (int32 k = 0; k < count; ++k) {
+        const Part &p  = parts[k];
+        const int32 lo = k == 0 ? 0 : (int32)ceilf(p.s0 + 0.25f);
+        const int32 hi = k == count - 1 ? w : (int32)ceilf(p.s1 - 0.25f);
+        const int32 a  = lo > at ? lo : at;
+        add(at, a, false); // the guard before it
+        if (p.kind != CLEAR)
+            add(a, hi, p.kind == OPAQUE);
+        at = hi > a ? hi : a;
+    }
+    add(at, w, false);
+    return true;
+}
+
 void EmitRotoRuns(const Cmd &c, TileLayer *layer, LayoutTex *l, unsigned n, float texW, float texH)
 {
     const int32 mapW = (int32)texW, mapH = (int32)texH;
@@ -1508,18 +1802,18 @@ void EmitRotoRuns(const Cmd &c, TileLayer *layer, LayoutTex *l, unsigned n, floa
         else {
             // the runs from the narrowest up, while their union stays within the window less a margin
             const int32 limitW = win->tw - 512, limitH = win->th - 512;
+            // a key a run, its span over its index (ties keep the line order): a perspective floor is a run a line,
+            // and an insertion sort over the runs themselves was a quarter of the frame's CPU time in UFO4+
+            static uint32 keys[kMaxRotoRuns];
             static uint16 order[kMaxRotoRuns];
-            for (unsigned i = 0; i < n; ++i) order[i] = (uint16)i;
-            auto span = [](const RotoRun &r) {
+            for (unsigned i = 0; i < n; ++i) {
+                const RotoRun &r = sRotoRuns[i];
                 const int32 a = r.box[2] - r.box[0], b = r.box[3] - r.box[1];
-                return a > b ? a : b;
-            };
-            for (unsigned i = 1; i < n; ++i) { // insertion sort: the runs are few
-                const uint16 v = order[i];
-                unsigned j     = i;
-                while (j && span(sRotoRuns[order[j - 1]]) > span(sRotoRuns[v])) order[j] = order[j - 1], --j;
-                order[j] = v;
+                const int32 s = a > b ? a : b;
+                keys[i]       = ((uint32)(s < 0 ? 0 : s > 0xFFFF ? 0xFFFF : s) << 16) | i;
             }
+            std::sort(keys, keys + n);
+            for (unsigned i = 0; i < n; ++i) order[i] = (uint16)(keys[i] & 0xFFFF);
             const RotoRun &ref = sRotoRuns[order[0]];
             int32 u[4]         = { 0, 0, -1, -1 }; // the union, relative to ref's box corner (unwrapped by the ring)
             bool any           = false;
@@ -1567,21 +1861,55 @@ void EmitRotoRuns(const Cmd &c, TileLayer *layer, LayoutTex *l, unsigned n, floa
     if (winTex) {
         memset(&fb, 0, sizeof(fb));
         fb.program = sSpanMode == 1 && !sRotoDiscard && sFlatOpaqueReady ? &sFlatOpaqueProg : &sFlatProg;
+        if (!VitaDev::flatVert && sFlatOldP.a)
+            fb.program = &sFlatOld;
         fb.blend   = Gxm::BLEND_OPAQUE;
         fb.tex[0]  = winTex;
         fb.tex[1]  = sPalTex;
         fb.tex[2]  = sLineTex;
         fb.uniA[0] = 1.0f / win->tw, fb.uniA[1] = 1.0f / win->th;
     }
+    // the programs without discard for the stretches over opaque tiles (RotoLineSpans)
+    Batch ob = b, ofb = fb;
+    ob.program  = &sLayerOpaque;
+    ofb.program = &sFlatOpaqueProg;
+    // a layer few of whose lines were split stops trying for a while (the Special Stage 4+ ceiling: holes everywhere)
+    static uint8 rest[LAYER_COUNT];
+    const int32 index = (int32)(layer - tileLayers);
+    bool split        = VitaDev::rotoSpans && sScale == 1 && sFlatOpaqueReady && b.program == &sLayer && index >= 0 && index < LAYER_COUNT;
+    if (split && rest[index]) {
+        --rest[index];
+        split = false;
+    }
+    unsigned splitLines = 0;
+    sLineSpanCount      = 0;
     for (unsigned i = 0; i < n; ++i) {
         const RotoRun &r    = sRotoRuns[i];
         const int16 clip[4] = { c.clip[0], (int16)r.y, c.clip[2], (int16)r.end };
+        const bool flat     = r.flat && winTex;
+        if (split && r.end - r.y == 1 && (!flat || fb.program == &sFlatProg) && RotoLineSpans(r, i, layer, c.clip[0], c.clip[2])) {
+            ++splitLines;
+            continue;
+        }
         if (sScale > 1)
             CornerBox(r.flat && winTex ? fb : b, c.clip[0], (float)r.y, c.clip[2], (float)r.end, r.uv);
         else
             Box(r.flat && winTex ? fb : b, c.clip[0], (float)r.y, c.clip[2], (float)r.end, clip, c.clip[0], (float)r.y, r.a0, r.dx, r.dy, kNoBounds,
                 kOpaque);
     }
+    if (split && splitLines * 4 < n)
+        rest[index] = 30; // (few of its lines split: the walk costs more than it gives)
+    for (int32 pass = 0; pass < 2; ++pass) // the split lines' stretches: without discard first, then with it
+        for (unsigned k = 0; k < sLineSpanCount; ++k) {
+            const LineSpan &l = sLineSpans[k];
+            if (l.opaque != (pass == 0))
+                continue;
+            const RotoRun &r    = sRotoRuns[l.run];
+            const bool flat     = r.flat && winTex;
+            const int16 clip[4] = { l.x0, (int16)r.y, l.x1, (int16)r.end };
+            Box(flat ? (l.opaque ? ofb : fb) : (l.opaque ? ob : b), l.x0, (float)r.y, l.x1, (float)r.end, clip, c.clip[0], (float)r.y, r.a0, r.dx, r.dy,
+                kNoBounds, kOpaque);
+        }
 }
 
 // One quad for each run of lines (columns) that continue one another; scanline positions are 16.16.
@@ -2380,7 +2708,7 @@ SceGxmTexture *LineTexture(const uint8 *banks)
     return tex;
 }
 
-Gxm::Program *ProgramFor(const char *name, Gxm::Program &program, Params &params, const char *fragment)
+Gxm::Program *ProgramFor(const char *name, Gxm::Program &program, Params &params, const char *fragment, const char *vertex = kVertex)
 {
     const Gxm::Attr attrs[] = {
         { "aPos", SCE_GXM_ATTRIBUTE_FORMAT_F32, 3, 0 },
@@ -2388,12 +2716,13 @@ Gxm::Program *ProgramFor(const char *name, Gxm::Program &program, Params &params
         { "aBounds", SCE_GXM_ATTRIBUTE_FORMAT_F32, 4, 20 },
         { "aColor", SCE_GXM_ATTRIBUTE_FORMAT_U8N, 4, 36 },
     };
-    if (!Gxm::MakeProgram(program, name, kVertex, fragment, attrs, 4, sizeof(Vertex)))
+    if (!Gxm::MakeProgram(program, name, vertex, fragment, attrs, 4, sizeof(Vertex)))
         return NULL;
     params.screen = Gxm::VertexParam(program, "uScreen");
     params.a      = NULL;
     params.b      = NULL;
     params.mask   = NULL;
+    params.vert   = NULL;
     return params.screen ? &program : NULL;
 }
 
@@ -2425,16 +2754,20 @@ bool GpuRender::VitaInit()
     memset(sOpaqueDirty, 0xFF, sizeof(sOpaqueDirty));
     // the tile quads' programs: optional (without them the layers draw as layer boxes)
     sTileReady = ProgramFor("tile", sTile, sTileP, kTileF) && ProgramFor("tileopaque", sTileOpaqueProg, sTileOpaqueProgP, kTileOpaqueF);
+    sTileVReady = sTileReady && ProgramFor("tilev", sTileV, sTileVP, kTileVF, kTileV)
+                  && ProgramFor("tileopaquev", sTileOpaqueV, sTileOpaqueVP, kTileOpaqueVF, kTileV);
     DEV_LOG("gpurender: tile quads %s", sTileReady ? "ready" : "off (no program)");
     // the rotozoom layers' flat windows: optional too
-    if (ProgramFor("flat", sFlatProg, sFlatProgP, kFlatF)) {
-        sFlatProgP.a = Gxm::FragmentParam(sFlatProg, "uWin");
-        sFlatReady   = sFlatProgP.a != NULL;
+    if (ProgramFor("flat", sFlatProg, sFlatProgP, kFlatF, kFlatV)) {
+        sFlatProgP.vert = Gxm::VertexParam(sFlatProg, "uWinV");
+        sFlatReady      = sFlatProgP.vert != NULL;
     }
-    if (ProgramFor("flatopaque", sFlatOpaqueProg, sFlatOpaqueProgP, kFlatOpaqueF)) {
-        sFlatOpaqueProgP.a = Gxm::FragmentParam(sFlatOpaqueProg, "uWin");
-        sFlatOpaqueReady   = sFlatOpaqueProgP.a != NULL;
+    if (ProgramFor("flatopaque", sFlatOpaqueProg, sFlatOpaqueProgP, kFlatOpaqueF, kFlatV)) {
+        sFlatOpaqueProgP.vert = Gxm::VertexParam(sFlatOpaqueProg, "uWinV");
+        sFlatOpaqueReady      = sFlatOpaqueProgP.vert != NULL;
     }
+    if (ProgramFor("flatold", sFlatOld, sFlatOldP, kFlatOldF))
+        sFlatOldP.a = Gxm::FragmentParam(sFlatOld, "uWin");
     DEV_LOG("gpurender: flat windows %s", sFlatReady ? "ready" : "off (no program)");
     // the deformed sprites in one box: optional (without it a box a line)
     if (ProgramFor("deform", sDeformProg, sDeformProgP, kDeformF)) {
@@ -2575,7 +2908,9 @@ bool GpuRender::Render(const GpuFrame::Stream &stream)
     ++sFlatFrame;
 
     sTilesTex = Tileset();
-    sPalTex   = PaletteTexture(stream.basePalette ? stream.basePalette : (const uint16(*)[256])fullPalette);
+    sPalData  = stream.basePalette ? stream.basePalette : (const uint16(*)[256])fullPalette;
+    sLineData = gfxLineBuffer;
+    sPalTex   = PaletteTexture(sPalData);
     sLineTex  = LineTexture(gfxLineBuffer);
     if (!sPalTex || !sLineTex) {
         sReason     = REASON_QUAD_LIMIT;
@@ -2619,10 +2954,14 @@ bool GpuRender::Render(const GpuFrame::Stream &stream)
         sceGxmSetFrontDepthFunc(ctx, SCE_GXM_DEPTH_FUNC_LESS);
         sceGxmSetFrontDepthWriteEnable(ctx, SCE_GXM_DEPTH_WRITE_ENABLED);
         SceGxmTexture *pal = sPalTex, *lines = sLineTex;
+        const uint16(*palData)[256] = sPalData;
+        const uint8 *lineData       = sLineData;
         texCount           = 0;
         struct First {
             unsigned cmd;
             SceGxmTexture *lines, *pal;
+            const uint8 *lineData;
+            const uint16 (*palData)[256];
         };
         const unsigned kFirstMax = 256; // (a layer is a command a frame: at most LAYER_COUNT)
         First first[kFirstMax];
@@ -2637,16 +2976,16 @@ bool GpuRender::Render(const GpuFrame::Stream &stream)
                 if (!t)
                     sOutOfMemory = true;
                 else if (c.type == CMD_LINEBUF)
-                    sLineTex = t;
+                    sLineTex = t, sLineData = stream.arena + c.arena;
                 else
-                    sPalTex = t;
+                    sPalTex = t, sPalData = (const uint16(*)[256])(stream.arena + c.arena);
             }
             else if (c.type == CMD_LAYER && i < depthEnd
                      && (c.kind == LAYER_HSCROLL || c.kind == LAYER_BASIC || (c.kind == LAYER_ROTOZOOM && VitaDev::rotoDepth))) {
                 // drawn after this loop: the rotozoom layers first (their discards settle before the tiles they
                 // cover arrive), then the others
                 if (firstCount < kFirstMax)
-                    first[firstCount++] = { i, sLineTex, sPalTex };
+                    first[firstCount++] = { i, sLineTex, sPalTex, sLineData, sPalData };
             }
         }
         for (int32 roto = 1; roto >= 0; --roto)
@@ -2655,14 +2994,19 @@ bool GpuRender::Render(const GpuFrame::Stream &stream)
                 if ((c.kind == LAYER_ROTOZOOM) != (roto != 0))
                     continue;
                 sLineTex = first[k].lines, sPalTex = first[k].pal;
+                sLineData = first[k].lineData, sPalData = first[k].palData;
                 sDepth       = 1.0f - (float)(first[k].cmd + 1) * depthStep;
-                sRotoDiscard = roto && !RotoOpaque(c);
+                sRotoDiscard = roto && !RotoOpaque(c)
+                               && !((VitaDev::forceOpaque >> ((const TileLayer *)(uintptr_t)c.p[0] - tileLayers)) & 1); // (debug)
                 EmitLayer(c, stream.arena);
                 sRotoDiscard = false;
             }
         FlushBatch();
+        if (VitaDev::cmdStats)
+            VitaDev::Log("cmdstats: first pass: quads %u, batches %u", sVertUsed / 4, sStats.batches);
         sceGxmSetFrontDepthWriteEnable(ctx, SCE_GXM_DEPTH_WRITE_DISABLED);
         sPalTex = pal, sLineTex = lines;
+        sPalData = palData, sLineData = lineData;
         sSpanMode = 2;
     }
     static int32 lastDepthFrame = -1;
@@ -2712,7 +3056,7 @@ bool GpuRender::Render(const GpuFrame::Stream &stream)
             case CMD_LINEBUF: {
                 SceGxmTexture *t = depthFrame ? cmdTex[texUsed++] : LineTexture(stream.arena + c.arena);
                 if (t)
-                    sLineTex = t;
+                    sLineTex = t, sLineData = stream.arena + c.arena;
                 else
                     sOutOfMemory = true;
                 break;
@@ -2720,7 +3064,7 @@ bool GpuRender::Render(const GpuFrame::Stream &stream)
             case CMD_PALETTE: {
                 SceGxmTexture *t = depthFrame ? cmdTex[texUsed++] : PaletteTexture((const uint16(*)[256])(stream.arena + c.arena));
                 if (t)
-                    sPalTex = t;
+                    sPalTex = t, sPalData = (const uint16(*)[256])(stream.arena + c.arena);
                 else
                     sOutOfMemory = true;
                 break;
@@ -2747,6 +3091,25 @@ bool GpuRender::Render(const GpuFrame::Stream &stream)
             case CMD_CIRCLE_OUTLINE: EmitRing(c, c.p[0], c.p[1], c.p[2], c.p[3], (uint32)c.p[4], c.p[5], c.p[6], c.p[7] != 0); break;
             default: break;
         }
+        if (VitaDev::cmdStats && c.type == CMD_LAYER)
+            VitaDev::Log("cmdstats: after command %u: quads %u, batches %u", i, sVertUsed / 4, sStats.batches);
+    }
+    if (VitaDev::testFill) {
+        // debug: full-picture colour boxes over the frame, opaque (low byte) and blended (next byte): the fill's cost
+        FlushBatch();
+        SceGxmContext *ctx = Gxm::Context();
+        sceGxmSetFrontDepthFunc(ctx, SCE_GXM_DEPTH_FUNC_ALWAYS);
+        sceGxmSetFrontDepthWriteEnable(ctx, SCE_GXM_DEPTH_WRITE_DISABLED);
+        const int16 full[4] = { 0, 0, (int16)sGameW, (int16)sGameH };
+        for (int32 k = 0; k < 2; ++k) {
+            Batch fb;
+            memset(&fb, 0, sizeof(fb));
+            fb.program         = &sColor;
+            fb.blend           = k ? Gxm::BLEND_ALPHA : Gxm::BLEND_OPAQUE;
+            const uint8 col[4] = { (uint8)(k ? 255 : 40), 40, 40, (uint8)(k ? 8 : 255) };
+            for (int32 n = (VitaDev::testFill >> (8 * k)) & 0xFF; n > 0; --n)
+                Box(fb, 0, 0, full[2], full[3], full, 0, 0, kZero2, kZero2, kZero2, kNoBounds, col);
+        }
     }
     FlushBatch();
     Gxm::EndScene();
@@ -2766,9 +3129,9 @@ bool GpuRender::Render(const GpuFrame::Stream &stream)
         for (unsigned k = 0; k < CMD_TYPES_MAX; ++k)
             n += snprintf(t + n, sizeof(t) - n, " %u", byType[k]);
         VitaDev::Log("cmdstats: %u commands, by type%s; ink %u %u %u %u %u %u %u %u; layer kinds %u %u %u %u; stencils %u, tint breaks %u, "
-                     "quads %u, depth frame %d up to %u",
+                     "quads %u, batches %u, depth frame %d up to %u",
                      stream.count, t, byInk[0], byInk[1], byInk[2], byInk[3], byInk[4], byInk[5], byInk[6], byInk[7], byKind[0], byKind[1],
-                     byKind[2], byKind[3], sStencilCount - stencilsBefore, sTintBreakCount - tintBefore, sVertUsed / 4, (int)depthFrame, depthEnd);
+                     byKind[2], byKind[3], sStencilCount - stencilsBefore, sTintBreakCount - tintBefore, sVertUsed / 4, sStats.batches, (int)depthFrame, depthEnd);
     }
     sDepth       = 0.5f;
     sSpanMode    = 0;
