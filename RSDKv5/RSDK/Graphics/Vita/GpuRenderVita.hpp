@@ -21,8 +21,9 @@ namespace GpuRender
 
 bool VitaInit(); // the programs and the picture; false (logged) when the programs are missing
 bool VitaReady();
-// The picture the last Render drew (screens[0].size.x x SCREEN_YSIZE, RGBA).
+// The picture the last Render drew (RGBA): the game's size times Port::pictureScale (VitaPictureSize).
 SceGxmTexture *VitaPicture();
+void VitaPictureSize(int32 *w, int32 *h);
 // The picture as RGB565 (after Gxm::Finish), `pitch` pixels a row: the dev screenshot.
 void VitaReadPicture(uint16 *out, int32 pitch);
 

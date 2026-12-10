@@ -99,6 +99,16 @@ the owner's console with less overhead.
   their map row or tile changes. Up to 2 layers (16 MB at most). PIXEL PERFECT, GPU time (`flatroto 0` -> 1): Special
   Stage 1 17.7 -> 11.7 ms, Special Stage 2 26.1 -> 14.4; the game's CPU time unchanged (2.1 ms). Without `gputime`:
   Special Stage 1 59.9 fps, Special Stage 2 59.8.
+- Rotozoom layers in the depth frames (`rotodepth`, 2026-12-10): Special Stage 4's sky (an HSCROLL layer of the whole
+  screen) cost 9.5 of its 20.6 ms of GPU time though the ceiling and the floor hide most of it. The rotozoom layers
+  before the frame's first 3D scene now go into the depth frame's first pass, ahead of the other layers' opaque tiles:
+  a layer with no transparent tile (`RotoOpaque`, counted per map row) without discard, the others with it, and the
+  pixels they cover are not shaded (in the first pass the discards settle before the tiles behind arrive; in the
+  frame's order the ceiling did not help). PIXEL PERFECT, GPU time (`rotodepth 0` -> 1), same pictures: Special Stage 4
+  19.2 -> 14.9 ms, Special Stage 1 11.6 -> 10.1, Special Stage 2 14.4 -> 12.7. With the overlay drawn over its own
+  rows only (`VitaUi::OverlayRows`: the whole canvas blended over the screen cost 1 ms with just the FPS counter),
+  Special Stage 4 plays at 59-60 fps (48 before); its CPU side is then the limit (game 6 ms, present 10.5 ms, half
+  of it the layers' quads: `EmitLayer`, `LayerSpans`, `Box`).
 - Deformed sprites in one box (`EmitDeformed`, 2026-12-08): the plasma of the Special Stages+ (`UFO_Plasma`, a
   128x128 sheet through the floor's mask colour, every line its own position and step) was drawn as a 960x1 box a
   line: 544 thin boxes cost the GPU 9.5 ms even with no pixel getting through the stencil. Now one box, the lines'
@@ -247,7 +257,7 @@ Y` is the GPU's own drawing time: the picture's scenes and the display pass; slo
 `frameskip 0|1`, `fps N` (the counter), `showpic 0` / `showui 0` (the display pass without the picture / the overlay)
 and `layers 0` / `sprites 0` (the GPU renderer leaves them out), `layerspans 0` / `layerdepth 0` (the layers'
 boxes and depth frames off), `tilequads N` (0: the layer boxes instead of tile quads; N: the shortest run of lines
-drawn as tile quads), `flatroto 0` (rotozoom layers without their flat windows), `freeze 1` (the objects stop, the
+drawn as tile quads), `flatroto 0` (rotozoom layers without their flat windows), `rotodepth 0` (rotozoom layers in the frame's order, not in the depth frames' first pass), `skiplayer N` (tile layer l not drawn where bit l is set), `ufonofall 1` / `ufotime 1` (a Special Stage's holes and edge are ground / its countdown stays at 50 or more; not saved), `freeze 1` (the objects stop, the
 same picture is drawn every frame: GPU timings that do not drift as the stage moves), `cmdstats 1` (the next frame's
 commands by type, ink and layer kind, its stencils and tint breaks, to the log), `skipcmds N` (the commands of the
 types whose bit is set are not drawn, `GpuFrame::CmdType`: 128 sprites, 256 rotozoom sprites, 512 layers, 8192 3D

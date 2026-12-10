@@ -229,8 +229,9 @@ inline void GetLayerSize(uint16 layerID, Vector2 *size, bool32 usePixelUnits)
     }
 }
 
-#if RETRO_PLATFORM == RETRO_3DS && MANIA_DEV_TOOLS
-bool DevNoFall(); // SITE SET ufonofall 1: the Special Stage's holes read as ground (DevTools.cpp)
+#if (RETRO_PLATFORM == RETRO_3DS && MANIA_DEV_TOOLS) || RETRO_PLATFORM == RETRO_VITA
+#define PORT_DEV_NOFALL 1
+bool DevNoFall(); // the Special Stage's holes read as ground: SITE SET ufonofall 1 (DevTools.cpp), Vita: ufonofall 1 (VitaDev.cpp)
 #endif
 
 inline uint16 GetTile(uint16 layerID, int32 tileX, int32 tileY)
@@ -239,14 +240,14 @@ inline uint16 GetTile(uint16 layerID, int32 tileX, int32 tileY)
         TileLayer *layer = &tileLayers[layerID];
         if (tileX >= 0 && tileX < layer->xsize && tileY >= 0 && tileY < layer->ysize) {
             const uint16 tile = layer->layout[tileX + (tileY << layer->widthShift)];
-#if RETRO_PLATFORM == RETRO_3DS && MANIA_DEV_TOOLS
+#if PORT_DEV_NOFALL
             if (tile == (uint16)-1 && DevNoFall())
                 return 0;
 #endif
             return tile;
         }
     }
-#if RETRO_PLATFORM == RETRO_3DS && MANIA_DEV_TOOLS
+#if PORT_DEV_NOFALL
     if (DevNoFall())
         return 0;
 #endif

@@ -31,16 +31,46 @@ bool VitaDev::drawSprites = true;
 bool VitaDev::layerSpans  = true;
 bool VitaDev::layerDepth  = true;
 bool VitaDev::flatRoto    = true;
+bool VitaDev::rotoDepth   = true;
 bool VitaDev::cmdStats    = false;
 int32 VitaDev::skipCmdTypes = 0;
 bool VitaDev::freeze        = false;
 int32 VitaDev::tallBackgrounds = 1;
 int32 VitaDev::skipLayerKinds = 0;
+int32 VitaDev::skipLayerIndex = 0;
 int32 VitaDev::tileQuadMin    = 4;
 unsigned long long VitaDev::stageUs[VitaDev::STAGE_COUNT];
 unsigned long long VitaDev::faces3D, VitaDev::scenes3D, VitaDev::modes3D;
 unsigned long long VitaDev::NowUs() { return sceKernelGetProcessTimeWide(); }
 bool VitaDev::stencilView = false;
+
+// Special Stage helpers, as the 3DS's SITE SET ufonofall / ufotime (not saved): "ufonofall 1", the playfield's holes
+// and its edge read as ground (GetTile); "ufotime 1", the countdown kept at 50 or more.
+static bool sUfoNoFall, sUfoTime;
+static bool InUfo() { return sceneInfo.listData && !strncmp(sceneInfo.listData[sceneInfo.listPos].folder, "UFO", 3); }
+bool RSDK::DevNoFall() { return sUfoNoFall && InUfo(); }
+// UFO_Setup's static variables as the game (Plus, GAME_VERSION 1.06) lays them out, up to the countdown
+struct UfoSetupStatics {
+    uint16 classID;
+    uint8 active;
+    void (*deformCB)();
+    int32 timedOut, encoreStage, machLevel, scoreBonus, machPoints, rings;
+};
+static UfoSetupStatics *UfoSetup()
+{
+    static uint32 hash[4];
+    static bool hashed;
+    if (!hashed) {
+        GEN_HASH_MD5("UFO_Setup", hash);
+        hashed = true;
+    }
+    for (int32 i = 0; i < sceneInfo.classCount; ++i) {
+        ObjectClass &oc = objectClassList[stageObjectIDs[i]];
+        if (HASH_MATCH_MD5(oc.hash, hash) && oc.staticVars && *oc.staticVars)
+            return (UfoSetupStatics *)*oc.staticVars;
+    }
+    return NULL;
+}
 
 namespace
 {
@@ -92,6 +122,11 @@ void ReadSwitches()
             VitaDev::Log("switch skipcmds %d", value);
             continue;
         }
+        if (!strcmp(name, "skiplayer")) {
+            VitaDev::skipLayerIndex = value;
+            VitaDev::Log("switch skiplayer %d", value);
+            continue;
+        }
         if (!strcmp(name, "skiplayers")) {
             VitaDev::skipLayerKinds = value;
             VitaDev::Log("switch skiplayers %d", value);
@@ -115,8 +150,11 @@ void ReadSwitches()
                    : !strcmp(name, "layerspans") ? &VitaDev::layerSpans
                    : !strcmp(name, "layerdepth") ? &VitaDev::layerDepth
                    : !strcmp(name, "flatroto") ? &VitaDev::flatRoto
+                   : !strcmp(name, "rotodepth") ? &VitaDev::rotoDepth
                    : !strcmp(name, "cmdstats") ? &VitaDev::cmdStats
                    : !strcmp(name, "freeze") ? &VitaDev::freeze
+                   : !strcmp(name, "ufonofall") ? &sUfoNoFall
+                   : !strcmp(name, "ufotime") ? &sUfoTime
                                             : NULL;
         if (sw) {
             *sw = value != 0;
@@ -222,6 +260,11 @@ bool VitaDev::Poll()
     KeepAwake();
     ReadSwitches();
     ReadSceneJump();
+    if (sUfoTime && InUfo()) {
+        UfoSetupStatics *u = UfoSetup();
+        if (u && u->rings < 50)
+            u->rings = 50;
+    }
     char path[0x100];
     // debug/cmds.req: the next recorded frame's command list to debug/cmds.txt
     DataPath(path, sizeof(path), "debug/cmds.req");
