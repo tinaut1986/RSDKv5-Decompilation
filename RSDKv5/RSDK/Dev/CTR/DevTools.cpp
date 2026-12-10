@@ -849,8 +849,10 @@ static void HandleSession(int ctrl)
                     DevTools::swVblankWait = v != 0;
                 else if (!strncmp(path, "tab", 3))
                     Port::tab = v < 0 || v > 4 ? 0 : v;
-                else if (!strncmp(path, "theme", 5)) // the bottom screen's colours (OPTIONS > THEME)
-                    Port::theme = v < 0 || v > 15 ? 0 : v;
+                else if (!strncmp(path, "theme", 5)) // the bottom screen's look (OPTIONS > THEME)
+                    Port::theme = v < 0 || v > 3 ? 0 : v;
+                else if (!strncmp(path, "accent", 6)) // the classic look's colours (OPTIONS > ACCENT)
+                    Port::accent = v < 0 || v > 5 ? 0 : v;
                 else if (!strncmp(path, "fps", 3))
                     Port::fps = v < 0 || v > 4 ? 0 : v;
                 else if (!strncmp(path, "hud", 3))

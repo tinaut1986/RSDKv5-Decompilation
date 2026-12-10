@@ -2,8 +2,15 @@
 #include "RSDK/Dev/CTR/Upstream.hpp"
 #include "RSDK/Dev/CTR/BottomUi.hpp"
 #include "RSDK/Dev/CTR/DevTools.hpp"
-#if RETRO_PLATFORM == RETRO_3DS
+#if RETRO_PLATFORM == RETRO_VITA
+#include "RSDK/Graphics/Vita/VitaDev.hpp"
+#endif
+#if RETRO_PLATFORM == RETRO_3DS || RETRO_PLATFORM == RETRO_VITA
 #include "RSDK/Dev/CTR/Updater.hpp"
+#endif
+#if RETRO_PLATFORM == RETRO_VITA
+#include "RSDK/Dev/Vita/VitaPort.hpp"
+#include "RSDK/Dev/Vita/VitaUi.hpp"
 #endif
 #include "RSDK/Graphics/CTR/GpuFrame.hpp"
 
@@ -150,12 +157,25 @@ int32 RSDK::RunRetroEngine(int32 argc, char *argv[])
         Port::OfferPlus();       // once, when the data has the Plus content
         Port::ApplyPlus();       // OPTIONS > PLUS (off by default), before the game starts
         BottomUi::LoadBegin("Starting Sonic Mania");
+#elif RETRO_PLATFORM == RETRO_VITA
+        Port::Load(); // the pause menu's options before anything uses them
+        // The display first, so the boot can show its loading box (as on the 3DS)
+        const bool renderOk = RenderDevice::Init();
+        DEV_LOG("RenderDevice::Init (early) done, ok=%d", (int)renderOk);
+        VitaUi::Init();
+        Port::OfferSaveImport(); // SonicMastr's port's saves, before the game reads any (Upstream.hpp)
+        Port::ApplyPlus(); // OPTIONS > PLUS (off by default), before the game starts
+        VitaUi::LoadBegin("Starting Sonic Mania");
 #endif
         InitEngine();
         DEV_LOG("InitEngine done, initialized=%d", (int)engine.initialized);
 #if RETRO_PLATFORM == RETRO_3DS && !RETRO_USE_MOD_LOADER
         BottomUi::LoadArtAtBoot(); // the GAME tab's art from the game's own sprites, before the first scene
         BottomUi::LoadEnd();
+#elif RETRO_PLATFORM == RETRO_VITA
+        VitaUi::LoadArtAtBoot();
+        VitaUi::LoadEnd();
+        Port::OfferPlus(); // once, when the data has the Plus content
 #endif
 #if RETRO_USE_MOD_LOADER
         // we confirmed the game actually is valid & running, lets start some callbacks
@@ -164,7 +184,7 @@ int32 RSDK::RunRetroEngine(int32 argc, char *argv[])
         RenderDevice::SetWindowTitle();
         RenderDevice::lastShaderID = -1;
 #else
-#if RETRO_PLATFORM == RETRO_3DS
+#if RETRO_PLATFORM == RETRO_3DS || RETRO_PLATFORM == RETRO_VITA
         if (renderOk) {
 #else
         if (RenderDevice::Init()) {
@@ -184,7 +204,7 @@ int32 RSDK::RunRetroEngine(int32 argc, char *argv[])
 #if RETRO_PLATFORM == RETRO_3DS && MANIA_DEV_TOOLS
     DevTools::Init(); // the FTP server first (256 KB of network on the 2DS): the remote control must always come up
 #endif
-#if RETRO_PLATFORM == RETRO_3DS
+#if RETRO_GPUFRAME
     GpuFrame::Reserve(); // then the GPU renderer's buffers, before the updater's check takes curl's share
 #endif
 #if RETRO_PLATFORM == RETRO_3DS
@@ -193,6 +213,8 @@ int32 RSDK::RunRetroEngine(int32 argc, char *argv[])
     // argv[0] is the 3DSX's path when started from the Homebrew Launcher.
     Updater_Init(argc > 0 ? argv[0] : NULL, Port::autoUpdate);
     DEV_LOG("updater started, auto check %d", (int)Port::autoUpdate);
+#elif RETRO_PLATFORM == RETRO_VITA
+    Updater_Init(NULL, Port::autoUpdate); // UPDATES > AUTO CHECK: a newer build shows a notice (VitaUi)
 #endif
 
 #if RETRO_PLATFORM == RETRO_3DS
@@ -209,6 +231,14 @@ int32 RSDK::RunRetroEngine(int32 argc, char *argv[])
             RenderDevice::UpdateFPSCap();
 
             AudioDevice::FrameInit();
+
+#if RETRO_PLATFORM == RETRO_VITA
+            // SELECT's pause menu: while it is open the game stands still and the last picture shows under it
+            if (VitaUi::Frame()) {
+                RenderDevice::FlipScreen();
+                continue;
+            }
+#endif
 
 #if RETRO_REV02
             SKU::userCore->FrameInit();
@@ -432,7 +462,7 @@ int32 RSDK::RunRetroEngine(int32 argc, char *argv[])
 #elif RETRO_PLATFORM == RETRO_3DS
     DevFtp::Shutdown(); // the install-only FTP server of a production build (dev-ftp.txt)
 #endif
-#if RETRO_PLATFORM == RETRO_3DS
+#if RETRO_PLATFORM == RETRO_3DS || RETRO_PLATFORM == RETRO_VITA
     Updater_Shutdown();
 #endif
 
@@ -472,14 +502,16 @@ void RSDK::ProcessEngine()
                 if (devMenu.modsChanged)
                     RefreshModFolders();
 #endif
-#if RETRO_PLATFORM == RETRO_3DS
+#if RETRO_PLATFORM == RETRO_3DS || RETRO_PLATFORM == RETRO_VITA
                 BottomUi::LoadBegin(sceneInfo.listData[sceneInfo.listPos].name);
 #endif
                 LoadSceneFolder();
                 LoadSceneAssets();
                 InitObjects();
-#if RETRO_PLATFORM == RETRO_3DS
+#if RETRO_PLATFORM == RETRO_3DS || RETRO_PLATFORM == RETRO_VITA
                 BottomUi::LoadEnd();
+#endif
+#if RETRO_GPUFRAME
                 GpuFrame::InvalidateContent();
 #endif
 
@@ -513,9 +545,20 @@ void RSDK::ProcessEngine()
                 break;
             }
 #endif
+#if RETRO_PLATFORM == RETRO_VITA
+            if (VitaDev::freeze) {
+                ProcessObjectDrawLists();
+                break;
+            }
+#endif
             ProcessInput();
             ProcessSceneTimer();
-            ProcessObjects();
+            {
+#if RETRO_PLATFORM == RETRO_VITA
+                VitaDev::StageScope stage(VitaDev::STAGE_UPDATE);
+#endif
+                ProcessObjects();
+            }
             ProcessParallaxAutoScroll();
 
             for (int32 i = 1; i < engine.gameSpeed; ++i) {
@@ -530,7 +573,12 @@ void RSDK::ProcessEngine()
 #if RETRO_VER_EGS || RETRO_USE_DUMMY_ACHIEVEMENTS
             SKU::ProcessAchievements();
 #endif
-            ProcessObjectDrawLists();
+            {
+#if RETRO_PLATFORM == RETRO_VITA
+                VitaDev::StageScope stage(VitaDev::STAGE_DRAW);
+#endif
+                ProcessObjectDrawLists();
+            }
 
             break;
 
@@ -573,13 +621,13 @@ void RSDK::ProcessEngine()
             if (devMenu.modsChanged)
                 RefreshModFolders();
 #endif
-#if RETRO_PLATFORM == RETRO_3DS
+#if RETRO_PLATFORM == RETRO_3DS || RETRO_PLATFORM == RETRO_VITA
             BottomUi::LoadBegin(sceneInfo.listData[sceneInfo.listPos].name);
 #endif
             LoadSceneFolder();
             LoadSceneAssets();
             InitObjects();
-#if RETRO_PLATFORM == RETRO_3DS
+#if RETRO_PLATFORM == RETRO_3DS || RETRO_PLATFORM == RETRO_VITA
             BottomUi::LoadEnd();
 #endif
 

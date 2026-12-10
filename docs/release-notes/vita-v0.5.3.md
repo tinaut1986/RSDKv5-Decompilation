@@ -1,0 +1,4 @@
+- Pixel perfect runs at about 60 FPS in the stages tested so far (Green Hill, Chemical Plant, Studiopolis, the Special Stages): faster drawing of the tile layers and the rotating floors. A few places are still slower (Flying Battery 2).
+- Special Stages+: the plasma background is drawn in one pass, 40 -> 60 FPS.
+- Special Stages: the palm trees and pillars no longer vanish halfway across a wide screen.
+- Pixel perfect: backgrounds made for a 240-line screen repeated their top below (sky under Green Hill's lake). Green Hill, Mirage Saloon, Flying Battery and Oil Ocean 1 now go on with their own sky, water or ground. Work in progress.

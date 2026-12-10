@@ -92,6 +92,7 @@ enum GameRegions {
 #define RETRO_ANDROID (7)
 #define RETRO_UWP     (8)
 #define RETRO_3DS     (9)
+#define RETRO_VITA    (10)
 
 // ============================
 // PLATFORMS (used mostly in legacy but could come in handy here)
@@ -146,10 +147,17 @@ enum GameRegions {
 #elif defined __3DS__
 #define RETRO_PLATFORM   (RETRO_3DS)
 #define RETRO_DEVICETYPE (RETRO_STANDARD)
+#elif defined __vita__
+#define RETRO_PLATFORM   (RETRO_VITA)
+#define RETRO_DEVICETYPE (RETRO_STANDARD)
 #else
 #define RETRO_PLATFORM   (RETRO_WIN)
 #define RETRO_DEVICETYPE (RETRO_STANDARD)
 #endif
+
+// The recorded frame (Graphics/CTR/GpuFrame): the draw calls of a frame become a command list that a GPU renderer
+// draws, or the software renderer replays. The 3DS (citro3d) and the Vita (SceGxm) have one.
+#define RETRO_GPUFRAME (RETRO_PLATFORM == RETRO_3DS || RETRO_PLATFORM == RETRO_VITA)
 
 #ifndef SCREEN_XMAX
 #define SCREEN_XMAX (1280)
@@ -160,6 +168,12 @@ enum GameRegions {
 #endif
 
 #define SCREEN_CENTERY (SCREEN_YSIZE / 2)
+
+// The tallest screen a platform may set (SetScreenSize); SCREEN_YSIZE stays the game's design height. The Vita's
+// pixel-perfect scalings draw the stages 544 lines tall (platforms/Vita.cmake).
+#ifndef SCREEN_YMAX
+#define SCREEN_YMAX (SCREEN_YSIZE)
+#endif
 
 // ============================
 // RENDER DEVICE BACKENDS
@@ -172,6 +186,7 @@ enum GameRegions {
 #define RETRO_RENDERDEVICE_VK   (0)
 #define RETRO_RENDERDEVICE_EGL  (0)
 #define RETRO_RENDERDEVICE_CTR  (0)
+#define RETRO_RENDERDEVICE_VITA (0)
 
 // ============================
 // AUDIO DEVICE BACKENDS
@@ -439,6 +454,23 @@ enum GameRegions {
 #else
 #error RSDK_USE_CTR must be defined.
 #endif
+
+#elif RETRO_PLATFORM == RETRO_VITA
+// The render device is the Vita's own (SceGxm, Graphics/Vita); SDL2 does audio, input and events.
+#if defined RSDK_USE_SDL2
+#undef RETRO_RENDERDEVICE_VITA
+#define RETRO_RENDERDEVICE_VITA (1)
+#undef RETRO_AUDIODEVICE_SDL2
+#define RETRO_AUDIODEVICE_SDL2 (1)
+#undef RETRO_INPUTDEVICE_SDL2
+#define RETRO_INPUTDEVICE_SDL2 (1)
+#else
+#error RSDK_USE_SDL2 must be defined.
+#endif
+
+#undef RETRO_INPUTDEVICE_KEYBOARD
+#define RETRO_INPUTDEVICE_KEYBOARD (0)
+#undef RETRO_USING_MOUSE
 #endif
 
 #if RETRO_PLATFORM == RETRO_3DS
@@ -515,7 +547,7 @@ enum GameRegions {
 #elif RETRO_PLATFORM == RETRO_iOS
 
 #include "cocoaHelpers.hpp"
-#elif RETRO_PLATFORM == RETRO_LINUX || RETRO_PLATFORM == RETRO_SWITCH
+#elif RETRO_PLATFORM == RETRO_LINUX || RETRO_PLATFORM == RETRO_SWITCH || RETRO_PLATFORM == RETRO_VITA
 
 #if RETRO_AUDIODEVICE_PORT
 #include <portaudio.h>

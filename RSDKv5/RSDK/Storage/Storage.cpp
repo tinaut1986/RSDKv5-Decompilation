@@ -256,6 +256,10 @@ void RSDK::RemoveStorageEntry(void **dataPtr)
 // This defragments the storage, leaving all empty space at the end.
 void RSDK::DefragmentAndGarbageCollectStorage(StorageDataSets set)
 {
+#if RETRO_PLATFORM == RETRO_VITA
+    TicksTo timedDefrag(readerStats.defragTicks);
+    ++readerStats.defrags;
+#endif
     uint32 processedStorage = 0;
     uint32 unusedStorage    = 0;
 

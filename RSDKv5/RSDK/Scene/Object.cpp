@@ -6,12 +6,60 @@
 
 using namespace RSDK;
 
+// Vita (OPTIONS > SCALING, PIXEL PERFECT): a view wider than 424 sees farther, so the objects active within a radius (the
+// special stages' rings, spheres, boxes...) stay active out to the same share of the screen, not popping in mid-screen.
+static inline int32 RBoundsLimit(int32 limit)
+{
+#if RETRO_PLATFORM == RETRO_VITA
+    const long long w = screens[0].size.x;
+    if (w > 424) {
+        const long long l = (long long)limit * w * w / (424 * 424);
+        return l > 0x7FFFFFFF ? 0x7FFFFFFF : (int32)l;
+    }
+#endif
+    return limit;
+}
+
+// The same for the box-bounded objects (ACTIVE_BOUNDS, XBOUNDS, YBOUNDS) of a camera that is not the screen's size: the
+// special stages' camera (UFO_Player: 16 px) with their decorations and springboards (ranges of 1024 and 1280 px), which
+// popped in and out mid-screen. A stage camera (the screen's centre) already grows with the view.
+static inline int32 BoundsLimit(int32 limit, int32 cameraOffset) // cameraOffset: the camera's x offset, for both axes
+{
+#if RETRO_PLATFORM == RETRO_VITA
+    const long long w = screens[0].size.x;
+    if (w > 424 && cameraOffset < TO_FIXED(screens[0].center.x)) {
+        const long long l = (long long)limit * w / 424;
+        return l > 0x7FFFFFFF ? 0x7FFFFFFF : (int32)l;
+    }
+#endif
+    (void)cameraOffset;
+    return limit;
+}
+
 #if RETRO_REV0U
 #include "Legacy/ObjectLegacy.cpp"
 #endif
 
 ObjectClass RSDK::objectClassList[OBJECT_COUNT];
 int32 RSDK::objectClassCount = 0;
+
+void Port_SetLateUpdate(unsigned short classID, void (*lateUpdate)(void))
+{
+    if (classID && classID < sceneInfo.classCount)
+        objectClassList[stageObjectIDs[classID]].lateUpdate = lateUpdate;
+}
+
+void Port_SetUpdate(unsigned short classID, void (*update)(void))
+{
+    if (classID && classID < sceneInfo.classCount)
+        objectClassList[stageObjectIDs[classID]].update = update;
+}
+
+void Port_SetDraw(unsigned short classID, void (*draw)(void))
+{
+    if (classID && classID < sceneInfo.classCount)
+        objectClassList[stageObjectIDs[classID]].draw = draw;
+}
 
 int32 RSDK::globalObjectCount = 0;
 int32 RSDK::globalObjectIDs[OBJECT_COUNT];
@@ -423,7 +471,7 @@ void RSDK::InitObjects()
 void RSDK::ProcessObjects()
 {
     DEV_STAGE(STAGE_UPDATE);
-#if RETRO_PLATFORM == RETRO_3DS
+#if RETRO_PLATFORM == RETRO_3DS || RETRO_PLATFORM == RETRO_VITA
     PortGame_Tick();
 #endif
     for (int32 i = 0; i < DRAWGROUP_COUNT; ++i) drawGroups[i].entityCount = 0;
@@ -489,8 +537,8 @@ void RSDK::ProcessObjects()
                         int32 sx = abs(sceneInfo.entity->position.x - cameras[s].position.x);
                         int32 sy = abs(sceneInfo.entity->position.y - cameras[s].position.y);
 
-                        if (sx <= sceneInfo.entity->updateRange.x + cameras[s].offset.x
-                            && sy <= sceneInfo.entity->updateRange.y + cameras[s].offset.y) {
+                        if (sx <= BoundsLimit(sceneInfo.entity->updateRange.x + cameras[s].offset.x, cameras[s].offset.x)
+                            && sy <= BoundsLimit(sceneInfo.entity->updateRange.y + cameras[s].offset.y, cameras[s].offset.x)) {
                             sceneInfo.entity->inRange = true;
                             break;
                         }
@@ -503,7 +551,7 @@ void RSDK::ProcessObjects()
                     for (int32 s = 0; s < cameraCount; ++s) {
                         int32 sx = abs(sceneInfo.entity->position.x - cameras[s].position.x);
 
-                        if (sx <= sceneInfo.entity->updateRange.x + cameras[s].offset.x) {
+                        if (sx <= BoundsLimit(sceneInfo.entity->updateRange.x + cameras[s].offset.x, cameras[s].offset.x)) {
                             sceneInfo.entity->inRange = true;
                             break;
                         }
@@ -516,7 +564,7 @@ void RSDK::ProcessObjects()
                     for (int32 s = 0; s < cameraCount; ++s) {
                         int32 sy = abs(sceneInfo.entity->position.y - cameras[s].position.y);
 
-                        if (sy <= sceneInfo.entity->updateRange.y + cameras[s].offset.y) {
+                        if (sy <= BoundsLimit(sceneInfo.entity->updateRange.y + cameras[s].offset.y, cameras[s].offset.x)) {
                             sceneInfo.entity->inRange = true;
                             break;
                         }
@@ -530,7 +578,7 @@ void RSDK::ProcessObjects()
                         int32 sx = FROM_FIXED(abs(sceneInfo.entity->position.x - cameras[s].position.x));
                         int32 sy = FROM_FIXED(abs(sceneInfo.entity->position.y - cameras[s].position.y));
 
-                        if (sx * sx + sy * sy <= sceneInfo.entity->updateRange.x + cameras[s].offset.x) {
+                        if (sx * sx + sy * sy <= RBoundsLimit(sceneInfo.entity->updateRange.x + cameras[s].offset.x)) {
                             sceneInfo.entity->inRange = true;
                             break;
                         }
@@ -717,8 +765,8 @@ void RSDK::ProcessFrozenObjects()
                         int32 sx = abs(sceneInfo.entity->position.x - cameras[s].position.x);
                         int32 sy = abs(sceneInfo.entity->position.y - cameras[s].position.y);
 
-                        if (sx <= sceneInfo.entity->updateRange.x + cameras[s].offset.x
-                            && sy <= sceneInfo.entity->updateRange.y + cameras[s].offset.y) {
+                        if (sx <= BoundsLimit(sceneInfo.entity->updateRange.x + cameras[s].offset.x, cameras[s].offset.x)
+                            && sy <= BoundsLimit(sceneInfo.entity->updateRange.y + cameras[s].offset.y, cameras[s].offset.x)) {
                             sceneInfo.entity->inRange = true;
                             break;
                         }
@@ -731,7 +779,7 @@ void RSDK::ProcessFrozenObjects()
                     for (int32 s = 0; s < cameraCount; ++s) {
                         int32 sx = abs(sceneInfo.entity->position.x - cameras[s].position.x);
 
-                        if (sx <= sceneInfo.entity->updateRange.x + cameras[s].offset.x) {
+                        if (sx <= BoundsLimit(sceneInfo.entity->updateRange.x + cameras[s].offset.x, cameras[s].offset.x)) {
                             sceneInfo.entity->inRange = true;
                             break;
                         }
@@ -744,7 +792,7 @@ void RSDK::ProcessFrozenObjects()
                     for (int32 s = 0; s < cameraCount; ++s) {
                         int32 sy = abs(sceneInfo.entity->position.y - cameras[s].position.y);
 
-                        if (sy <= sceneInfo.entity->updateRange.y + cameras[s].offset.y) {
+                        if (sy <= BoundsLimit(sceneInfo.entity->updateRange.y + cameras[s].offset.y, cameras[s].offset.x)) {
                             sceneInfo.entity->inRange = true;
                             break;
                         }
@@ -758,7 +806,7 @@ void RSDK::ProcessFrozenObjects()
                         int32 sx = FROM_FIXED(abs(sceneInfo.entity->position.x - cameras[s].position.x));
                         int32 sy = FROM_FIXED(abs(sceneInfo.entity->position.y - cameras[s].position.y));
 
-                        if (sx * sx + sy * sy <= sceneInfo.entity->updateRange.x + cameras[s].offset.x) {
+                        if (sx * sx + sy * sy <= RBoundsLimit(sceneInfo.entity->updateRange.x + cameras[s].offset.x)) {
                             sceneInfo.entity->inRange = true;
                             break;
                         }
@@ -817,6 +865,44 @@ void RSDK::ProcessFrozenObjects()
     RunModCallbacks(MODCB_ONLATEUPDATE, INT_TO_VOID(ENGINESTATE_FROZEN));
 #endif
 }
+#if !RETRO_USE_ORIGINAL_CODE
+// The order the original's bubble sort gives (deepest zdepth first, equal ones as they were: it is stable), by a merge
+// sort over the depths read once. The bubble sort read two entities' zdepth for each of its n^2 / 2 steps: a Special
+// Stage+ with hundreds of rings and spheres in one sorted group spent 5 ms of a Vita frame there.
+static void SortDrawList(DrawList *list)
+{
+    static int32 key[ENTITY_COUNT], keyTmp[ENTITY_COUNT];
+    static uint16 tmp[ENTITY_COUNT];
+    const int32 n = list->entityCount;
+    if (n < 2)
+        return;
+    uint16 *a = list->entries;
+    for (int32 i = 0; i < n; ++i) key[i] = objectEntityList[a[i]].zdepth;
+    int32 *ka = key, *kb = keyTmp;
+    uint16 *va = a, *vb = tmp;
+    for (int32 width = 1; width < n; width *= 2) {
+        for (int32 lo = 0; lo < n; lo += 2 * width) {
+            const int32 mid = lo + width < n ? lo + width : n, hi = lo + 2 * width < n ? lo + 2 * width : n;
+            int32 i = lo, j = mid, k = lo;
+            while (i < mid && j < hi) {
+                if (ka[j] > ka[i]) // a later one goes first only when deeper
+                    kb[k] = ka[j], vb[k++] = va[j++];
+                else
+                    kb[k] = ka[i], vb[k++] = va[i++];
+            }
+            while (i < mid) kb[k] = ka[i], vb[k++] = va[i++];
+            while (j < hi) kb[k] = ka[j], vb[k++] = va[j++];
+        }
+        int32 *kt = ka;
+        ka = kb, kb = kt;
+        uint16 *vt = va;
+        va = vb, vb = vt;
+    }
+    if (va != a)
+        memcpy(a, va, n * sizeof(uint16));
+}
+#endif
+
 void RSDK::ProcessObjectDrawLists()
 {
     DEV_STAGE(STAGE_DRAW);
@@ -826,10 +912,13 @@ void RSDK::ProcessObjectDrawLists()
 #if RETRO_PLATFORM == RETRO_3DS
     if (RenderDevice::CheckForFrameSkip() || !DEV_SW_DRAW)
       return;
+#elif RETRO_PLATFORM == RETRO_VITA
+    if (RenderDevice::CheckForFrameSkip()) // OPTIONS > FRAME SKIP: a late pass is not drawn
+        return;
 #endif
 
     if (sceneInfo.state != ENGINESTATE_LOAD && sceneInfo.state != (ENGINESTATE_LOAD | ENGINESTATE_STEPOVER)) {
-#if RETRO_PLATFORM == RETRO_3DS
+#if RETRO_GPUFRAME
         currentScreen = &screens[0];
         GpuFrame::Begin();
 #endif
@@ -855,6 +944,7 @@ void RSDK::ProcessObjectDrawLists()
                         list->hookCB();
 
                     if (list->sorted) {
+#if RETRO_USE_ORIGINAL_CODE
                         for (int32 e = 0; e < list->entityCount; ++e) {
                             for (int32 i = list->entityCount - 1; i > e; --i) {
                                 int32 slot1 = list->entries[i - 1];
@@ -865,6 +955,9 @@ void RSDK::ProcessObjectDrawLists()
                                 }
                             }
                         }
+#else
+                        SortDrawList(list);
+#endif
                     }
 
                     for (int32 i = 0; i < list->entityCount; ++i) {
@@ -1125,7 +1218,7 @@ void RSDK::ProcessObjectDrawLists()
             currentScreen++;
             sceneInfo.currentScreenID++;
         }
-#if RETRO_PLATFORM == RETRO_3DS
+#if RETRO_GPUFRAME
         GpuFrame::End();
 #endif
     }

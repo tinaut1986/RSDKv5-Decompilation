@@ -80,8 +80,10 @@ at boot the game offers to extract it from the console's own Home Menu (`Port::E
   - Never commit directly on `main` or `release/*`. Commit only when the owner asks.
 - `main` is the GitHub default branch (since 2026-10-24: visitors see the stable state); `master` is SaturnSH2x2's
   history and we do not use it.
-- Releases: `tools/version.sh` gives the version from git; a tag `vX.Y.Z` runs `.github/workflows/build-release.yml`, which
-  builds the CIA and publishes it (beta = pre-release, built with the dev tools, off a `release/*` branch; stable on
+- Releases: `tools/version.sh` gives the version from git; a tag runs `.github/workflows/build-release.yml`, which
+  builds the CIA and/or the Vita's VPK and publishes them. Three kinds of tag, one version counter (as in `../mzm`):
+  `vX.Y.Z` both platforms, `3ds-vX.Y.Z` the 3DS only, `vita-vX.Y.Z` the Vita only; each updater sees the general tags
+  and its own (docs/release-notes/README.md). The workflow publishes them (beta = pre-release, built with the dev tools, off a `release/*` branch; stable on
   `main`). Notes for the updater: `docs/release-notes/vX.Y.Z.md` (see its README). The in-game updater reads them. `main`, the release branch (`release/v0.4.5` since 2026-10-28, after the `v0.4.4` stable) and the open feature branches are on `origin`.
 - Commit only when the owner asks; the owner asked for commits at the end of each long task.
 - **Issues** are enabled on `origin` (2026-10-22): pending work, bugs and the owner's requests go there (English, label
@@ -135,7 +137,7 @@ tools/site.sh "SET heapcheck 1"             # debug: walk the heap every frame a
 tools/site.sh "SET music 0"                 # debug: no music streams (tell a music fault from others); not saved
 tools/site.sh "TOUCH 230 125"               # one tap on the bottom screen (320x240): drive its tabs, options, dropdowns
 tools/site.sh "ACH ACH_GHZ"                 # unlock one achievement (test the notice, the sound, the ACHIEVEMENTS tab; it stays unlocked)
-tools/site.sh "SET theme N"                 # the bottom screen's colour theme (OPTIONS > THEME: 0 Mania, 1 Mania outline, 2 classic .. 6 Green Hill)
+tools/site.sh "SET theme N"                 # the bottom screen's theme (OPTIONS > THEME: 0 classic, 1 options, 2 pause, 3 main menu); "SET accent N": the classic one's colours (0 Mania, 1 Sonic, 2 Knuckles, 3 Super Sonic, 4 Green Hill, 5 grey)
 tools/scene-sweep.sh [-i IP] name           # load every scene, log each load's storage pools; stops if the game dies
 tools/ss-tour.sh [-i IP]                    # Special Stages 4, 4+, 7, 1+, 5, 6, 7+: fps and the floor's reason every 5 s
 tools/fbi-install.py IP [file.cia]          # send a CIA to FBI's Remote Install when the game's FTP is down

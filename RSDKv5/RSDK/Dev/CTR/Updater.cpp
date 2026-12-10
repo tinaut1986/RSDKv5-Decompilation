@@ -48,6 +48,10 @@ static char launch_file[768];
 // boot_check: the check started by Updater_Init(autoCheck) has not finished. auto_active: it found a
 // newer build and the player has not answered (or dismissed) the prompt yet.
 static volatile bool boot_check, auto_active;
+// Dev-tools builds: sdmc:/3ds/Sonic Mania 3DS/debug/update-list.txt holds another URL for the release list (http
+// allowed); the assets are then fetched from that URL's folder by name, to test an update from a computer (as the
+// Vita's, docs/vita.md). Empty: GitHub.
+static char debugList[256];
 
 static bool cancelled(void) { return __atomic_load_n(&cancel, __ATOMIC_ACQUIRE) || aptShouldClose(); }
 static void publish(UpdateState state, const char *message) {
@@ -55,6 +59,7 @@ static void publish(UpdateState state, const char *message) {
   status.state = state; status.progress = 0; status.revision++;
   snprintf(status.message, sizeof(status.message), "%s", message ? message : "");
   LightLock_Unlock(&lock);
+  UpdateLog("updater: state %d %s", (int)state, message ? message : "");
 }
 void Updater_GetStatus(UpdateStatus *out) {
   if (!initialized) { memset(out, 0, sizeof(*out)); return; }
@@ -143,8 +148,8 @@ static bool fetch(const char *url, Transfer *t) {
   curl_easy_setopt(c, CURLOPT_USERAGENT, "Sonic-Mania-3DS-tinaut/" PORT_VERSION);
   curl_easy_setopt(c, CURLOPT_FOLLOWLOCATION, 1L);
   curl_easy_setopt(c, CURLOPT_MAXREDIRS, 5L);
-  curl_easy_setopt(c, CURLOPT_PROTOCOLS_STR, "https");
-  curl_easy_setopt(c, CURLOPT_REDIR_PROTOCOLS_STR, "https");
+  curl_easy_setopt(c, CURLOPT_PROTOCOLS_STR, debugList[0] ? "http,https" : "https");
+  curl_easy_setopt(c, CURLOPT_REDIR_PROTOCOLS_STR, debugList[0] ? "http,https" : "https");
   curl_easy_setopt(c, CURLOPT_SSL_VERIFYPEER, 1L);
   curl_easy_setopt(c, CURLOPT_SSL_VERIFYHOST, 2L);
   struct curl_blob ca = { (void *)kUpdateCa, sizeof(kUpdateCa) - 1, CURL_BLOB_NOCOPY };
@@ -262,7 +267,7 @@ static void run_job(void *arg) {
   if (!download_job) {
     // The list, not /latest: with + BETAS the newest of betas and stable releases wins, and
     // the notes cover every release between this build and it (Update_ParseReleases).
-    const char *url = "https://api.github.com/repos/" UPDATE_REPOSITORY "/releases?per_page=100";
+    const char *url = debugList[0] ? debugList : "https://api.github.com/repos/" UPDATE_REPOSITORY "/releases?per_page=100";
     if (!fetch(url, &t)) goto done;
     UpdateRelease candidate;
     // A beta build is older than the stable release of its own number, but must never be
@@ -281,13 +286,19 @@ static void run_job(void *arg) {
     if (newer && boot_check) auto_active = true;
     ok = true;
   } else {
-    if (!Update_AllowedDownloadUrl(release.url) || !enough_space(release.size * 2ull + 16 * 1024 * 1024)) {
+    if ((!debugList[0] && !Update_AllowedDownloadUrl(release.url)) || !enough_space(release.size * 2ull + 16 * 1024 * 1024)) {
       publish(UPDATE_ERROR, "NOT ENOUGH SD SPACE"); goto done;
     }
     if (homebrew && !launch_file[0]) { publish(UPDATE_ERROR, "3DSX LAUNCH PATH UNKNOWN"); goto done; }
     t.expected = release.size;
     if (!open_download(&t)) { publish(UPDATE_ERROR, "CANNOT WRITE TO SD CARD"); goto done; }
-    bool fetched = fetch(release.url, &t);
+    char url[sizeof(release.url) + sizeof(debugList)];
+    snprintf(url, sizeof(url), "%s", release.url);
+    if (debugList[0]) { // the asset from the debug list's own folder (the list keeps GitHub URLs, which the parser requires)
+      const char *name = strrchr(release.url, '/'), *dir = strrchr(debugList, '/');
+      snprintf(url, sizeof(url), "%.*s%s", dir ? (int)(dir - debugList) : 0, debugList, name ? name : "/");
+    }
+    bool fetched = fetch(url, &t);
     if (!close_download(&t, fetched)) goto done;
     publish(UPDATE_VERIFYING, "VERIFYING DOWNLOAD");
     if (!verify_file()) { publish(UPDATE_ERROR, "DOWNLOAD CHECK FAILED"); goto done; }
@@ -348,6 +359,13 @@ void Updater_Init(const char *path, bool autoCheck) {
   mkdir(UPDATE_DIR, 0777);
   if (homebrew && path && !strncmp(path, "sdmc:/", 6) && strlen(path) < sizeof(launch_file) &&
       strlen(path) > 5 && !strcmp(path + strlen(path) - 5, ".3dsx")) strcpy(launch_file, path);
+#if MANIA_DEV_TOOLS
+  if (FILE *f = fopen("sdmc:" APP_DIR_FS "/debug/update-list.txt", "r")) {
+    if (fgets(debugList, sizeof(debugList), f)) debugList[strcspn(debugList, "\r\n ")] = 0;
+    fclose(f);
+    if (debugList[0]) UpdateLog("updater: release list from %s (debug)", debugList);
+  }
+#endif
   status.prerelease = Port::betas;
   boot_check = autoCheck;
   if (autoCheck) Updater_Check();

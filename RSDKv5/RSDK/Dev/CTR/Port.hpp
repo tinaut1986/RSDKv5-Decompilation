@@ -22,7 +22,8 @@ extern int hud;         // TOP HUD: 0 shown, 1 auto (hidden while the GAME tab i
 extern int tab;         // the bottom screen's open tab (BottomUi)
 extern bool autoUpdate; // UPDATES > AUTO UPDATE: look for a newer build at boot and offer it
 extern bool betas;      // UPDATES > BETAS: the beta channel too (pre-releases)
-extern int theme;       // OPTIONS > THEME: the bottom screen's colours (BottomUi's kThemes)
+extern int theme;       // OPTIONS > THEME: the bottom screen's look: 0 classic, 1 options, 2 pause, 3 main menu (the game's)
+extern int accent;      // OPTIONS > ACCENT: the classic look's colours: 0 Mania, 1 Sonic, 2 Knuckles, 3 Super Sonic, 4 Green Hill, 5 grey
 extern int depth3d;     // OPTIONS > 3D DEPTH: the 3D effect's strength, 0..4 = 50 75 100 150 200 % (2 = as designed)
 extern bool plus;       // OPTIONS > PLUS: Sonic Mania Plus content (Mighty, Ray, Encore); off by default, read at boot
 extern bool plusAsked;  // the one-time question (OfferPlus) was answered

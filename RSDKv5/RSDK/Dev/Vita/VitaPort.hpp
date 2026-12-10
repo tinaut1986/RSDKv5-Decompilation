@@ -1,0 +1,67 @@
+#ifndef VITA_PORT_HPP
+#define VITA_PORT_HPP
+
+// The player's side of the Vita port: the options of the pause menu (VitaUi, SELECT), saved in
+// ux0:data/SonicMania/port-settings.ini, next to the game's own Settings.ini. The names follow the 3DS port's
+// (Dev/CTR/Port.hpp), whose options these are where they make sense on the Vita.
+
+#if RETRO_PLATFORM == RETRO_VITA
+
+namespace RSDK
+{
+namespace Port
+{
+
+extern int fps;          // OPTIONS > SHOW FPS: 0 off, 1 top left, 2 top right, 3 bottom left, 4 bottom right
+extern int scale;        // OPTIONS > SCALING: 0 sharp (even pixels, soft edges), 1 smooth (bilinear), 2 pixel (nearest),
+                         // 3 pixel perfect (stages 960x544 at 1x), 4 pixel perfect x2 (stages 480x272 at 2x): a larger
+                         // view that fills the screen unscaled; the menus and other scenes stay 424x240, sharp
+enum { SCALE_PERFECT = 3, SCALE_PERFECT2 = 4, SCALE_COUNT = 5 };
+extern bool frameSkip; // OPTIONS > FRAME SKIP: a pass the GPU makes late is not drawn, the game keeps its speed; off by default
+extern bool stageView; // the scene takes the PIXEL PERFECT view: a stage, a special stage or a stage cutscene (not the
+                       // menus, Blue Spheres, Puyo Puyo, D.A. Garden, Try Again or the pinball: RenderDevice::SceneLoading)
+extern int32 pictureScale; // the GPU draws the scene's picture at this many times the game's size (2 on the pinball:
+                           // its 3D table and models come out sharp; RenderDevice::SceneLoading), else 1
+// The game's picture for the scaling and the scene: 424x240 (fills the screen at 2.26x), 960x544 or 480x272.
+void GameSize(int32 *w, int32 *h);
+extern bool plus;        // OPTIONS > PLUS: Sonic Mania Plus content (Mighty, Ray, Encore); off by default, read at boot
+extern bool plusAsked;   // the one-time question (OfferPlus) was answered
+extern bool extras;      // OPTIONS > EXTRAS: shows the EXTRAS tab (IMMORTAL, AIR JUMP, STAGES); off by default
+extern bool immortal;    // EXTRAS > IMMORTAL: player 1 kept invincible (PortGame_Immortal); saved, with EXTRAS on
+extern bool airJump;     // EXTRAS > AIR JUMP: hold triangle in the air to keep rising (PortGame_AirJump)
+extern bool cameraAhead; // OPTIONS > CAMERA: AHEAD moves the view ahead of the player at speed; CLASSIC is the game's
+extern bool autoUpdate;  // UPDATES > AUTO CHECK: look for a newer release at boot (on by default)
+extern bool betas;       // UPDATES > BETAS: the updater offers betas too (off by default; on in beta builds)
+// OPTIONS > THEME: how the SELECT menu looks. CLASSIC: the cut panels of the 3DS screen; MANIA: the game's OPTIONS menu
+// (its heading, its rings behind, every tab but GAME as a list of slanted buttons); PAUSE: the game's pause menu (the
+// game dimmed behind, the same lists as a staircase); MAIN MENU: the game's main menu (THEME MANIA's layout in its
+// yellow, the lists down a diagonal beside a window onto the game, the chosen button bouncing in the pulsing colour).
+// All use the game's button icons.
+enum { THEME_CLASSIC, THEME_MANIA, THEME_PAUSE, THEME_MENU, THEME_COUNT };
+extern int theme;
+extern bool gameFont; // OPTIONS > FONT: the game's own letters (UI/SmallFont.bin, UI/UIElements.bin) instead of the console's
+
+void Load(); // before the engine starts
+void Save();
+
+void SetExtras(bool on); // off: IMMORTAL and AIR JUMP go off too
+void ApplyExtras();      // every frame: the extras and the camera handed to the game (GameInfo.c)
+// EXTRAS > STAGES: load that scene of the scene list (category, index in it), at the next engine pass.
+void LoadScene(int category, int scene);
+// OPTIONS > INTRO: the intro video, as the title screen plays it (altMusic: IntroTee.ogg).
+void PlayIntro(bool altMusic);
+
+// Sonic Mania Plus: the decompilation's license wants every build given to anyone to start with it off. OfferPlus
+// asks once (after the engine's init, before the first scene) when the data has the Plus content; ApplyPlus hands
+// the option to the engine's DLC check.
+void OfferPlus();
+void ApplyPlus();
+bool PlusApplied();
+bool DataHasPlus();
+
+} // namespace Port
+} // namespace RSDK
+
+#endif
+
+#endif

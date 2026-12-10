@@ -4,7 +4,7 @@
 #include "RSDK/Graphics/CTR/GpuRender.hpp"
 #include "RSDK/Graphics/CTR/GpuScene3D.hpp"
 
-#if RETRO_PLATFORM == RETRO_3DS
+#if RETRO_GPUFRAME
 
 #include <stdio.h>
 #include <string.h>
@@ -33,7 +33,7 @@ unsigned MAX_CMDS, ARENA_SIZE;
 Cmd *sCmds;
 uint8 *sArena;
 unsigned sCount, sArenaUsed;
-uint8 sLineBuf[SCREEN_YSIZE];
+uint8 sLineBuf[SCREEN_YMAX];
 GpuFrame::Stats sStats;
 int16 sEndClip[4];
 bool sRecorded;         // this frame's draw lists were recorded (Begin got going)

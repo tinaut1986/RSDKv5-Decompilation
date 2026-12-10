@@ -223,9 +223,16 @@ static void CameraAhead(void)
     }
 }
 
+#if PORT_TALL_SCREEN
+void PortGame_TallScreen(void); // Dev/Vita/TallScreen.c
+#endif
+
 void PortGame_Tick(void)
 {
     CameraAhead();
+#if PORT_TALL_SCREEN
+    PortGame_TallScreen(); // the scanline callbacks for screens taller than 240 lines
+#endif
     if (!UICreditsText || !UICreditsText->classID)
         return;
     for (int i = 0; i < ENTITY_COUNT; ++i) {

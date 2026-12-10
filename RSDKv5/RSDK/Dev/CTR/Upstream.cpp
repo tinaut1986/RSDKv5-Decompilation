@@ -1,12 +1,17 @@
 #include "RSDK/Core/RetroEngine.hpp"
 #include "RSDK/Dev/CTR/Upstream.hpp"
+#include "RSDK/Dev/CTR/DevTools.hpp"
+
+#if RETRO_PLATFORM == RETRO_3DS || RETRO_PLATFORM == RETRO_VITA
+
+#if RETRO_PLATFORM == RETRO_3DS
 #include "RSDK/Dev/CTR/BottomUi.hpp"
 #include "RSDK/Dev/CTR/PortText.hpp"
 #include "RSDK/Dev/CTR/DspFirm.h"
-
-#if RETRO_PLATFORM == RETRO_3DS
-
 #include <3ds.h>
+#else
+#include "RSDK/Dev/Vita/VitaUi.hpp"
+#endif
 #include <dirent.h>
 #include <stdio.h>
 #include <string.h>
@@ -34,6 +39,7 @@ bool Port::UpstreamFallback(const char *path, const char *name, char *out, unsig
     return true;
 }
 
+#if RETRO_PLATFORM == RETRO_3DS
 // ---------------------------------------------------------------- missing game data (#14)
 
 static bool HasPackExtension(const char *name)
@@ -127,6 +133,7 @@ bool Port::MissingDataStop()
     BottomUi::Ask(title, lines, 3, Tr("EXIT"), NULL, where);
     return true;
 }
+#endif
 
 // ---------------------------------------------------------------- save import (../zelda-tmc-3ds upstream_import_3ds.c)
 
@@ -207,8 +214,13 @@ void Port::OfferSaveImport()
 {
     char path[0x200];
     snprintf(path, sizeof(path), "%s%s", SKU::userFileDir, kMarker);
+#if RETRO_PLATFORM == RETRO_3DS
     if (IsFile(path) || !BottomUi::Ready())
         return;
+#else
+    if (IsFile(path))
+        return;
+#endif
     snprintf(path, sizeof(path), "%s%s", SKU::userFileDir, "SaveData.bin");
     if (IsFile(path)) // saves of our own already: nothing to offer, ever
         return;
@@ -216,24 +228,38 @@ void Port::OfferSaveImport()
     if (!count)
         return;
 
+#if RETRO_PLATFORM == RETRO_3DS
     const char *lines[] = { Tr("SAVES OF THE ORIGINAL 3DS PORT FOUND"), Tr("IN /3DS/SONICMANIA/. COPY THEM TO THIS APP?"),
                             Tr("THE ORIGINAL APP KEEPS ITS OWN.") };
     int answer = BottomUi::Ask(Tr("IMPORT SAVES"), lines, 3, Tr("COPY"), Tr("SKIP"));
+#else
+    const char *lines[] = { "SAVES OF THE EARLIER PS VITA PORT FOUND IN UX0:DATA/MANIA/.", "COPY THEM TO THIS GAME?",
+                            "THE OTHER GAME KEEPS ITS OWN." };
+    int answer = VitaUi::Ask("IMPORT SAVES", lines, 3, "COPY", "SKIP");
+#endif
     if (answer < 0)
         return; // closed from HOME: ask again next time
     if (!answer) {
         WriteMarker("skipped");
         return;
     }
+#if RETRO_PLATFORM == RETRO_3DS
     mkdir("/3ds", 0777);
+#endif
     mkdir(SKU::userFileDir, 0777);
     bool ok = true;
     for (int i = 0; i < count; ++i)
         ok = CopySave(sNames[i]) && ok;
     WriteMarker(ok ? "copied" : "failed");
     DEV_LOG("save import: %d files, %s", count, ok ? "copied" : "FAILED");
+#if RETRO_PLATFORM == RETRO_3DS
     BottomUi::Ask(Tr(ok ? "SAVES COPIED" : "COPY FAILED"), NULL, 0, "OK", NULL);
+#else
+    VitaUi::Ask(ok ? "SAVES COPIED" : "COPY FAILED", NULL, 0, "OK", NULL);
+#endif
 }
+
+#if RETRO_PLATFORM == RETRO_3DS
 
 // ---------------------------------------------------------------- DSP firmware (../sm-3ds dsp_firm_ui.c)
 
@@ -266,5 +292,6 @@ void Port::EnsureDspFirmware()
     const char *failed[] = { code };
     BottomUi::Ask(Tr("COULD NOT EXTRACT IT."), failed, 1, "OK", NULL);
 }
+#endif
 
 #endif

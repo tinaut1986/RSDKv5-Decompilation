@@ -108,7 +108,26 @@ void RSDK::PrintLog(int32 mode, const char *message, ...)
 #endif
         }
 
-#if !RETRO_USE_ORIGINAL_CODE && RETRO_PLATFORM != RETRO_ANDROID
+#if !RETRO_USE_ORIGINAL_CODE && RETRO_PLATFORM == RETRO_VITA
+        // One handle for the run, buffered (the log starts anew each run): opening the file for every line, as below,
+        // cost ~40 ms on the memory card, and a load logs a line for every file it opens (2 s of a zone's load). An
+        // error is written out at once; the rest when the buffer fills.
+        static FILE *vitaLog = NULL;
+        static bool vitaLogTried = false;
+        if (!vitaLogTried) {
+            vitaLogTried = true;
+            char logPath[0x100];
+            sprintf_s(logPath, sizeof(logPath), "%slog.txt", SKU::userFileDir);
+            vitaLog = fopen(logPath, "w");
+            if (vitaLog)
+                setvbuf(vitaLog, NULL, _IOFBF, 0x8000);
+        }
+        if (vitaLog) {
+            fwrite(outputString, 1, strlen(outputString), vitaLog);
+            if (mode != PRINT_NORMAL)
+                fflush(vitaLog);
+        }
+#elif !RETRO_USE_ORIGINAL_CODE && RETRO_PLATFORM != RETRO_ANDROID
         char logPath[0x100];
         sprintf_s(logPath, sizeof(logPath), "%slog.txt", SKU::userFileDir);
         FileIO *file = fOpen(logPath, "a");

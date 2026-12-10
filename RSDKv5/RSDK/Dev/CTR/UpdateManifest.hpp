@@ -9,6 +9,16 @@
 #define UPDATE_REPOSITORY "tinaut1986/RSDKv5-Decompilation"
 #define UPDATE_REPOSITORY_NAMES { UPDATE_REPOSITORY, "tinaut1986/SonicMania-3DS", "tinaut1986/SonicMania" }
 #define UPDATE_MAX_FILE (32u * 1024u * 1024u)
+// Release tags (one version counter for all of them, docs/release-notes/README.md): "vX.Y.Z" ships for every platform,
+// "3ds-vX.Y.Z" or "vita-vX.Y.Z" for that one only. A build takes the general tags and its own platform's; another
+// platform's tag is not a version for it. Its asset is sonic-mania-<platform>-vX.Y.Z.<cia|3dsx|vpk>.
+#if defined(__vita__)
+#define UPDATE_PLATFORM "vita"
+#else
+#define UPDATE_PLATFORM "3ds"
+#endif
+// The X.Y.Z of a release tag this build takes ("v0.4.15", "3ds-v0.4.15" on the 3DS), or NULL.
+const char *Update_TagVersion(const char *tag);
 typedef struct UpdateRelease {
   char version[48];
   char notes[12289];
