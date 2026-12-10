@@ -1043,6 +1043,7 @@ struct GameGlyph {
 static GameGlyph sGlyph[GS_COUNT][GF_COUNT];
 static ArtFrame sMenuArt[MART_COUNT];
 static C3D_Tex sGlyphTex;
+static u16 *sGlyphPixels; // where the glyphs are written: a linear staging buffer while LoadGameFont runs
 static bool sGameFont;
 
 // The texture's packing: shelves left to right, a pixel apart
@@ -1081,7 +1082,7 @@ static bool CopyToGlyphTex(const SpriteFrame &f, const uint16 *pal, int part, Te
     int ox, oy;
     if (!PackRect(f.width, f.height, &ox, &oy))
         return false;
-    u16 *tex               = (u16 *)sGlyphTex.data;
+    u16 *tex               = sGlyphPixels;
     const GFXSurface &surf = gfxSurface[f.sheetID];
     for (int y = 0; y < f.height; ++y)
         for (int x = 0; x < f.width; ++x) {
@@ -1154,11 +1155,22 @@ static void CopyMenuArt(int id, const SpriteFrame *f, const uint16 *pal)
     a.img.subtex = &a.sub;
 }
 
+// The texture is built in a linear buffer and copied to VRAM, then the buffer is freed: in the linear heap its 256 KB
+// left the Old 3DS 2.39 MB at boot, short of the GPU renderer's atlases and vertex buffers (it fell back to the CPU,
+// "GPU INIT", from v0.5.4). In linear memory as before when VRAM has no room.
 static void LoadGameFont()
 {
-    if (!C3D_TexInit(&sGlyphTex, GF_TEX_W, GF_TEX_H, GPU_RGBA5551))
+    const u32 bytes = GF_TEX_W * GF_TEX_H * 2;
+    const bool vram = C3D_TexInitVRAM(&sGlyphTex, GF_TEX_W, GF_TEX_H, GPU_RGBA5551);
+    if (!vram && !C3D_TexInit(&sGlyphTex, GF_TEX_W, GF_TEX_H, GPU_RGBA5551))
         return;
-    memset(sGlyphTex.data, 0, GF_TEX_W * GF_TEX_H * 2);
+    sGlyphPixels = vram ? (u16 *)linearAlloc(bytes) : (u16 *)sGlyphTex.data;
+    if (!sGlyphPixels) {
+        C3D_TexDelete(&sGlyphTex);
+        memset(&sGlyphTex, 0, sizeof(sGlyphTex));
+        return;
+    }
+    memset(sGlyphPixels, 0, bytes);
     static uint16 pal[256];
     int letters[GS_COUNT] = {};
     const uint16 font = LoadSpriteAnimation("UI/SmallFont.bin", SCOPE_STAGE);
@@ -1175,7 +1187,14 @@ static void LoadGameFont()
     const uint16 headings = LoadSpriteAnimation("UI/HeadingsEN.bin", SCOPE_STAGE);
     if (SheetPalette("UI/HeadingsEN.bin", pal))
         for (int i = 0; i < 2; ++i) CopyMenuArt(MART_HEADING + i, FrameOf(headings, 5 + i, 0), pal);
-    C3D_TexFlush(&sGlyphTex);
+    if (vram) {
+        GSPGPU_FlushDataCache(sGlyphPixels, bytes);
+        C3D_SyncTextureCopy((u32 *)sGlyphPixels, 0, (u32 *)sGlyphTex.data, 0, bytes, 8); // a plain copy (CopyToVram)
+        linearFree(sGlyphPixels);
+    }
+    else
+        C3D_TexFlush(&sGlyphTex);
+    sGlyphPixels = NULL;
     C3D_TexSetFilter(&sGlyphTex, GPU_NEAREST, GPU_NEAREST);
     sGameFont = letters[GS_SMALLFONT] > 60;
     DEV_LOG("game letters %d/%d/%d/%d, texture to row %d, heading bar %dx%d, heading %dx%d, slim A %dx%d, small a %dx%d", letters[0],
