@@ -3643,6 +3643,8 @@ SceGxmTexture *VitaUi::Overlay(unsigned frame)
     return &c->tex;
 }
 
+void VitaUi::OverlayRows(int *lo, int *hi) { *lo = sDrawnLo, *hi = sDrawnHi; }
+
 void VitaUi::LoadBegin(const char *title)
 {
     memset(&sLoad, 0, sizeof(sLoad));

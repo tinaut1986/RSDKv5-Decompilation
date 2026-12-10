@@ -46,6 +46,11 @@ extern bool layerDepth;
 // Rotozoom layers read a flat window of their pixels (GpuRender's FlatWin) where their lines fit it; "flatroto 0":
 // the layer program for every line (compare).
 extern bool flatRoto;
+// Opaque rotozoom layers (no transparent tile) drawn in the depth frames' first pass, so the layers they cover are
+// not shaded under them; "rotodepth 0": in the frame's order (compare).
+extern bool rotoDepth;
+// debug (switch skiplayer N): bit l set, tile layer l is not drawn (either pass)
+extern int32 skipLayerIndex;
 // debug (switch cmdstats 1): the next drawn frame's commands by type, ink and layer kind, and its scene breaks, to the log
 extern bool cmdStats;
 // debug (switch skipcmds N): bit t set, the commands of type t (GpuFrame::CmdType) are not drawn

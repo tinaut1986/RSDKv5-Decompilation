@@ -131,6 +131,12 @@ const char *const kFlatF = "half4 main(float2 vUv : TEXCOORD0, half4 vColor : TE
                            "    float idx = tex2D(win, (floor(vUv + 1.0f / 128.0f) + 0.5f) * uWin.xy).x;\n"
                            "    if (idx < 0.5f / 255.0f)\n"
                            "        discard;\n" PALETTE_LOOKUP "}\n";
+// The same without discard: an opaque rotozoom layer in a depth frame's first pass (RotoOpaque)
+const char *const kFlatOpaqueF = "half4 main(float2 vUv : TEXCOORD0, half4 vColor : TEXCOORD2, float vY : TEXCOORD3,\n"
+                                 "            uniform sampler2D win : TEXUNIT0, uniform sampler2D pal : TEXUNIT1, uniform sampler2D lines : TEXUNIT2,\n"
+                                 "            uniform float4 uWin) : COLOR\n"
+                                 "{\n"
+                                 "    float idx = tex2D(win, (floor(vUv + 1.0f / 128.0f) + 0.5f) * uWin.xy).x;\n" PALETTE_LOOKUP "}\n";
 
 // Deformed sprites (DrawDeformedSprite: the special stages' plasma) as one box: each screen line's source position and
 // step (ScanlineInfo position and deform, in pixels) come from `scan`, four rows of one texel a line; vUv.x is the
@@ -192,12 +198,13 @@ const char *const kPictureTintF = "half4 main(float2 vUv : TEXCOORD0, uniform sa
                                   "    return half4(o.rgb, 1.0f);\n"
                                   "}\n";
 
-Gxm::Program sSheet, sLayer, sColor, sPictureCmp, sLayerOpaque, sPictureTint, sTile, sTileOpaqueProg, sFlatProg, sDeformProg, sDeformSolidProg;
+Gxm::Program sSheet, sLayer, sColor, sPictureCmp, sLayerOpaque, sPictureTint, sTile, sTileOpaqueProg, sFlatProg, sFlatOpaqueProg, sDeformProg, sDeformSolidProg;
 struct Params {
     const SceGxmProgramParameter *screen, *a, *b, *mask;
-} sSheetP, sLayerP, sColorP, sPictureCmpP, sLayerOpaqueP, sPictureTintP, sTileP, sTileOpaqueProgP, sFlatProgP, sDeformProgP, sDeformSolidProgP;
+} sSheetP, sLayerP, sColorP, sPictureCmpP, sLayerOpaqueP, sPictureTintP, sTileP, sTileOpaqueProgP, sFlatProgP, sFlatOpaqueProgP, sDeformProgP, sDeformSolidProgP;
 bool sDeformReady; // the deformed sprites' program compiled (else they draw as a box a line)
 bool sDeformSolidReady; // and the one without transparent pixels
+bool sFlatOpaqueReady; // its variant without discard (opaque rotozoom layers in a depth frame's first pass)
 bool sFlatReady; // the flat window program compiled (else rotozoom layers draw with the layer program)
 bool sTileReady; // both tile programs compiled (else the layers draw as layer boxes)
 bool sTintReady;      // the tint program compiled (else tint frames go to the software renderer)
@@ -219,6 +226,7 @@ const Params &ParamsOf(const Gxm::Program *program)
            : program == &sTile        ? sTileP
            : program == &sTileOpaqueProg ? sTileOpaqueProgP
            : program == &sFlatProg       ? sFlatProgP
+           : program == &sFlatOpaqueProg ? sFlatOpaqueProgP
            : program == &sDeformProg     ? sDeformProgP
            : program == &sDeformSolidProg ? sDeformSolidProgP
                                       : sColorP;
@@ -325,17 +333,91 @@ void CopyTile(uint8 *dst, unsigned t)
 uint8 sTileOpaque[TILE_COUNT];
 uint32 sOpaqueDirty[TILE_COUNT / 32];
 
+// Rotozoom layers with no transparent pixel anywhere in their map (an empty entry reads tile 0xFFF, as the software
+// draws it): drawn in a depth frame's first pass without discard, the layers they cover are not shaded under them
+// (the Special Stage 4 ceiling hid a screen of sky that cost 8 ms of GPU time in PIXEL PERFECT). The count of entries
+// with a transparent pixel is kept per map row: a row the game rewrites is counted again, a tile change counts all.
+struct RotoOpacity {
+    const uint16 *layout = NULL;
+    int32 cols = 0, rows = 0;
+    uint16 *rowCount = NULL; // entries with a transparent pixel, per row
+    int32 dirtyLo = 0, dirtyHi = 0;
+    int32 total = 0;
+};
+RotoOpacity sRotoOpacity[LAYER_COUNT];
+
+void RotoRowsChanged(int32 layer, int32 lo, int32 hi)
+{
+    RotoOpacity &o = sRotoOpacity[layer];
+    o.dirtyLo      = lo < o.dirtyLo ? lo : o.dirtyLo;
+    o.dirtyHi      = hi > o.dirtyHi ? hi : o.dirtyHi;
+}
+
+void RotoTilesChanged()
+{
+    for (RotoOpacity &o : sRotoOpacity) o.dirtyLo = 0, o.dirtyHi = o.rows;
+}
+
 void UpdateTileOpacity()
 {
+    bool changed = false; // (the animated tiles change every frame, their opacity seldom)
     for (unsigned i = 0; i < TILE_COUNT / 32; ++i) {
         uint32 bits = sOpaqueDirty[i];
         while (bits) {
             const unsigned t = i * 32 + __builtin_ctz(bits);
             bits &= bits - 1;
-            sTileOpaque[t] = !memchr(&tilesetPixels[t * TILE_DATASIZE], 0, TILE_DATASIZE);
+            const uint8 opaque = !memchr(&tilesetPixels[t * TILE_DATASIZE], 0, TILE_DATASIZE);
+            changed |= opaque != sTileOpaque[t];
+            sTileOpaque[t] = opaque;
         }
         sOpaqueDirty[i] = 0;
     }
+    if (changed)
+        RotoTilesChanged();
+}
+
+// Whether the rotozoom layer of `c` is opaque everywhere (and the depth frames take it in their first pass).
+bool RotoOpaque(const Cmd &c)
+{
+    if (!sFlatOpaqueReady)
+        return false;
+    const TileLayer *layer = (const TileLayer *)(uintptr_t)c.p[0];
+    const int32 index      = (int32)(layer - tileLayers);
+    if (index < 0 || index >= LAYER_COUNT || !layer->layout || !layer->xsize || !layer->ysize)
+        return false;
+    RotoOpacity &o   = sRotoOpacity[index];
+    const int32 cols = 1 << layer->widthShift, rows = 1 << layer->heightShift;
+    if (o.layout != layer->layout || o.cols != cols || o.rows != rows) {
+        free(o.rowCount);
+        o          = RotoOpacity{};
+        o.rowCount = (uint16 *)calloc(rows, sizeof(uint16));
+        if (!o.rowCount)
+            return false;
+        o.layout = layer->layout, o.cols = cols, o.rows = rows;
+        o.dirtyLo = 0, o.dirtyHi = rows;
+    }
+    // rows counted again a few thousand entries a frame (Special Stage 4 sets tiles all over its 512x512 floor every
+    // frame: counting it whole was 2 ms of CPU time); while rows wait the layer counts as not opaque, which is only
+    // slower (the program with discard), never wrong
+    if (o.dirtyLo < o.dirtyHi) {
+        const int32 hi   = o.dirtyHi < rows ? o.dirtyHi : rows;
+        int32 y          = o.dirtyLo < 0 ? 0 : o.dirtyLo;
+        const int32 stop = y + (16384 + cols - 1) / cols < hi ? y + (16384 + cols - 1) / cols : hi;
+        for (; y < stop; ++y) {
+            const uint16 *row = layer->layout + y * cols;
+            int32 n           = 0;
+            for (int32 x = 0; x < cols; ++x) n += !sTileOpaque[(row[x] & 0xFFF) & 0x3FF];
+            o.total += n - o.rowCount[y];
+            o.rowCount[y] = (uint16)n;
+        }
+        if (y >= hi)
+            o.dirtyLo = 1 << 30, o.dirtyHi = 0;
+        else {
+            o.dirtyLo = y;
+            return false;
+        }
+    }
+    return o.total == 0;
 }
 
 // ---------------------------------------------------------------- flat windows (rotozoom layers)
@@ -615,6 +697,7 @@ bool sOutOfMemory;
 // Depth frames (Render): every command gets a depth by its place in the frame, later ones nearer; the opaque tiles of
 // the tile layers are drawn first with depth writes (sSpanMode 1), then the frame in its order with the depth test and
 // the layers' other tiles (2). Outside them (0) the layers draw all their non-empty tiles.
+bool sRotoDiscard; // a rotozoom layer with transparent tiles in the first pass: the programs that discard
 float sDepth = 0.5f; // the depth of the vertices being emitted (clip space)
 int32 sSpanMode;
 
@@ -1193,7 +1276,7 @@ Batch LayerBatch(LayoutTex *l, SceGxmTexture *lines, float wrapW, float wrapH, b
 {
     Batch b;
     memset(&b, 0, sizeof(b));
-    b.program = sSpanMode == 1 ? &sLayerOpaque : &sLayer;
+    b.program = sSpanMode == 1 && !sRotoDiscard ? &sLayerOpaque : &sLayer;
     b.blend   = Gxm::BLEND_OPAQUE;
     b.tex[0]  = &l->tex[l->cur];
     b.tex[1]  = sPalTex;
@@ -1394,7 +1477,7 @@ void EmitRotoRuns(const Cmd &c, TileLayer *layer, LayoutTex *l, unsigned n, floa
     Batch fb;
     if (winTex) {
         memset(&fb, 0, sizeof(fb));
-        fb.program = &sFlatProg;
+        fb.program = sSpanMode == 1 && !sRotoDiscard && sFlatOpaqueReady ? &sFlatOpaqueProg : &sFlatProg;
         fb.blend   = Gxm::BLEND_OPAQUE;
         fb.tex[0]  = winTex;
         fb.tex[1]  = sPalTex;
@@ -1412,7 +1495,7 @@ void EmitRotoRuns(const Cmd &c, TileLayer *layer, LayoutTex *l, unsigned n, floa
 void EmitLayer(const Cmd &c, const uint8 *arena)
 {
     TileLayer *layer = (TileLayer *)(uintptr_t)c.p[0];
-    if (!layer->xsize || !layer->ysize)
+    if (!layer->xsize || !layer->ysize || ((VitaDev::skipLayerIndex >> (layer - tileLayers)) & 1))
         return;
     LayoutTex *l = Layout(layer);
     if (!l)
@@ -2252,6 +2335,10 @@ bool GpuRender::VitaInit()
         sFlatProgP.a = Gxm::FragmentParam(sFlatProg, "uWin");
         sFlatReady   = sFlatProgP.a != NULL;
     }
+    if (ProgramFor("flatopaque", sFlatOpaqueProg, sFlatOpaqueProgP, kFlatOpaqueF)) {
+        sFlatOpaqueProgP.a = Gxm::FragmentParam(sFlatOpaqueProg, "uWin");
+        sFlatOpaqueReady   = sFlatOpaqueProgP.a != NULL;
+    }
     DEV_LOG("gpurender: flat windows %s", sFlatReady ? "ready" : "off (no program)");
     // the deformed sprites in one box: optional (without it a box a line)
     if (ProgramFor("deform", sDeformProg, sDeformProgP, kDeformF)) {
@@ -2363,6 +2450,7 @@ bool GpuRender::Render(const GpuFrame::Stream &stream)
             l.dirtyHi[c] = layoutDirtyHi[i] > l.dirtyHi[c] ? layoutDirtyHi[i] : l.dirtyHi[c];
         }
         FlatRowsChanged(i, layoutDirtyLo[i], layoutDirtyHi[i]);
+        RotoRowsChanged(i, layoutDirtyLo[i], layoutDirtyHi[i]);
         layoutDirtyLo[i] = 1 << 16;
         layoutDirtyHi[i] = 0;
     }
@@ -2430,6 +2518,13 @@ bool GpuRender::Render(const GpuFrame::Stream &stream)
         sceGxmSetFrontDepthWriteEnable(ctx, SCE_GXM_DEPTH_WRITE_ENABLED);
         SceGxmTexture *pal = sPalTex, *lines = sLineTex;
         texCount           = 0;
+        struct First {
+            unsigned cmd;
+            SceGxmTexture *lines, *pal;
+        };
+        const unsigned kFirstMax = 256; // (a layer is a command a frame: at most LAYER_COUNT)
+        First first[kFirstMax];
+        unsigned firstCount = 0;
         sSpanMode          = 1;
         for (unsigned i = 0; i < stream.count && !sOutOfMemory; ++i) {
             const Cmd &c = stream.cmds[i];
@@ -2444,11 +2539,25 @@ bool GpuRender::Render(const GpuFrame::Stream &stream)
                 else
                     sPalTex = t;
             }
-            else if (c.type == CMD_LAYER && (c.kind == LAYER_HSCROLL || c.kind == LAYER_BASIC) && i < depthEnd) {
-                sDepth = 1.0f - (float)(i + 1) * depthStep;
-                EmitLayer(c, stream.arena);
+            else if (c.type == CMD_LAYER && i < depthEnd
+                     && (c.kind == LAYER_HSCROLL || c.kind == LAYER_BASIC || (c.kind == LAYER_ROTOZOOM && VitaDev::rotoDepth))) {
+                // drawn after this loop: the rotozoom layers first (their discards settle before the tiles they
+                // cover arrive), then the others
+                if (firstCount < kFirstMax)
+                    first[firstCount++] = { i, sLineTex, sPalTex };
             }
         }
+        for (int32 roto = 1; roto >= 0; --roto)
+            for (unsigned k = 0; k < firstCount; ++k) {
+                const Cmd &c = stream.cmds[first[k].cmd];
+                if ((c.kind == LAYER_ROTOZOOM) != (roto != 0))
+                    continue;
+                sLineTex = first[k].lines, sPalTex = first[k].pal;
+                sDepth       = 1.0f - (float)(first[k].cmd + 1) * depthStep;
+                sRotoDiscard = roto && !RotoOpaque(c);
+                EmitLayer(c, stream.arena);
+                sRotoDiscard = false;
+            }
         FlushBatch();
         sceGxmSetFrontDepthWriteEnable(ctx, SCE_GXM_DEPTH_WRITE_DISABLED);
         sPalTex = pal, sLineTex = lines;
@@ -2467,6 +2576,11 @@ bool GpuRender::Render(const GpuFrame::Stream &stream)
         const Cmd &c = stream.cmds[i];
         sInkMask     = 0;
         if (VitaDev::cmdStats) {
+            if (c.type == CMD_LAYER || c.type == CMD_SCENE3D)
+                VitaDev::Log("cmdstats: command %u type %d kind %d layer %d, roto opaque %d (%d transparent entries)", i, (int)c.type, (int)c.kind,
+                             c.type == CMD_LAYER ? (int)((const TileLayer *)(uintptr_t)c.p[0] - tileLayers) : -1,
+                             c.type == CMD_LAYER && c.kind == LAYER_ROTOZOOM ? (int)RotoOpaque(c) : -1,
+                             c.type == CMD_LAYER ? sRotoOpacity[(const TileLayer *)(uintptr_t)c.p[0] - tileLayers].total : -1);
             ++byType[c.type < CMD_TYPES_MAX ? c.type : 0];
             ++byInk[CmdInk(c) & 7];
             if (c.type == CMD_LAYER)
@@ -2518,6 +2632,8 @@ bool GpuRender::Render(const GpuFrame::Stream &stream)
             case CMD_ROTO: EmitRoto(c); break;
             case CMD_DEFORMED: EmitDeformed(c, stream.arena); break;
             case CMD_LAYER:
+                if (depthFrame && c.kind == LAYER_ROTOZOOM && i < depthEnd && VitaDev::rotoDepth)
+                    break; // (drawn in the first pass)
                 if (VitaDev::drawLayers && !((VitaDev::skipLayerKinds >> c.kind) & 1))
                     EmitLayer(c, stream.arena);
                 break;

@@ -31,6 +31,9 @@ void SetPerfLine(const char *line);
 // The canvas as a texture to lay over the display (brought up to date here), or NULL when nothing is on it. Called
 // while the display scene is open; `frame` is the display frame it is drawn in (Gxm::Submitted() + 1).
 SceGxmTexture *Overlay(unsigned frame);
+// The rows of the canvas that hold something [lo, hi): the rest is clear, and the display pass blends only these (the
+// whole canvas over the screen cost 1.5 ms of GPU time a frame with just the FPS counter on it).
+void OverlayRows(int *lo, int *hi);
 
 // The loading box (the engine's BottomUi::Load* calls, see Dev/CTR/BottomUi.hpp): while a load runs the main loop
 // stands still, so the box is drawn and the display flipped from inside the loaders, at most every 50 ms. Every

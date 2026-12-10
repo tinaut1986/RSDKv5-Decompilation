@@ -283,10 +283,18 @@ void PresentOverlay()
     PresentVertex *v   = (PresentVertex *)Gxm::FrameAlloc(4 * sizeof(PresentVertex) + 4 * sizeof(uint16));
     if (!v)
         return;
-    v[0]        = { -1.f, 1.f, 0.f, 0.f };
-    v[1]        = { 1.f, 1.f, 1.f, 0.f };
-    v[2]        = { -1.f, -1.f, 0.f, 1.f };
-    v[3]        = { 1.f, -1.f, 1.f, 1.f };
+    // only the rows that hold something (the canvas is the display's size)
+    int lo = 0, hi = Gxm::DISPLAY_H;
+    VitaUi::OverlayRows(&lo, &hi);
+    lo = lo < 0 ? 0 : lo, hi = hi > Gxm::DISPLAY_H ? Gxm::DISPLAY_H : hi;
+    if (lo >= hi)
+        return;
+    const float t0 = (float)lo / Gxm::DISPLAY_H, t1 = (float)hi / Gxm::DISPLAY_H;
+    const float y0 = 1.f - 2.f * t0, y1 = 1.f - 2.f * t1;
+    v[0]        = { -1.f, y0, 0.f, t0 };
+    v[1]        = { 1.f, y0, 1.f, t0 };
+    v[2]        = { -1.f, y1, 0.f, t1 };
+    v[3]        = { 1.f, y1, 1.f, t1 };
     uint16 *idx = (uint16 *)(v + 4);
     for (uint16 i = 0; i < 4; ++i) idx[i] = i;
     sceGxmSetVertexProgram(ctx, sOverlay.vertex);
