@@ -9,7 +9,7 @@ New 3DS, on the Vita at 60 fps, Special Stages included.
 | Package | CIA, installs as **Sonic Mania 3DS** | VPK, installs as **Sonic Mania** (`SMNA00001`) |
 | Data and saves | `sdmc:/3ds/Sonic Mania 3DS/` | `ux0:data/SonicMania/` |
 | Install with | FBI (or the release's QR code) | VitaShell |
-| State | beta, stable releases since v0.2 | beta (first one: `vita-v0.5.0`) |
+| State | stable releases since v0.2 | stable releases since v0.5.5 (betas from `vita-v0.5.0`) |
 
 Downloads are on this repository's [releases](https://github.com/tinaut1986/RSDKv5-Decompilation/releases). A release
 holds the 3DS's files, the Vita's or both: its title says which.
@@ -72,9 +72,12 @@ On both consoles:
   * GAME: the stage, the characters, time, score, rings and lives with the game's HUD art, the chaos emeralds and the
     item boxes picked up.
   * ACHIEVEMENTS.
-  * OPTIONS: an FPS counter, the scaling, the camera, Sonic Mania Plus, the EXTRAS tab, the intro video and FRAME SKIP.
+  * OPTIONS: an FPS counter, the scaling, the camera, Sonic Mania Plus, the EXTRAS tab, the intro video, FRAME SKIP,
+    the theme and the font.
   * UPDATES: version, update, betas, check at start, and the notes of what is new.
   * EXTRAS (when turned on): immortal, air jump (hold triangle) and a stage select.
+  * Four themes (OPTIONS > THEME): MAIN MENU, MANIA, PAUSE (the game's own menus, with its letters and art) and
+    CLASSIC; the game's font or the system's (OPTIONS > FONT).
 * **Scaling**: SHARP (even pixels with soft edges), SMOOTH, PIXEL, and two pixel-perfect ones, one game pixel to one
   screen pixel at 960x544 or two at 480x272 (x2), which fill the screen in the stages and show more around the player.
   Menus stay 424x240.
@@ -82,13 +85,33 @@ On both consoles:
   perfect at 960x544 needs it).
 * **Camera**: AHEAD moves the view ahead of the player at high speed; CLASSIC is the game's own.
 * The game's own videos play as they are (decoded with the Vita's NEON): no conversion needed.
+* PlayStation button prompts, and the console's user name in the main menu.
 
-Screenshots taken on a PS Vita (PCH-1000):
+Screenshots taken on a PS Vita (PCH-1000), at the console's 960x544.
+
+The scalings, on Green Hill Zone: SHARP (the game's 424x240 to the whole screen), PIXEL PERFECT (one game pixel to one
+screen pixel: the whole stage around the player) and PIXEL PERFECT X2 (two screen pixels to a game pixel, 480x272):
 
 | | |
 |---|---|
-| ![Green Hill Zone at 60 fps](docs/images/vita-green-hill.png) | ![Special Stage 1](docs/images/vita-special-stage.png) |
+| ![SHARP scaling](docs/images/vita-scale-sharp.png) | ![PIXEL PERFECT scaling](docs/images/vita-scale-pixel-perfect.png) |
+| ![PIXEL PERFECT X2 scaling](docs/images/vita-scale-pixel-perfect-x2.png) | ![Chemical Plant Zone in PIXEL PERFECT](docs/images/vita-chemical-plant.png) |
+| ![Studiopolis Zone in PIXEL PERFECT](docs/images/vita-studiopolis.png) | ![Special Stage 1](docs/images/vita-special-stage.png) |
+| ![Special Stage 4](docs/images/vita-special-stage-4.png) | ![The title screen](docs/images/vita-title.png) |
+
+The main menu, and the pause menu on SELECT (MAIN MENU theme):
+
+| | |
+|---|---|
+| ![The main menu, with the console's user name](docs/images/vita-main-menu.png) | ![The pause menu's GAME tab](docs/images/vita-menu-game.png) |
 | ![The pause menu's OPTIONS tab](docs/images/vita-menu-options.png) | ![The pause menu's ACHIEVEMENTS tab](docs/images/vita-menu-achievements.png) |
+| ![The pause menu's UPDATES tab](docs/images/vita-menu-updates.png) | ![The pause menu's EXTRAS tab](docs/images/vita-menu-extras.png) |
+
+The other themes: CLASSIC, MANIA and PAUSE:
+
+| | | |
+|---|---|---|
+| ![CLASSIC theme](docs/images/vita-theme-classic.png) | ![MANIA theme](docs/images/vita-theme-mania.png) | ![PAUSE theme](docs/images/vita-theme-pause.png) |
 
 ## Installation
 
