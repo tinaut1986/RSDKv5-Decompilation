@@ -865,6 +865,44 @@ void RSDK::ProcessFrozenObjects()
     RunModCallbacks(MODCB_ONLATEUPDATE, INT_TO_VOID(ENGINESTATE_FROZEN));
 #endif
 }
+#if !RETRO_USE_ORIGINAL_CODE
+// The order the original's bubble sort gives (deepest zdepth first, equal ones as they were: it is stable), by a merge
+// sort over the depths read once. The bubble sort read two entities' zdepth for each of its n^2 / 2 steps: a Special
+// Stage+ with hundreds of rings and spheres in one sorted group spent 5 ms of a Vita frame there.
+static void SortDrawList(DrawList *list)
+{
+    static int32 key[ENTITY_COUNT], keyTmp[ENTITY_COUNT];
+    static uint16 tmp[ENTITY_COUNT];
+    const int32 n = list->entityCount;
+    if (n < 2)
+        return;
+    uint16 *a = list->entries;
+    for (int32 i = 0; i < n; ++i) key[i] = objectEntityList[a[i]].zdepth;
+    int32 *ka = key, *kb = keyTmp;
+    uint16 *va = a, *vb = tmp;
+    for (int32 width = 1; width < n; width *= 2) {
+        for (int32 lo = 0; lo < n; lo += 2 * width) {
+            const int32 mid = lo + width < n ? lo + width : n, hi = lo + 2 * width < n ? lo + 2 * width : n;
+            int32 i = lo, j = mid, k = lo;
+            while (i < mid && j < hi) {
+                if (ka[j] > ka[i]) // a later one goes first only when deeper
+                    kb[k] = ka[j], vb[k++] = va[j++];
+                else
+                    kb[k] = ka[i], vb[k++] = va[i++];
+            }
+            while (i < mid) kb[k] = ka[i], vb[k++] = va[i++];
+            while (j < hi) kb[k] = ka[j], vb[k++] = va[j++];
+        }
+        int32 *kt = ka;
+        ka = kb, kb = kt;
+        uint16 *vt = va;
+        va = vb, vb = vt;
+    }
+    if (va != a)
+        memcpy(a, va, n * sizeof(uint16));
+}
+#endif
+
 void RSDK::ProcessObjectDrawLists()
 {
     DEV_STAGE(STAGE_DRAW);
@@ -906,6 +944,7 @@ void RSDK::ProcessObjectDrawLists()
                         list->hookCB();
 
                     if (list->sorted) {
+#if RETRO_USE_ORIGINAL_CODE
                         for (int32 e = 0; e < list->entityCount; ++e) {
                             for (int32 i = list->entityCount - 1; i > e; --i) {
                                 int32 slot1 = list->entries[i - 1];
@@ -916,6 +955,9 @@ void RSDK::ProcessObjectDrawLists()
                                 }
                             }
                         }
+#else
+                        SortDrawList(list);
+#endif
                     }
 
                     for (int32 i = 0; i < list->entityCount; ++i) {
