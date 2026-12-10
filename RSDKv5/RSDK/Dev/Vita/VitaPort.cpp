@@ -17,6 +17,7 @@ using namespace RSDK;
 int Port::fps          = 0;
 int Port::scale        = 0;
 bool Port::stageView    = false;
+int32 Port::pictureScale = 1;
 bool Port::frameSkip    = false;
 void Port::GameSize(int32 *w, int32 *h)
 {

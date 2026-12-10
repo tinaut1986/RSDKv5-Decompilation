@@ -317,8 +317,11 @@ void PresentGame(bool drawnByGpu, float dim)
             PresentPicture(sPic[sPicShown], dim);
     }
     else if (drawnByGpu) {
-        if (VitaDev::showPicture)
-            PresentTexture(GpuRender::VitaPicture(), screens[0].size.x, screens[0].size.y, true, dim);
+        if (VitaDev::showPicture) {
+            int32 w = 0, h = 0;
+            GpuRender::VitaPictureSize(&w, &h);
+            PresentTexture(GpuRender::VitaPicture(), w, h, true, dim);
+        }
     }
     else if (SoftwareTexture(&tex))
         PresentTexture(&tex, screens[0].size.x, screens[0].size.y, true, dim);
@@ -654,8 +657,16 @@ static bool TakesWideView(const char *category, const char *scene)
 // A scene starts loading: its size, before its objects are made (they may read the screen size when they start).
 void RenderDevice::SceneLoading()
 {
-    const SceneListInfo *cat = sceneInfo.activeCategory < sceneInfo.categoryCount ? &sceneInfo.listCategory[sceneInfo.activeCategory] : NULL;
+    // the category that holds the scene, not activeCategory: a soft reset (the pinball reached by a debug jump) loads
+    // the Logos with activeCategory still on another category, and they took the wide view (half the screen repeated)
+    const SceneListInfo *cat = NULL;
+    for (int32 c = 0; c < sceneInfo.categoryCount; ++c)
+        if (sceneInfo.listPos >= sceneInfo.listCategory[c].sceneOffsetStart && sceneInfo.listPos <= sceneInfo.listCategory[c].sceneOffsetEnd)
+            cat = &sceneInfo.listCategory[c];
     Port::stageView          = cat && TakesWideView(cat->name, sceneInfo.listData[sceneInfo.listPos].name);
+    // the pinball's table (two rotozoom layers in perspective) and its 3D models at twice the game's size: sharp lines
+    // and edges instead of 424x240 scaled up (its sprites stay whole game pixels)
+    Port::pictureScale = !strcmp(sceneInfo.listData[sceneInfo.listPos].folder, "Pinball") ? 2 : 1;
     ApplyGameSize();
 }
 

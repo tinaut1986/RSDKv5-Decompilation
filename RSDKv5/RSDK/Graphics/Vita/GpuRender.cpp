@@ -7,6 +7,7 @@
 #include "RSDK/Graphics/Vita/VitaGxm.hpp"
 #include "RSDK/Graphics/Vita/VitaDev.hpp"
 #include "RSDK/Dev/CTR/DevTools.hpp"
+#include "RSDK/Dev/Vita/VitaPort.hpp"
 
 #if RETRO_PLATFORM == RETRO_VITA
 
@@ -174,7 +175,7 @@ const char *const kColorF = "half4 main(half4 vColor : TEXCOORD2) : COLOR\n"
 // writes each, cost ~15 ms of GPU time on the title screen.)
 const char *const kPictureCmpF = "float4 main(float2 vUv : TEXCOORD0, uniform sampler2D picture : TEXUNIT0, uniform float4 uInv, uniform float4 uMask) : COLOR\n"
                                  "{\n"
-                                 "    float4 c = tex2D(picture, (floor(vUv + 1.0f / 128.0f) + 0.5f) * uInv.xy);\n"
+                                 "    float4 c = tex2D(picture, (floor(vUv * uInv.z + 1.0f / 128.0f) + 0.5f) * uInv.xy);\n"
                                  "    if (any(abs(c.rgb - uMask.rgb) > 0.006f))\n"
                                  "        discard;\n"
                                  "    return c;\n"
@@ -188,7 +189,7 @@ const char *const kPictureCmpF = "float4 main(float2 vUv : TEXCOORD0, uniform sa
 const char *const kPictureTintF = "half4 main(float2 vUv : TEXCOORD0, uniform sampler2D picture : TEXUNIT0, uniform sampler2D table : TEXUNIT1,\n"
                                   "            uniform float4 uInv) : COLOR\n"
                                   "{\n"
-                                  "    float4 c = tex2D(picture, (floor(vUv + 1.0f / 128.0f) + 0.5f) * uInv.xy);\n"
+                                  "    float4 c = tex2D(picture, (floor(vUv * uInv.z + 1.0f / 128.0f) + 0.5f) * uInv.xy);\n"
                                   "    float r = floor(c.r * 31.0f + 0.5f);\n"
                                   "    float g = floor(c.g * 63.0f + 0.5f);\n"
                                   "    float b = floor(c.b * 31.0f + 0.5f);\n"
@@ -244,11 +245,21 @@ int32 sPictureH = SCREEN_YSIZE;
 const int32 kPictureMaxW = 960, kPictureMaxH = 544; // OPTIONS > SCALING > PIXEL PERFECT
 const int32 kLinesW = 1024; // the line-bank textures: one texel a screen line (up to kPictureMaxH)
 
-// The picture's surface and texture for a game of w x h (the same memory, any size up to kPictureMaxW x kPictureMaxH).
-bool SetPictureSize(int32 w, int32 h)
+// The game's size (the commands' coordinates) and the picture's: Port::pictureScale times it. The vertices stay in game
+// pixels (uScreen maps them to the picture), so a larger picture shades the same frame with more pixels: the 3D models'
+// edges and the rotozoom layers' lines come out at its resolution, sprites and tiles as whole game pixels. sHalf is half
+// a picture pixel in game pixels: Box's sources are their values at the picture pixel's centre.
+int32 sGameW = 424, sGameH = SCREEN_YSIZE, sScale = 1;
+float sHalf = 0.5f;
+
+// The picture's surface and texture for a game of w x h at scale `scale` (the same memory, any size up to kPictureMaxW
+// x kPictureMaxH).
+bool SetPictureSize(int32 gw, int32 gh, int32 scale)
 {
+    const int32 w = gw * scale, h = gh * scale;
     if (w < 1 || w > kPictureMaxW || h < 1 || h > kPictureMaxH)
         return false;
+    sGameW = gw, sGameH = gh, sScale = scale, sHalf = 0.5f / scale;
     sPictureW = w, sPictureH = h;
     sceGxmColorSurfaceInit(&sPictureSurface, SCE_GXM_COLOR_FORMAT_A8B8G8R8, SCE_GXM_COLOR_SURFACE_LINEAR, SCE_GXM_COLOR_SURFACE_SCALE_NONE,
                            SCE_GXM_OUTPUT_REGISTER_SIZE_32BIT, sPictureW, sPictureH, sPictureStride, sPictureMem.cpu);
@@ -429,7 +440,9 @@ bool RotoOpaque(const Cmd &c)
 // (kLayerF): the Special Stage floor was 11 of its 18 ms of GPU time in PIXEL PERFECT. Lines whose samples leave the
 // window keep the layer program. Two copies, as the layouts: the GPU reads one while the other is brought up to date.
 const int32 kFlatMax   = 2048; // texels (a power of two)
-const int32 kFlatSlots = 2;
+// Four slots: the pinball draws three rotozoom layers a frame (two 128x128-tile tables and a 16x16 one), and with two
+// slots they took each other's every frame (8 MB freed, made and written again: 4 fps). Memory is taken per layer used.
+const int32 kFlatSlots = 4;
 struct FlatCopy {
     Gxm::Block block;
     SceGxmTexture tex;
@@ -721,7 +734,7 @@ void DrawBatch(SceGxmContext *ctx, Gxm::Program *program, Gxm::Blend blend, unsi
     sceGxmSetFragmentProgram(ctx, fragment);
     void *buffer = NULL;
     sceGxmReserveVertexDefaultUniformBuffer(ctx, &buffer);
-    const float screen[4] = { 2.0f / sPictureW, -2.0f / sPictureH, -1.0f, 1.0f };
+    const float screen[4] = { 2.0f / sGameW, -2.0f / sGameH, -1.0f, 1.0f };
     sceGxmSetUniformDataF(buffer, p.screen, 0, 4, screen);
     if (p.a || p.b || p.mask) {
         sceGxmReserveFragmentDefaultUniformBuffer(ctx, &buffer);
@@ -896,9 +909,12 @@ void Box(const Batch &b, float x0, float y0, float x1, float y1, const int16 *cl
     if (!v)
         return;
     const float xs[4] = { x0, x1, x0, x1 }, ys[4] = { y0, y0, y1, y1 };
+    // the source value at the (first) picture pixel's centre is the value of its integer position: the corner reads half
+    // a picture pixel back. The tile programs round to the nearest texel instead of flooring: theirs reads half a game
+    // pixel back, which puts every picture pixel of a game pixel within a quarter of the texel's centre.
+    const float half = b.program == &sTile || b.program == &sTileOpaqueProg ? 0.5f : sHalf;
     for (int32 i = 0; i < 4; ++i) {
-        // the source value at the pixel's centre is the value of its integer position: the corner reads half a step back
-        const float px = xs[i] - 0.5f - ax, py = ys[i] - 0.5f - ay;
+        const float px = xs[i] - half - ax, py = ys[i] - half - ay;
         v[i].x = xs[i];
         v[i].y = ys[i];
         v[i].u = a0[0] + px * dx[0] + py * dy[0];
@@ -935,7 +951,7 @@ void Polygon(const Batch &b, const float (*pts)[2], const uint8 (*colors)[4], in
     if (n < 3 || n > 64)
         return;
     // inside the clip (or the clip is the whole picture, which the GPU clips to): no clipping on the CPU
-    bool inside = clip[0] <= 0 && clip[1] <= 0 && clip[2] >= sPictureW && clip[3] >= sPictureH;
+    bool inside = clip[0] <= 0 && clip[1] <= 0 && clip[2] >= sGameW && clip[3] >= sGameH;
     if (!inside) {
         inside = true;
         for (int32 i = 0; i < n && inside; ++i)
@@ -950,7 +966,7 @@ void Polygon(const Batch &b, const float (*pts)[2], const uint8 (*colors)[4], in
         const float uv = b.program == &sPictureTint ? 1.0f : 0.0f; // a tint reads the picture at the pixel (Box's rule)
         for (int32 i = 0; i < n; ++i) {
             v[i].x = pts[i][0], v[i].y = pts[i][1];
-            v[i].u = (v[i].x - 0.5f) * uv, v[i].v = (v[i].y - 0.5f) * uv;
+            v[i].u = (v[i].x - sHalf) * uv, v[i].v = (v[i].y - sHalf) * uv;
             memcpy(v[i].bounds, kNoBounds, sizeof(kNoBounds));
             memcpy(v[i].color, colors[i], 4);
         }
@@ -1005,7 +1021,7 @@ void Polygon(const Batch &b, const float (*pts)[2], const uint8 (*colors)[4], in
     const float uv = b.program == &sPictureTint ? 1.0f : 0.0f;
     for (int32 i = 0; i < count; ++i) {
         v[i].x = in[i].x, v[i].y = in[i].y;
-        v[i].u = (v[i].x - 0.5f) * uv, v[i].v = (v[i].y - 0.5f) * uv;
+        v[i].u = (v[i].x - sHalf) * uv, v[i].v = (v[i].y - sHalf) * uv;
         memcpy(v[i].bounds, kNoBounds, sizeof(kNoBounds));
         for (int32 k = 0; k < 4; ++k) v[i].color[k] = (uint8)(in[i].c[k] + 0.5f);
     }
@@ -1042,6 +1058,7 @@ Batch ColorBatch(Gxm::Blend blend)
         b.tex[1]  = sTintTable;
         b.uniA[0] = 1.0f / sPictureW;
         b.uniA[1] = 1.0f / sPictureH;
+        b.uniA[2] = (float)sScale; // (the source is the game pixel position: the program scales it to the picture's)
     }
     return b;
 }
@@ -1377,6 +1394,7 @@ void LayerSpans(const Batch &b, const TileLayer *layer, int32 wrapW, int32 wrapH
 struct RotoRun {
     int32 y, end;
     float a0[2], dx[2], dy[2];
+    float uv[4][2]; // a larger picture (sScale > 1): the source at the box's corners (RotoCorners)
     int32 box[4]; // the map pixels it samples, unwrapped: x0, y0, x1, y1 (inclusive)
     bool flat;
 };
@@ -1389,6 +1407,73 @@ inline int32 RingDelta(int32 d, int32 n) { return ((d + n / 2) & (n - 1)) - n / 
 // The runs' boxes; which of them read the flat window and where it sits. The window takes the runs from the narrowest
 // (near lines) up while their union stays a margin smaller than it, so it moves seldom; it moves (centred on that
 // union) when one of them leaves it. The others (far lines, many map pixels a screen pixel) keep the layer program.
+// A larger picture: the runs' sources at their corners, so a picture row between two game lines reads between them
+// (the pinball's table in perspective: one run a line, each line its own position and step). A line's values hold at
+// its first picture row's centre (half a picture pixel below its top) and go linearly to the next line's when that one
+// continues it (no jump of the map's wrap or a far change of step); else they stay.
+void RotoCorners(const Cmd &c, const ScanlineInfo *scan, unsigned n)
+{
+    const float k = 1.0f / 65536.0f;
+    const int32 first = c.clip[1], last = c.clip[3] - 1;
+    const float span = (float)(c.clip[2] - c.clip[0]);
+    auto line = [&](int32 i, float out[4]) {
+        const ScanlineInfo &a = scan[i - first];
+        out[0] = a.position.x * k, out[1] = a.position.y * k, out[2] = a.deform.x * k, out[3] = a.deform.y * k;
+    };
+    // whether line i + 1 continues line i: its start and end within 32 map pixels of line i's
+    auto continues = [&](int32 i) {
+        if (i < first || i + 1 > last)
+            return false;
+        float a[4], b[4];
+        line(i, a), line(i + 1, b);
+        return fabsf(b[0] - a[0]) <= 32 && fabsf(b[1] - a[1]) <= 32 && fabsf((b[2] - a[2]) * span) <= 32 && fabsf((b[3] - a[3]) * span) <= 32;
+    };
+    for (unsigned i = 0; i < n; ++i) {
+        RotoRun &r = sRotoRuns[i];
+        for (int32 e = 0; e < 2; ++e) {
+            // the corner's row, as a line coordinate (a line's values hold at its first picture row's centre)
+            const float row    = (e == 0 ? (float)r.y : (float)r.end) - sHalf;
+            const int32 anchor = e == 0 ? r.y : r.end - 1; // the run's line nearest the corner
+            const int32 lo     = (int32)floorf(row);
+            float v[4];
+            if (continues(lo)) { // between two lines that continue each other
+                float b[4];
+                line(lo, v), line(lo + 1, b);
+                const float t = row - (float)lo;
+                for (int32 j = 0; j < 4; ++j) v[j] += (b[j] - v[j]) * t;
+            }
+            else { // the run's own line, moved by the run's step (none for one line)
+                line(anchor, v);
+                v[0] += (row - (float)anchor) * r.dy[0], v[1] += (row - (float)anchor) * r.dy[1];
+            }
+            const float xs[2] = { -sHalf, span - sHalf };
+            for (int32 x = 0; x < 2; ++x) {
+                r.uv[e * 2 + x][0] = v[0] + xs[x] * v[2];
+                r.uv[e * 2 + x][1] = v[1] + xs[x] * v[3];
+            }
+        }
+    }
+}
+
+// A run's box from its corner sources (RotoCorners).
+void CornerBox(const Batch &b, float x0, float y0, float x1, float y1, const float (*uv)[2])
+{
+    uint16 *idx;
+    unsigned base;
+    Vertex *v = Reserve(b, 4, 6, &idx, &base);
+    if (!v)
+        return;
+    const float xs[4] = { x0, x1, x0, x1 }, ys[4] = { y0, y0, y1, y1 };
+    for (int32 i = 0; i < 4; ++i) {
+        v[i].x = xs[i], v[i].y = ys[i];
+        v[i].u = uv[i][0], v[i].v = uv[i][1];
+        memcpy(v[i].bounds, kNoBounds, sizeof(kNoBounds));
+        memcpy(v[i].color, kOpaque, 4);
+    }
+    const uint16 q[6] = { 0, 1, 2, 2, 1, 3 };
+    for (int32 i = 0; i < 6; ++i) idx[i] = (uint16)(base + q[i]);
+}
+
 void EmitRotoRuns(const Cmd &c, TileLayer *layer, LayoutTex *l, unsigned n, float texW, float texH)
 {
     const int32 mapW = (int32)texW, mapH = (int32)texH;
@@ -1397,8 +1482,12 @@ void EmitRotoRuns(const Cmd &c, TileLayer *layer, LayoutTex *l, unsigned n, floa
         RotoRun &r    = sRotoRuns[i];
         const float h = (float)(r.end - r.y - 1);
         float x0 = r.a0[0], x1 = r.a0[0], y0 = r.a0[1], y1 = r.a0[1];
-        const float cx[3] = { r.a0[0] + w * r.dx[0], r.a0[0] + h * r.dy[0], r.a0[0] + w * r.dx[0] + h * r.dy[0] };
-        const float cy[3] = { r.a0[1] + w * r.dx[1], r.a0[1] + h * r.dy[1], r.a0[1] + w * r.dx[1] + h * r.dy[1] };
+        float cx[3] = { r.a0[0] + w * r.dx[0], r.a0[0] + h * r.dy[0], r.a0[0] + w * r.dx[0] + h * r.dy[0] };
+        float cy[3] = { r.a0[1] + w * r.dx[1], r.a0[1] + h * r.dy[1], r.a0[1] + w * r.dx[1] + h * r.dy[1] };
+        if (sScale > 1) {
+            x0 = x1 = r.uv[0][0], y0 = y1 = r.uv[0][1];
+            for (int32 j = 0; j < 3; ++j) cx[j] = r.uv[j + 1][0], cy[j] = r.uv[j + 1][1];
+        }
         for (int32 j = 0; j < 3; ++j) {
             x0 = cx[j] < x0 ? cx[j] : x0, x1 = cx[j] > x1 ? cx[j] : x1;
             y0 = cy[j] < y0 ? cy[j] : y0, y1 = cy[j] > y1 ? cy[j] : y1;
@@ -1487,7 +1576,11 @@ void EmitRotoRuns(const Cmd &c, TileLayer *layer, LayoutTex *l, unsigned n, floa
     for (unsigned i = 0; i < n; ++i) {
         const RotoRun &r    = sRotoRuns[i];
         const int16 clip[4] = { c.clip[0], (int16)r.y, c.clip[2], (int16)r.end };
-        Box(r.flat && winTex ? fb : b, c.clip[0], (float)r.y, c.clip[2], (float)r.end, clip, c.clip[0], (float)r.y, r.a0, r.dx, r.dy, kNoBounds, kOpaque);
+        if (sScale > 1)
+            CornerBox(r.flat && winTex ? fb : b, c.clip[0], (float)r.y, c.clip[2], (float)r.end, r.uv);
+        else
+            Box(r.flat && winTex ? fb : b, c.clip[0], (float)r.y, c.clip[2], (float)r.end, clip, c.clip[0], (float)r.y, r.a0, r.dx, r.dy, kNoBounds,
+                kOpaque);
     }
 }
 
@@ -1603,6 +1696,8 @@ void EmitLayer(const Cmd &c, const uint8 *arena)
                 r.dy[0] = stepX * k, r.dy[1] = stepY * k;
                 y = end;
             }
+            if (sScale > 1)
+                RotoCorners(c, scan, n);
             EmitRotoRuns(c, layer, l, n, texW, texH);
             break;
         }
@@ -1903,17 +1998,18 @@ void MakeStencil(const Gxm::Target &target)
     b.tex[0]            = PointPicture();
     b.uniA[0]           = 1.0f / sPictureW;
     b.uniA[1]           = 1.0f / sPictureH;
+    b.uniA[2]           = (float)sScale;
     b.stencil           = 3;
-    const int16 full[4] = { 0, 0, (int16)sPictureW, (int16)sPictureH };
+    const int16 full[4] = { 0, 0, (int16)sGameW, (int16)sGameH };
     const float one[2] = { 1, 0 }, down[2] = { 0, 1 };
-    Box(b, 0, 0, (float)sPictureW, (float)sPictureH, full, 0, 0, kZero2, one, down, kNoBounds, kOpaque);
+    Box(b, 0, 0, (float)sGameW, (float)sGameH, full, 0, 0, kZero2, one, down, kNoBounds, kOpaque);
     FlushBatch();
     if (VitaDev::stencilView) {
         // debug: red where the stencil was set (the masked draws are skipped: Ink)
         static const uint8 red[4] = { 255, 0, 0, 255 };
         Batch r = ColorBatch(Gxm::BLEND_OPAQUE);
         r.stencil = 4;
-        Box(r, 0, 0, (float)sPictureW, (float)sPictureH, full, 0, 0, kZero2, kZero2, kZero2, kNoBounds, red);
+        Box(r, 0, 0, (float)sGameW, (float)sGameH, full, 0, 0, kZero2, kZero2, kZero2, kNoBounds, red);
         FlushBatch();
     }
     sStencilStale = false;
@@ -2115,7 +2211,7 @@ void EmitScene3D(const Cmd &c, const uint8 *arena)
     float band[4]     = { 2.0f * (lo - slope * zmin) - 1.0f, 2.0f * slope, zmin, zmax };
 
     const float alpha = h->ink == INK_NONE ? 1.0f : h->ink == INK_BLEND ? 0.5f : (h->alpha > 0xFF ? 0xFF : h->alpha < 0 ? 0 : h->alpha) / 255.0f;
-    float screen[4]   = { 2.0f / sPictureW, -2.0f / sPictureH, -1.0f, 1.0f };
+    float screen[4]   = { 2.0f / sGameW, -2.0f / sGameH, -1.0f, 1.0f };
     float scr[4], orth[4], lit[4], dif[4], difs[4], spcs[4];
     if (ortho) {
         scr[0] = scr[1] = 1.0f / 256, scr[2] = -(float)h->posX, scr[3] = -(float)h->posY;
@@ -2152,12 +2248,12 @@ void EmitScene3D(const Cmd &c, const uint8 *arena)
     sceGxmSetFrontStencilFunc(ctx, SCE_GXM_STENCIL_FUNC_ALWAYS, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, 0xFF, 0xFF);
     // the scene's clip (DrawFace clips to it in software)
     const int32 x0 = c.clip[0] < 0 ? 0 : c.clip[0], y0 = c.clip[1] < 0 ? 0 : c.clip[1];
-    const int32 x1 = c.clip[2] > sPictureW ? sPictureW : c.clip[2], y1 = c.clip[3] > sPictureH ? sPictureH : c.clip[3];
-    const bool clipped = x0 > 0 || y0 > 0 || x1 < sPictureW || y1 < sPictureH;
+    const int32 x1 = c.clip[2] > sGameW ? sGameW : c.clip[2], y1 = c.clip[3] > sGameH ? sGameH : c.clip[3];
+    const bool clipped = x0 > 0 || y0 > 0 || x1 < sGameW || y1 < sGameH;
     if (x1 <= x0 || y1 <= y0)
         goto restore;
     if (clipped)
-        sceGxmSetRegionClip(ctx, SCE_GXM_REGION_CLIP_OUTSIDE, x0, y0, x1 - 1, y1 - 1);
+        sceGxmSetRegionClip(ctx, SCE_GXM_REGION_CLIP_OUTSIDE, x0 * sScale, y0 * sScale, x1 * sScale - 1, y1 * sScale - 1);
 
     for (int32 i = 0; i < h->count; ++i) {
         const GpuScene3D::Inst &m = in[i];
@@ -2367,15 +2463,15 @@ bool GpuRender::VitaInit()
     DEV_LOG("gpurender: 3D scenes %s", s3Ready ? "on the GPU" : "in software (no program)");
 
     // the picture: as wide as the screens (up to the widest scaling's 960), a 32-pixel aligned stride
-    sPictureW      = screens[0].size.x;
-    sPictureH      = screens[0].size.y;
+    sPictureW = sGameW = screens[0].size.x;
+    sPictureH = sGameH = screens[0].size.y;
     sPictureStride = (kPictureMaxW + 31) & ~31;
     sPictureMem    = Gxm::Alloc(Gxm::POOL_CDRAM, (size_t)sPictureStride * kPictureMaxH * 4, SCE_GXM_MEMORY_ATTRIB_READ | SCE_GXM_MEMORY_ATTRIB_WRITE,
                                 "mania_picture");
     if (!sPictureMem.cpu)
         return false;
     memset(sPictureMem.cpu, 0, (size_t)sPictureStride * kPictureMaxH * 4);
-    if (!SetPictureSize(sPictureW, sPictureH))
+    if (!SetPictureSize(sPictureW, sPictureH, 1))
         return false;
 
     for (int32 c = 0; c < 2; ++c) {
@@ -2407,12 +2503,14 @@ bool GpuRender::VitaInit()
 
 SceGxmTexture *GpuRender::VitaPicture() { return &sPictureTex; }
 
+void GpuRender::VitaPictureSize(int32 *w, int32 *h) { *w = sPictureW, *h = sPictureH; }
+
 void GpuRender::VitaReadPicture(uint16 *out, int32 pitch)
 {
     const uint32 *src = (const uint32 *)sPictureMem.cpu;
-    for (int32 y = 0; y < sPictureH; ++y)
-        for (int32 x = 0; x < sPictureW; ++x) {
-            const uint32 c   = src[y * sPictureStride + x];
+    for (int32 y = 0; y < sGameH; ++y)
+        for (int32 x = 0; x < sGameW; ++x) {
+            const uint32 c   = src[y * sScale * sPictureStride + x * sScale]; // (a larger picture: one pixel of each game pixel)
             out[y * pitch + x] = (uint16)(((c & 0xF8) << 8) | ((c >> 5) & 0x7E0) | ((c >> 19) & 0x1F));
         }
 }
@@ -2426,7 +2524,11 @@ bool GpuRender::Render(const GpuFrame::Stream &stream)
         sReasonName = "NO GPU";
         return false;
     }
-    if ((screens[0].size.x != sPictureW || screens[0].size.y != sPictureH) && !SetPictureSize(screens[0].size.x, screens[0].size.y)) {
+    int32 scale = Port::pictureScale < 1 ? 1 : Port::pictureScale;
+    if (screens[0].size.x * scale > kPictureMaxW || screens[0].size.y * scale > kPictureMaxH)
+        scale = 1;
+    if ((screens[0].size.x != sGameW || screens[0].size.y != sGameH || scale != sScale)
+        && !SetPictureSize(screens[0].size.x, screens[0].size.y, scale)) {
         sReason     = REASON_NO_GPU;
         sReasonName = "PICTURE SIZE";
         return false;
