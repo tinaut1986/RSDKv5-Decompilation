@@ -109,6 +109,24 @@ the owner's console with less overhead.
   rows only (`VitaUi::OverlayRows`: the whole canvas blended over the screen cost 1 ms with just the FPS counter),
   Special Stage 4 plays at 59-60 fps (48 before); its CPU side is then the limit (game 6 ms, present 10.5 ms, half
   of it the layers' quads: `EmitLayer`, `LayerSpans`, `Box`).
+- Special Stage 4+ (2026-12-10), the owner's worst spots (45-54 fps; the floor mostly void, the sky under it):
+  - CPU: the flat window sorted the rotozoom runs (a line each on a perspective floor) by an insertion sort over the
+    84-byte runs, ~4 ms a frame; now a sort of keys (present 13.3 -> ~7 ms).
+  - Discard is what costs the GPU, not the pixels: a full-picture colour box costs 0.34 ms blended (`testfill`), and the
+    sky's cost did not move when its single-colour tiles became colour boxes. Drawing the floor without discard
+    (`forceopaque 8`, wrong picture) took the GPU 17.0 -> 11.0 ms; blending its transparent pixels away instead of
+    discarding them gave 1.6 ms, drawing the sky before the rotozoom layers made it worse.
+  - `RotoLineSpans`: a rotozoom line (a run of one line) is split by the tiles it reads: stretches over opaque tiles
+    without discard, over clear ones (the void: empty entries) not drawn, the rest with discard; a quarter-pixel guard
+    with discard where the kind changes. The walk goes over 8x8-tile blocks (`RotoBlocks`: opaque / clear / mixed, worked
+    out when a line reads them, unknown again when the engine rewrites their rows or a tile changes) and only a mixed one
+    tile by tile; a layer with few lines split rests 30 frames (the ceiling has holes everywhere). Opaque stretches are
+    batched first. `rotospans 0` to compare; limits `spantiles` (1024) and `spanparts` (64). At the owner's spot GPU
+    17.0 -> ~12 ms; the picture differs in a few pixels at tile edges far away (rounding of the split boxes).
+  - `solidtiles`: tile quads of one colour drawn as colour boxes, runs of a colour one box (the sky: 84% such tiles;
+    quads 3516 -> 1469, GPU about the same). The palette and line bank data now travel with their textures
+    (`sPalData`, `sLineData`).
+  - Result: 59+ fps all through the stage (owner's check). `cmdstats` also logs quads and batches after each layer.
 - Deformed sprites in one box (`EmitDeformed`, 2026-12-08): the plasma of the Special Stages+ (`UFO_Plasma`, a
   128x128 sheet through the floor's mask colour, every line its own position and step) was drawn as a 960x1 box a
   line: 544 thin boxes cost the GPU 9.5 ms even with no pixel getting through the stencil. Now one box, the lines'

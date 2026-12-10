@@ -46,6 +46,21 @@ extern bool layerDepth;
 // Rotozoom layers read a flat window of their pixels (GpuRender's FlatWin) where their lines fit it; "flatroto 0":
 // the layer program for every line (compare).
 extern bool flatRoto;
+// The flat windows read with coordinates made by the vertex program (kFlatV); "flatvert 0": worked out in the fragment
+// program, as before (compare).
+extern bool flatVert;
+// Tile quads of a single colour drawn as colour boxes, runs of them one box (no texture read); "solidtiles 0": as
+// the other tiles (compare).
+extern bool solidTiles;
+// Rotozoom lines split by the tiles they read: opaque stretches without discard, clear ones not drawn (GpuRender's
+// RotoLineSpans); "rotospans 0": the whole line with discard (compare).
+extern bool rotoSpans;
+// Its limits: tiles across a line ("spantiles"), stretches of one kind ("spanparts").
+extern int32 spanTiles, spanParts;
+// Debug: rotozoom layers (a bit a layer) drawn in the first pass without discard, transparent or not.
+extern int32 forceOpaque;
+// Debug: full-picture colour boxes over the frame, opaque (low byte) and blended (next byte).
+extern int32 testFill;
 // Opaque rotozoom layers (no transparent tile) drawn in the depth frames' first pass, so the layers they cover are
 // not shaded under them; "rotodepth 0": in the frame's order (compare).
 extern bool rotoDepth;

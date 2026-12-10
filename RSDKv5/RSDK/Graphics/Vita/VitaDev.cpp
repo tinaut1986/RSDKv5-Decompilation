@@ -31,6 +31,9 @@ bool VitaDev::drawSprites = true;
 bool VitaDev::layerSpans  = true;
 bool VitaDev::layerDepth  = true;
 bool VitaDev::flatRoto    = true;
+bool VitaDev::flatVert    = true;
+bool VitaDev::solidTiles  = true;
+bool VitaDev::rotoSpans   = true;
 bool VitaDev::rotoDepth   = true;
 bool VitaDev::cmdStats    = false;
 int32 VitaDev::skipCmdTypes = 0;
@@ -38,6 +41,10 @@ bool VitaDev::freeze        = false;
 int32 VitaDev::tallBackgrounds = 1;
 int32 VitaDev::skipLayerKinds = 0;
 int32 VitaDev::skipLayerIndex = 0;
+int32 VitaDev::spanTiles      = 1024;
+int32 VitaDev::spanParts      = 64;
+int32 VitaDev::forceOpaque    = 0;
+int32 VitaDev::testFill       = 0;
 int32 VitaDev::tileQuadMin    = 4;
 unsigned long long VitaDev::stageUs[VitaDev::STAGE_COUNT];
 unsigned long long VitaDev::faces3D, VitaDev::scenes3D, VitaDev::modes3D;
@@ -122,6 +129,26 @@ void ReadSwitches()
             VitaDev::Log("switch skipcmds %d", value);
             continue;
         }
+        if (!strcmp(name, "testfill")) {
+            VitaDev::testFill = value;
+            VitaDev::Log("switch testfill %d", value);
+            continue;
+        }
+        if (!strcmp(name, "forceopaque")) {
+            VitaDev::forceOpaque = value;
+            VitaDev::Log("switch forceopaque %d", value);
+            continue;
+        }
+        if (!strcmp(name, "spantiles")) {
+            VitaDev::spanTiles = value;
+            VitaDev::Log("switch spantiles %d", value);
+            continue;
+        }
+        if (!strcmp(name, "spanparts")) {
+            VitaDev::spanParts = value;
+            VitaDev::Log("switch spanparts %d", value);
+            continue;
+        }
         if (!strcmp(name, "skiplayer")) {
             VitaDev::skipLayerIndex = value;
             VitaDev::Log("switch skiplayer %d", value);
@@ -150,6 +177,9 @@ void ReadSwitches()
                    : !strcmp(name, "layerspans") ? &VitaDev::layerSpans
                    : !strcmp(name, "layerdepth") ? &VitaDev::layerDepth
                    : !strcmp(name, "flatroto") ? &VitaDev::flatRoto
+                   : !strcmp(name, "flatvert") ? &VitaDev::flatVert
+                   : !strcmp(name, "solidtiles") ? &VitaDev::solidTiles
+                   : !strcmp(name, "rotospans") ? &VitaDev::rotoSpans
                    : !strcmp(name, "rotodepth") ? &VitaDev::rotoDepth
                    : !strcmp(name, "cmdstats") ? &VitaDev::cmdStats
                    : !strcmp(name, "freeze") ? &VitaDev::freeze
