@@ -55,14 +55,29 @@ On both consoles:
     the game's rate); the save's chaos emeralds; a row with the item boxes picked up (a shield or a power stays as long
     as it lasts).
   * OPTIONS: frames (AUTO, 30 FPS, OFF), an FPS counter on the top screen, the game's HUD hidden while the GAME tab
-    shows it, Sonic Mania Plus, and colour themes (MANIA, which mixes the game's four colours on filled,
-    cut-corner panels, MANIA OUTLINE, and five more).
+    shows it, Sonic Mania Plus, and four themes: CLASSIC, with an ACCENT colour (Mania, Sonic, Knuckles, Super
+    Sonic, Green Hill or grey), and OPTIONS, PAUSE and MAIN MENU, drawn like the game's own menus with its letters
+    and art.
   * ACHIEVEMENTS, with the unlock notice on the top screen (the game's own) or the bottom one.
   * UPDATES: in-app updates with a STABLE and a + BETAS channel.
   * A loading box with the step, the file and a bar while the game loads.
 * The bottom screen's text follows the language chosen in the game (English, French, Italian, German, Spanish,
   Japanese).
 * The debug builds' FTP server with a remote control (scene jumps, screenshots, recorded runs).
+
+Screenshots taken on an Old 2DS (the top screen at 400x240, the bottom one at 320x240), the game drawn by the GPU:
+
+| | |
+|---|---|
+| ![Green Hill Zone, the bottom screen's GAME tab](docs/images/3ds-green-hill.png) | ![Chemical Plant Zone, the ACHIEVEMENTS tab](docs/images/3ds-chemical-plant.png) |
+| ![Studiopolis Zone, the UPDATES tab](docs/images/3ds-studiopolis.png) | ![Special Stage 1, the OPTIONS tab in the CLASSIC theme](docs/images/3ds-special-stage.png) |
+
+The bottom screen's themes (CLASSIC, OPTIONS, PAUSE, MAIN MENU) and the notice of a new version:
+
+| | | |
+|---|---|---|
+| ![CLASSIC theme](docs/images/3ds-theme-classic.png) | ![OPTIONS theme](docs/images/3ds-theme-options.png) | ![PAUSE theme](docs/images/3ds-theme-pause.png) |
+| ![MAIN MENU theme](docs/images/3ds-theme-main-menu.png) | ![A new version offered at start](docs/images/3ds-update-popup.png) | |
 
 ### PS Vita
 
