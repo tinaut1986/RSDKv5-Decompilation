@@ -1369,7 +1369,8 @@ char sPerfLine[256] = "-";
 int32 sFps, sFpsFrames;
 SceInt64 sFpsSince;
 
-bool TabShown(int32 tab) { return tab != TAB_EXTRAS || Port::extras; }
+// EXTRAS when turned on; DEBUG in the beta and local builds only (the 3DS's release builds have no DEBUG tab either).
+bool TabShown(int32 tab) { return tab == TAB_EXTRAS ? Port::extras : tab != TAB_DEBUG || !PORT_IS_RELEASE; }
 
 void NextTab(int32 dir)
 {
