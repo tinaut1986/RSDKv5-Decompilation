@@ -11,6 +11,7 @@
 #if RETRO_PLATFORM == RETRO_VITA
 #include "RSDK/Dev/Vita/VitaPort.hpp"
 #include "RSDK/Dev/Vita/VitaUi.hpp"
+#include "RSDK/Dev/Vita/VitaTrophies.hpp"
 #endif
 #include "RSDK/Graphics/CTR/GpuFrame.hpp"
 
@@ -163,6 +164,7 @@ int32 RSDK::RunRetroEngine(int32 argc, char *argv[])
         const bool renderOk = RenderDevice::Init();
         DEV_LOG("RenderDevice::Init (early) done, ok=%d", (int)renderOk);
         VitaUi::Init();
+        VitaTrophies::Init();    // the achievements of the saves (read by InitUserCore) as trophies, with NoTrpDrm
         Port::OfferSaveImport(); // SonicMastr's port's saves, before the game reads any (Upstream.hpp)
         Port::ApplyPlus(); // OPTIONS > PLUS (off by default), before the game starts
         VitaUi::LoadBegin("Starting Sonic Mania");

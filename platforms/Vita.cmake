@@ -27,6 +27,7 @@ list(APPEND RETRO_FILES
     RSDKv5/RSDK/Graphics/Vita/GpuRender.cpp
     RSDKv5/RSDK/Dev/Vita/VitaPort.cpp
     RSDKv5/RSDK/Dev/Vita/VitaUi.cpp
+    RSDKv5/RSDK/Dev/Vita/VitaTrophies.cpp
     RSDKv5/RSDK/Dev/Vita/VitaUpdater.cpp
     RSDKv5/RSDK/Dev/Vita/Pkg/pkg.c
     RSDKv5/RSDK/Dev/Vita/Pkg/sha1.c
@@ -136,6 +137,7 @@ target_link_libraries(RetroEngine
     SceGxm_stub
     SceShaccCg_stub_weak
     SceCommonDialog_stub
+    SceNpTrophy_stub
     SceAppUtil_stub
     ScePromoterUtil_stub
     SceTouch_stub
@@ -174,6 +176,10 @@ foreach(f icon0.png pic0.png livearea/contents/bg0.png livearea/contents/startup
     # the same again as plain files: an update brings them, and the game hands them to the system (VitaUpdater.cpp)
     list(APPEND VITA_LIVEAREA_FILES FILE ${CMAKE_CURRENT_SOURCE_DIR}/vita/sce_sys/${f} livearea/${f})
 endforeach()
+
+# The trophy pack (tools/achievements/make-trp.py; the system takes it with the NoTrpDrm plugin: VitaTrophies.cpp)
+list(APPEND VITA_LIVEAREA_FILES FILE ${CMAKE_CURRENT_SOURCE_DIR}/vita/sce_sys/trophy/SMNA00001_00/TROPHY.TRP
+     sce_sys/trophy/SMNA00001_00/TROPHY.TRP)
 
 # The LiveArea's helper (Sonic Mania Updater, SMNU00001): installs the game again from scratch when its LiveArea
 # changed, as only a fresh install updates it (Dev/Vita/Helper/main.c; VitaUpdater.cpp, RefreshLiveArea). Shipped in

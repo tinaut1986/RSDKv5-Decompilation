@@ -26,6 +26,7 @@ extern int32 pictureScale; // the GPU draws the scene's picture at this many tim
 void GameSize(int32 *w, int32 *h);
 extern bool plus;        // OPTIONS > PLUS: Sonic Mania Plus content (Mighty, Ray, Encore); off by default, read at boot
 extern bool plusAsked;   // the one-time question (OfferPlus) was answered
+extern bool trophyNote;  // the one-time notice that trophies need the NoTrpDrm plugin was shown (VitaTrophies.cpp)
 extern bool extras;      // OPTIONS > EXTRAS: shows the EXTRAS tab (IMMORTAL, AIR JUMP, STAGES); off by default
 extern bool immortal;    // EXTRAS > IMMORTAL: player 1 kept invincible (PortGame_Immortal); saved, with EXTRAS on
 extern bool airJump;     // EXTRAS > AIR JUMP: hold triangle in the air to keep rising (PortGame_AirJump)
