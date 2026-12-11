@@ -38,8 +38,8 @@ On both consoles:
   are drawn by the GPU; the original software renderer stays as reference and fallback (DEBUG > RENDERER in debug
   builds).
 * **In-game updates** from this repository's releases, checked against a SHA-256 digest (see [Updates](#updates)).
-* **Achievements**: the PC game's 18 achievements, kept with the saves: a list with each one's description and unlock
-  date, and the unlock notice with a sound.
+* **Achievements**: the PC game's 18 achievements, kept with the saves: a list with each one's picture (the trophy icons
+  of the PS4 version), description and unlock date, and the unlock notice with a sound.
 * **Sonic Mania Plus** (Mighty, Ray, Encore mode), off by default (see below).
 * Debug builds (the beta releases) add a DEBUG tab with frame timings, renderer statistics and switches.
 
