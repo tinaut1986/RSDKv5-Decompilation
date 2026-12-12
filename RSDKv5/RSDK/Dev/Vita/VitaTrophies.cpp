@@ -7,10 +7,15 @@
 
 #if RETRO_PLATFORM == RETRO_VITA
 
+#include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 
 #include <psp2/common_dialog.h>
+#include <psp2/io/fcntl.h>
+#include <psp2/io/stat.h>
 #include <psp2/kernel/threadmgr.h>
+#include <psp2/power.h>
 #include <psp2/np/common.h>
 #include <psp2/sysmodule.h>
 
@@ -86,19 +91,215 @@ int UnlockThread(SceSize, void *)
 
 bool IsSet(int id) { return (sUnlocked.bits[id >> 5] >> (id & 31)) & 1; }
 
-// Once, when the set cannot be used: what the trophies need (port-settings.ini trophynote= keeps it said)
-void NoteOnce(int rc)
+// ---- NoTrpDrm's install (the VPK carries it: vita/plugins/, LGPL-3.0, github.com/Rinnegatamante/NoTrpDrm)
+
+const char kPluginSrc[]  = "app0:plugins/NoTrpDrm.suprx";
+const char kPluginDst[]  = "ur0:tai/NoTrpDrm.suprx";
+const char kPluginLine[] = "ur0:tai/NoTrpDrm.suprx";
+
+bool Exists(const char *path)
+{
+    SceIoStat st;
+    return sceIoGetstat(path, &st) >= 0;
+}
+
+// A whole file into a malloc'd buffer, 0 ended (NULL: none, or larger than max)
+char *ReadAll(const char *path, int32 max, int32 *size)
+{
+    const SceUID fd = sceIoOpen(path, SCE_O_RDONLY, 0);
+    if (fd < 0)
+        return NULL;
+    const int32 len = (int32)sceIoLseek(fd, 0, SCE_SEEK_END);
+    sceIoLseek(fd, 0, SCE_SEEK_SET);
+    char *buf = len >= 0 && len <= max ? (char *)malloc(len + 1) : NULL;
+    if (buf && sceIoRead(fd, buf, len) != len) {
+        free(buf);
+        buf = NULL;
+    }
+    sceIoClose(fd);
+    if (buf) {
+        buf[len] = 0;
+        *size    = len;
+    }
+    return buf;
+}
+
+// Written whole and read back the same
+bool WriteAll(const char *path, const void *data, int32 size)
+{
+    const SceUID fd = sceIoOpen(path, SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0777);
+    if (fd < 0)
+        return false;
+    const bool ok = sceIoWrite(fd, data, size) == size;
+    sceIoClose(fd);
+    int32 got  = 0;
+    char *back = ok ? ReadAll(path, size, &got) : NULL;
+    const bool same = back && got == size && !memcmp(back, data, size);
+    free(back);
+    return same;
+}
+
+// taiHEN reads ux0:tai/config.txt when there is one, ur0:tai/config.txt otherwise
+const char *ConfigDir() { return Exists("ux0:tai/config.txt") ? "ux0:tai" : "ur0:tai"; }
+
+// The plugin on a line of its own that is not a comment
+bool Listed(const char *text)
+{
+    for (const char *line = text; *line;) {
+        const char *end  = strchr(line, '\n');
+        const char *stop = end ? end : line + strlen(line);
+        const char *p    = line;
+        while (*p == ' ' || *p == '\t') ++p;
+        if (*p != '#')
+            for (const char *c = p; c + 14 <= stop; ++c)
+                if (!strncasecmp(c, "notrpdrm.suprx", 14))
+                    return true;
+        if (!end)
+            break;
+        line = end + 1;
+    }
+    return false;
+}
+
+// The config with the plugin's line right under "*main" (a *main section at the end when there is none); its line
+// endings as the file's
+char *WithPlugin(const char *text, int32 len, int32 *outLen)
+{
+    const char *eol = strstr(text, "\r\n") ? "\r\n" : "\n";
+    char *out       = (char *)malloc(len + 64);
+    if (!out)
+        return NULL;
+    int32 at = -1; // where the line goes: after *main's line
+    for (const char *line = text; *line;) {
+        const char *end = strchr(line, '\n');
+        const char *p   = line;
+        while (*p == ' ' || *p == '\t') ++p;
+        if (!strncasecmp(p, "*main", 5)) {
+            const char *q = p + 5;
+            while (*q == ' ' || *q == '\t' || *q == '\r') ++q;
+            if (*q == '\n' || !*q) {
+                at = end ? (int32)(end + 1 - text) : len;
+                break;
+            }
+        }
+        if (!end)
+            break;
+        line = end + 1;
+    }
+    int32 n = 0;
+    if (at < 0) { // no *main: one at the end
+        memcpy(out, text, len), n = len;
+        if (n && out[n - 1] != '\n')
+            n += sprintf(out + n, "%s", eol);
+        n += sprintf(out + n, "*main%s%s%s", eol, kPluginLine, eol);
+    }
+    else {
+        memcpy(out, text, at), n = at;
+        if (at == len && n && out[n - 1] != '\n') // *main is the last line, without an end
+            n += sprintf(out + n, "%s", eol);
+        n += sprintf(out + n, "%s%s", kPluginLine, eol);
+        memcpy(out + n, text + at, len - at), n += len - at;
+    }
+    *outLen = n;
+    return out;
+}
+
+// The plugin copied, the config's copy kept (config_pre_notrpdrm.txt), the config written to a new file and put in
+// place of the old one. Returns NULL, or the step that failed (nothing of the config changed then).
+const char *InstallPlugin()
+{
+    int32 size = 0;
+    char *plugin = ReadAll(kPluginSrc, 1 << 20, &size);
+    const bool copied = plugin && WriteAll(kPluginDst, plugin, size);
+    free(plugin);
+    if (!copied)
+        return "COPYING THE PLUGIN TO UR0:TAI";
+
+    char path[48], backup[48], fresh[48];
+    const char *dir = ConfigDir();
+    snprintf(path, sizeof(path), "%s/config.txt", dir);
+    snprintf(backup, sizeof(backup), "%s/config_pre_notrpdrm.txt", dir);
+    snprintf(fresh, sizeof(fresh), "%s/config_notrpdrm.tmp", dir);
+    int32 len  = 0;
+    char *text = ReadAll(path, 1 << 18, &len);
+    if (!text)
+        return "READING THE TAI CONFIG";
+    if (Listed(text)) {
+        free(text);
+        return NULL;
+    }
+    int32 newLen  = 0;
+    char *updated = WithPlugin(text, len, &newLen);
+    const char *failed = NULL;
+    if (!updated)
+        failed = "MEMORY";
+    else if (!Exists(backup) && !WriteAll(backup, text, len))
+        failed = "SAVING A COPY OF THE TAI CONFIG";
+    else if (!WriteAll(fresh, updated, newLen))
+        failed = "WRITING THE NEW TAI CONFIG";
+    else if (sceIoRemove(path) < 0 || sceIoRename(fresh, path) < 0) {
+        if (!Exists(path)) // the old one gone, the new one not in its place: the old one back
+            WriteAll(path, text, len);
+        failed = "REPLACING THE TAI CONFIG";
+    }
+    sceIoRemove(fresh);
+    DEV_LOG("trophies: plugin install in %s: %s", path, failed ? failed : "done");
+    free(updated);
+    free(text);
+    return failed;
+}
+
+// When the set cannot be used (the plugin is not running): offer to install the plugin, once (port-settings.ini
+// trophynote=: 1 answered, 2 installed and waiting for a restart)
+void OfferPlugin(int rc)
 {
     DEV_LOG("trophies: not available (0x%08x): the NoTrpDrm plugin is not running", (unsigned)rc);
-    if (Port::trophyNote)
+    if (Port::trophyNote == 1)
         return;
-    const char *lines[] = { "THE ACHIEVEMENTS CAN BE VITA TROPHIES WITH THE NOTRPDRM PLUGIN (UNDER *MAIN IN THE TAI CONFIG).",
-                            "THE ONES YOU HAVE BECOME TROPHIES AT THE NEXT START.",
-                            "WITHOUT IT THEY STAY IN SELECT > ACHIEVEMENTS." };
-    if (VitaUi::Ask("TROPHIES", lines, 3, "OK", NULL) < 0)
+    int32 len  = 0;
+    char path[48];
+    snprintf(path, sizeof(path), "%s/config.txt", ConfigDir());
+    char *text        = ReadAll(path, 1 << 18, &len);
+    const bool listed = text && Listed(text);
+    free(text);
+    if (listed) { // there, but not running: a restart still to do, or a firmware it does not know
+        const char *lines[] = { "NOTRPDRM IS IN THE TAI CONFIG BUT IS NOT RUNNING.",
+                                "RESTART THE CONSOLE. IF IT STILL DOES NOT RUN, IT DOES NOT SUPPORT THIS FIRMWARE (IT RUNS ON 3.60 TO 3.68)." };
+        if (VitaUi::Ask("TROPHIES", lines, 2, "OK", NULL) < 0)
+            return;
+        Port::trophyNote = 1;
+        Port::Save();
         return;
-    Port::trophyNote = true;
+    }
+    if (!Exists(kPluginSrc)) // a build without it: nothing to offer
+        return;
+    char where[160];
+    snprintf(where, sizeof(where), "INSTALL: THE GAME PUTS IT IN UR0:TAI AND UNDER *MAIN IN %s/CONFIG.TXT (A COPY OF THE FILE IS KEPT); "
+                                   "THEN THE CONSOLE MUST RESTART.",
+             ConfigDir()[1] == 'x' ? "UX0:TAI" : "UR0:TAI");
+    const char *lines[] = { "THE ACHIEVEMENTS CAN BE VITA TROPHIES WITH RINNEGATAMANTE'S NOTRPDRM PLUGIN (FIRMWARE 3.60 TO 3.68).", where,
+                            "NOT NOW: THEY STAY IN SELECT > ACHIEVEMENTS. THIS IS NOT ASKED AGAIN." };
+    const int answer = VitaUi::Ask("TROPHIES", lines, 3, "INSTALL", "NOT NOW");
+    if (answer < 0)
+        return;
+    Port::trophyNote = 1;
     Port::Save();
+    if (answer != 1)
+        return;
+    const char *failed = InstallPlugin();
+    if (failed) {
+        char line[96];
+        snprintf(line, sizeof(line), "THE PLUGIN COULD NOT BE INSTALLED (%s).", failed);
+        const char *note[] = { line, "THE TAI CONFIG WAS NOT CHANGED." };
+        VitaUi::Ask("TROPHIES", note, 2, "OK", NULL);
+        return;
+    }
+    Port::trophyNote = 2;
+    Port::Save();
+    const char *done[] = { "NOTRPDRM IS INSTALLED. IT RUNS AFTER A RESTART OF THE CONSOLE.",
+                           "THE ACHIEVEMENTS YOU HAVE BECOME TROPHIES AT THE NEXT START OF THE GAME." };
+    if (VitaUi::Ask("TROPHIES", done, 2, "RESTART NOW", "LATER") == 1)
+        scePowerRequestColdReset();
 }
 
 } // namespace
@@ -121,8 +322,12 @@ void VitaTrophies::Init()
     }
     rc = sceNpTrophyCreateContext(&sContext, &kCommId, &sSignature, 0);
     if (rc < 0) {
-        NoteOnce(rc);
+        OfferPlugin(rc);
         return;
+    }
+    if (Port::trophyNote == 2) { // installed by the game, and running now
+        Port::trophyNote = 1;
+        Port::Save();
     }
 
     // The set installed (or found installed): the system's dialog over black frames of ours
@@ -148,7 +353,7 @@ void VitaTrophies::Init()
         sceNpTrophyDestroyHandle(handle);
     }
     if (rc < 0) {
-        NoteOnce(rc);
+        DEV_LOG("trophies: unlock state 0x%08x", (unsigned)rc);
         return;
     }
 

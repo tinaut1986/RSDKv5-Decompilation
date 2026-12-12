@@ -27,7 +27,7 @@ void Port::GameSize(int32 *w, int32 *h)
 }
 bool Port::plus        = false;
 bool Port::plusAsked   = false;
-bool Port::trophyNote  = false;
+int Port::trophyNote   = 0;
 bool Port::extras      = false;
 bool Port::immortal    = false;
 bool Port::airJump     = false;
@@ -63,7 +63,7 @@ void Port::Load()
             else if (!strcmp(key, "plusasked"))
                 plusAsked = v != 0;
             else if (!strcmp(key, "trophynote"))
-                trophyNote = v != 0;
+                trophyNote = v;
             else if (!strcmp(key, "extras"))
                 extras = v != 0;
             else if (!strcmp(key, "immortal"))

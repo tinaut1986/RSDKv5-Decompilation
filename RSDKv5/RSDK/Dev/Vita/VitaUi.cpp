@@ -3220,21 +3220,17 @@ void DrawAsk()
     else
         Backdrop(0, H, 245);
     const int32 lineH = 26;
-    // THEME MANIA and PAUSE: PopBox adds the box's height to its width (its slanted sides), so it fits the screen
-    int32 bw = 680, textH = 0, bh = 0;
-    for (int pass = 0; pass < 2; ++pass) {
-        textH = 0;
-        for (int32 i = 0; i < sAskLineCount; ++i) textH += Wrapped(0, 0, sAskLines[i], 0, bw - 80, 4, lineH, F_BODY, LEFT, true) * lineH + 10;
-        bh = 84 + textH + 86;
-        if (!Styled() || bw + bh <= W - 2 * M)
-            break;
-        bw = W - 2 * M - bh;
-    }
+    // The styled box leans by a fixed amount (45 degrees of a tall box would push its buttons out), half of it out on
+    // each side of (bx, bw) at mid height, so that it fits the screen
+    enum { ASK_LEAN = 150 };
+    const int32 bw = Styled() ? W - 2 * M - ASK_LEAN : 680;
+    int32 textH    = 0;
+    for (int32 i = 0; i < sAskLineCount; ++i) textH += Wrapped(0, 0, sAskLines[i], 0, bw - 80, 4, lineH, F_BODY, LEFT, true) * lineH + 10;
+    const int32 bh = 84 + textH + 86;
     const int32 bx = (W - bw) / 2, by = (H - bh) / 2;
     if (Styled()) {
-        const int32 lean = LeanOf(bh);
-        Slant(bx - bh / 2, by, bw + bh, bh, lean, kDialogFill);
-        ShearBox(by, bh, lean);
+        Slant(bx - ASK_LEAN / 2, by, bw + ASK_LEAN, bh, ASK_LEAN, kDialogFill);
+        ShearBox(by, bh, ASK_LEAN);
     }
     else
         PopBox(bx, by, bw, bh);

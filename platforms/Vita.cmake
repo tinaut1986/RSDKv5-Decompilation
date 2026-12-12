@@ -180,6 +180,8 @@ endforeach()
 # The trophy pack (tools/achievements/make-trp.py; the system takes it with the NoTrpDrm plugin: VitaTrophies.cpp)
 list(APPEND VITA_LIVEAREA_FILES FILE ${CMAKE_CURRENT_SOURCE_DIR}/vita/sce_sys/trophy/SMNA00001_00/TROPHY.TRP
      sce_sys/trophy/SMNA00001_00/TROPHY.TRP)
+# Rinnegatamante's NoTrpDrm (LGPL-3.0, vita/plugins/README.md): the game offers to install it
+list(APPEND VITA_LIVEAREA_FILES FILE ${CMAKE_CURRENT_SOURCE_DIR}/vita/plugins/NoTrpDrm.suprx plugins/NoTrpDrm.suprx)
 
 # The LiveArea's helper (Sonic Mania Updater, SMNU00001): installs the game again from scratch when its LiveArea
 # changed, as only a fresh install updates it (Dev/Vita/Helper/main.c; VitaUpdater.cpp, RefreshLiveArea). Shipped in
