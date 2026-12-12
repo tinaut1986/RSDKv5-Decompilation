@@ -498,7 +498,7 @@ static int ShownTabs(int out[TAB_MAX])
     int n = 0;
     for (int i = 0; i < TAB_MAX; ++i)
         if (TabShown(kTabs[i]))
-            out[n++] = kTabs[i];
+            n++, out ? (void)(out[n - 1] = kTabs[i]) : (void)0;
     return n;
 }
 
@@ -706,6 +706,44 @@ static void DrawTabIcon(int tab, float cx, float cy, u32 col, float z)
     }
 }
 
+// The clock, the Wi-Fi bars and the battery are one button (from sStatusX to the right end of the tab bar): it opens a
+// small menu under them (sStatusOpen) with extra actions; for now TURN SCREEN OFF (Port::bottomOff). The bulb (9x13,
+// in runs) is that action's icon, and what the black screen keeps.
+static float sStatusX = W - 90;
+static bool sStatusOpen;
+enum { STATUS_MENU_W = 150, STATUS_ROW_H = 26, STATUS_HIT = 700 };
+// The screen-off line's "pop" (DrawOff): its pieces scaled by (sx, sy) around (gx, gy) while it wobbles
+static struct {
+    bool on;
+    float gx, gy, sx, sy;
+} sPopXf;
+static void XfRect(float x, float y, float z, float w, float h, u32 col)
+{
+    if (sPopXf.on) {
+        x = sPopXf.gx + (x - sPopXf.gx) * sPopXf.sx, w *= sPopXf.sx;
+        y = sPopXf.gy + (y - sPopXf.gy) * sPopXf.sy, h *= sPopXf.sy;
+    }
+    C2D_DrawRectSolid(x, y, z, w, h, col);
+}
+
+static void DrawBulb(float cx, float cy, u32 col, float z)
+{
+    static const char *const kBulb[13] = { "..XXXXX..", ".XX...XX.", "XX.....XX", "X.......X", "X.......X", "XX.....XX", ".XX...XX.",
+                                           "..XX.XX..", "...X.X...", "...XXX...", "...XXX...", "...XXX...", "....X...." };
+    for (int r = 0; r < 13; ++r)
+        for (int c = 0; c < 9;) {
+            if (kBulb[r][c] != 'X') {
+                ++c;
+                continue;
+            }
+            int e = c;
+            while (e < 9 && kBulb[r][e] == 'X')
+                ++e;
+            XfRect(cx - 4 + c, cy - 6 + r, z, e - c, 1, col);
+            c = e;
+        }
+}
+
 static void DrawTabBar()
 {
     C2D_DrawRectSolid(0, 0, 0.7f, W, HEADER_H, T().slant ? Rgb(0, 0, 0) : T().bg);
@@ -781,6 +819,136 @@ static void DrawTabBar()
     // The system font's digits start ~0.3 of its scale's line below the text's y and are ~0.79 of it tall at 0.5:
     // scaled so they are bh tall, moved up by that offset
     Text(clock, wx - 6, by - 3.8f, 0.63f, T().clock, C2D_AlignRight, 0.75f);
+    // Where the status button starts (the clock's width: its digits differ); lit while its menu is open
+    C2D_Text ct;
+    C2D_TextParse(&ct, sTextBuf, clock);
+    float cw = 0, ch = 0;
+    C2D_TextGetDimensions(&ct, 0.63f, 0.63f, &cw, &ch);
+    sStatusX = wx - 6 - cw - 4;
+    if (sStatusOpen)
+        C2D_DrawRectSolid(sStatusX, 1, 0.715f, W - sStatusX, HEADER_H - 3, MixC(T().battery, T().slant ? Rgb(0, 0, 0) : T().bg, 0.8f));
+}
+
+static void StatusMenuRect(float *x, float *y, float *w, float *h)
+{
+    *w = STATUS_MENU_W, *h = STATUS_ROW_H + 4;
+    *x = W - *w - 2, *y = HEADER_H + 1;
+}
+
+// The status button's menu: the rows under the clock, as THEME's dropdown
+static void DrawStatusMenu()
+{
+    if (!sStatusOpen)
+        return;
+    float x, y, w, h;
+    StatusMenuRect(&x, &y, &w, &h);
+    C2D_DrawRectSolid(0, HEADER_H, 0.86f, W, H - HEADER_H, C2D_Color32(0, 0, 0, 90));
+    if (T().slant) {
+        C2D_DrawRectSolid(x - 2, y - 2, 0.87f, w + 4, h + 4, T().noteEdge);
+        C2D_DrawRectSolid(x, y, 0.875f, w, h, Rgb(0, 0, 0));
+    }
+    else { // (the panel's fill lets the cells show through: the page's colour under it)
+        C2D_DrawRectSolid(x - 1, y - 1, 0.865f, w + 2, h + 2, T().bg);
+        Panel(x - 1, y - 1, 0.87f, w + 2, h + 2, T().popEdge, T().popFill, 1);
+    }
+    const float ry = y + 2;
+    if (sPressed == STATUS_HIT)
+        C2D_DrawRectSolid(x + 2, ry, 0.88f, w - 4, STATUS_ROW_H, T().slant ? T().pressEdge : T().pressFill);
+    const u32 col = T().slant ? Rgb(255, 255, 255) : T().text;
+    DrawBulb(x + 14, ry + STATUS_ROW_H / 2.0f, col, 0.89f);
+    Text(Tr("TURN SCREEN OFF"), x + 26, ry + 6, 0.45f, col, 0, 0.89f);
+}
+
+// The screen off: the bulb that turns it on again (only a touch on it, with a margin: not by chance)
+enum { OFF_BULB_X = W - 22, OFF_BULB_Y = H - 16, OFF_BULB_HIT = 18 };
+
+// Turning the screen on or off: a circular wipe from the touch (on: the page shows inside a growing circle; off: the
+// circle shrinks to the touch and leaves black), then, off, the line pops up after a moment, wobbling as a jelly.
+enum { WIPE_MS = 380, POP_DELAY_MS = 450, POP_MS = 700 };
+static struct {
+    bool active, on;
+    float cx, cy;
+    u64 start;
+} sWipe;
+static u64 sPopStart; // 0: the line is shown still (a load's black, the boot)
+static float MsSince(u64 t) { return (svcGetSystemTick() - t) * 1000.0f / SYSCLOCK_ARM11; }
+
+// Black outside the circle of the wipe's radius now, in 2-pixel rows (citro2d has no masks): over everything drawn
+static void DrawWipeMask()
+{
+    if (!sWipe.active)
+        return;
+    float k = MsSince(sWipe.start) / WIPE_MS;
+    k       = k > 1 ? 1 : k;
+    k       = sWipe.on ? 1 - (1 - k) * (1 - k) * (1 - k) : (1 - k) * (1 - k) * (1 - k); // eased, out and in
+    const float fx = sWipe.cx > W / 2 ? sWipe.cx : W - sWipe.cx, fy = sWipe.cy > H / 2 ? sWipe.cy : H - sWipe.cy;
+    const float r = sqrtf(fx * fx + fy * fy) * k + 1;
+    const u32 black = Rgb(0, 0, 0);
+    for (int y = 0; y < H; y += 2) {
+        const float dy = y + 1 - sWipe.cy;
+        if (fabsf(dy) >= r) {
+            C2D_DrawRectSolid(0, y, 0.99f, W, 2, black);
+            continue;
+        }
+        const float half = sqrtf(r * r - dy * dy), x0 = sWipe.cx - half, x1 = sWipe.cx + half;
+        if (x0 > 0)
+            C2D_DrawRectSolid(0, y, 0.99f, x0, 2, black);
+        if (x1 < W)
+            C2D_DrawRectSolid(x1, y, 0.99f, W - x1, 2, black);
+    }
+}
+
+// The pop's scale now: nothing before its delay, then out from 0 past 1 and back, x and y wobbling against each other
+static bool PopScale(float *sx, float *sy)
+{
+    *sx = *sy = 1;
+    if (!sPopStart)
+        return true;
+    const float ms = MsSince(sPopStart) - POP_DELAY_MS;
+    if (ms < 0)
+        return false;
+    const float t = ms / POP_MS;
+    if (t >= 1)
+        return true;
+    const float grow = t < 0.18f ? t / 0.18f : 1, s = 1 - (1 - grow) * (1 - grow); // up fast
+    const float wob  = 0.32f * expf(-5.5f * t) * sinf(t * 26);
+    *sx = s * (1 + wob), *sy = s * (1 - wob);
+    return true;
+}
+static void DrawBootTop();
+static void DrawOff(bool bootTop = false)
+{
+    C2D_TextBufClear(sTextBuf);
+    C3D_FrameBegin(0);
+    C2D_Prepare();
+    C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_SRC_ALPHA, GPU_ONE_MINUS_SRC_ALPHA, GPU_SRC_ALPHA, GPU_ONE_MINUS_SRC_ALPHA);
+    C2D_TargetClear(sTarget, Rgb(0, 0, 0));
+    C2D_SceneBegin(sTarget);
+    sShear.on = false;
+    // At the bottom right, far from the game above: the bulb, a small arrow pointing at it and the line before them
+    // (popping up after the wipe: all of it scaled around its middle)
+    const u32 faint = Rgb(70, 70, 70);
+    const float cx = OFF_BULB_X, cy = OFF_BULB_Y;
+    float sx, sy;
+    if (PopScale(&sx, &sy)) {
+        C2D_Text txt;
+        C2D_TextParse(&txt, sTextBuf, Tr("TOUCH TO TURN ON"));
+        C2D_TextOptimize(&txt);
+        float tw = 0, th = 0;
+        C2D_TextGetDimensions(&txt, 0.4f, 0.4f, &tw, &th);
+        sPopXf = { true, (cx + 5 + cx - 23 - tw) / 2, cy, sx, sy };
+        DrawBulb(cx, cy, faint, 0.5f);
+        for (int i = 0; i < 4; ++i) // the arrow's head, then its shaft
+            XfRect(cx - 13 + i, cy - 3 + i, 0.5f, 1, 7 - 2 * i, faint);
+        XfRect(cx - 19, cy, 0.5f, 6, 1, faint);
+        const float tx = sPopXf.gx + (cx - 23 - tw - sPopXf.gx) * sx, ty = sPopXf.gy + (cy - 6 - sPopXf.gy) * sy;
+        if (sx > 0.05f && sy > 0.05f)
+            C2D_DrawText(&txt, C2D_WithColor, tx, ty, 0.5f, 0.4f * sx, 0.4f * sy, faint);
+        sPopXf.on = false;
+    }
+    if (bootTop) // the boot's load: the top screen's colour all the same
+        DrawBootTop();
+    C3D_FrameEnd(0);
 }
 
 // ---------------------------------------------------------------- GAME tab
@@ -4199,6 +4367,7 @@ static void Draw()
         default: DrawGameTab(); break;
     }
     DrawTabBar();
+    DrawStatusMenu();
     DrawInfoBox();
     DrawRipple();
     DrawAchToast();
@@ -4232,6 +4401,7 @@ static void Draw()
             snprintf(val, sizeof(val), "...");
         Text(val, W / 2.0f, py + 3, 0.55f, Rgb(255, 255, 255), C2D_AlignCenter, 0.95f);
     }
+    DrawWipeMask();
 
     C3D_FrameEnd(0);
     sDrawTicks += svcGetSystemTick() - tDraw;
@@ -4374,6 +4544,7 @@ void BottomUi::DrawTopOverlaySoft(unsigned short *fb, int pitch)
 
 static struct {
     bool active, boot; // boot: the start of the game (the top screen gets a colour)
+    bool offDrawn;     // the screen off (Port::bottomOff): black drawn for this load
     char title[64], step[48], file[64];
     float lo, hi, progress;
     u64 start, lastDraw;
@@ -4469,7 +4640,8 @@ static u8 *sSpinSave;  // SPIN_ROWS rows of tiles for each eye (linear memory)
 static int sSpinRow0 = -1; // the first row kept for this load; -1: nothing kept yet
 static unsigned sSpinDrawn, sSpinBusy, sSpinLast = ~0u; // this load's ball draws, those skipped (GPU busy), the last frame
 
-static bool LoadIconShown() { return Port::loadIcon && sSpinCount > 0 && !sLoad.boot && DEV_SW_GPUPRESENT && C3DPresent::Ready(); }
+// (the bottom screen off: always the ball, whatever LOADING says)
+static bool LoadIconShown() { return (Port::loadIcon || Port::bottomOff) && sSpinCount > 0 && !sLoad.boot && DEV_SW_GPUPRESENT && C3DPresent::Ready(); }
 
 static void DrawLoadingIcon()
 {
@@ -4524,12 +4696,28 @@ static void DrawLoadingIcon()
 #endif
 }
 
+static void DrawBootTop()
+{
+    if (DEV_SW_GPUPRESENT && (C3DPresent::Ready() || C3DPresent::Init())) {
+        C3D_RenderTarget *top = (C3D_RenderTarget *)C3DPresent::Target();
+        C2D_SceneBegin(top);
+        C2D_DrawRectSolid(0, 0, 0.01f, 400, 240, Hex(kBootTop)); // not C2D_TargetClear: its colour came out wrong on this RGB565 target
+    }
+}
+
 static void DrawLoading()
 {
     if (!sReady)
         return;
     if (LoadIconShown()) {
         DrawLoadingIcon();
+        return;
+    }
+    if (Port::bottomOff) { // the screen off: no box, only the black screen once (whatever was there goes)
+        if (!sLoad.offDrawn)
+            DrawOff(sLoad.boot);
+        sLoad.offDrawn = true;
+        sLoad.lastDraw = svcGetSystemTick();
         return;
     }
     char line[64];
@@ -4569,11 +4757,8 @@ static void DrawLoading()
         Text("SONIC MANIA 3DS", W / 2.0f, H - 18, 0.42f, T().footer, C2D_AlignCenter);
     }
     // The top screen's GPU target is made by the first frame the game presents, after this load: made here if not yet
-    if (sLoad.boot && DEV_SW_GPUPRESENT && (C3DPresent::Ready() || C3DPresent::Init())) {
-        C3D_RenderTarget *top = (C3D_RenderTarget *)C3DPresent::Target();
-        C2D_SceneBegin(top);
-        C2D_DrawRectSolid(0, 0, 0.01f, 400, 240, Hex(kBootTop)); // not C2D_TargetClear: its colour came out wrong on this RGB565 target
-    }
+    if (sLoad.boot)
+        DrawBootTop();
     C3D_FrameEnd(0);
     sLoad.lastDraw = svcGetSystemTick();
 #if MANIA_DEV_TOOLS
@@ -4617,6 +4802,7 @@ void BottomUi::LoadBegin(const char *title)
     sLoad.io0                 = readerStats;
     sLoad.active              = true;
     sSpinRow0                 = -1; // LOADING ICON: the picture under the ball is this load's
+    sLoad.offDrawn            = false;
     sSpinDrawn = sSpinBusy = 0;
     MaybeDrawLoading(true);
 }
@@ -4758,6 +4944,8 @@ int BottomUi::Ask(const char *title, const char *const *lines, int lineCount, co
 {
     if (!sReady)
         return -1;
+    sDirty         = true;  // what it covered is drawn again after it (black, with the screen off)
+    sLoad.offDrawn = false; // (a question in a load: the black again at the load's next redraw)
     const float by = PBOX_Y, bw = PBOX_W, bh = PBOX_H, cy = by + bh - 32;
     float btnW, yesX;
     DlgRow(kPBox, cy, 24, no ? 2 : 1, no ? (bw - 24) / 2 : 120, &yesX, &btnW);
@@ -4892,14 +5080,55 @@ void BottomUi::Update()
         held &= ~KEY_TOUCH;
     }
 #endif
+    // The screen off: a touch on its bulb turns it on (anywhere else: nothing), and is not taken by what comes back
+    // under it (until the finger is lifted). An update question is shown all the same (with the page under it), and the screen goes black
+    // again once it is answered.
+    static bool swallow, prompted;
+    const bool prompt = UpdatePromptShown();
+    if (prompt != prompted) {
+        prompted = prompt;
+        sDirty   = true;
+    }
+    if (Port::bottomOff && (down & KEY_TOUCH) && !prompt && abs(t.px - OFF_BULB_X) <= OFF_BULB_HIT && abs(t.py - OFF_BULB_Y) <= OFF_BULB_HIT) {
+        sWipe           = { true, true, (float)t.px, (float)t.py, svcGetSystemTick() }; // the page out of the bulb
+        sPopStart       = 0;
+        Port::bottomOff = false;
+        swallow         = (down & KEY_TOUCH) != 0;
+        SaveAll();
+        sDirty = true;
+    }
+    if (swallow && !(held & KEY_TOUCH))
+        swallow = false;
+    if (sWipe.active && MsSince(sWipe.start) >= WIPE_MS) {
+        sWipe.active = false;
+        if (!sWipe.on) { // shrunk to nothing: off, and the line pops up in a moment
+            Port::bottomOff = true;
+            sPopStart       = svcGetSystemTick();
+            SaveAll();
+        }
+        sDirty = true;
+    }
+    if (swallow || sWipe.active || (Port::bottomOff && !prompt)) {
+        down &= ~KEY_TOUCH;
+        held &= ~KEY_TOUCH;
+    }
+    if (sPopStart && MsSince(sPopStart) < POP_DELAY_MS + POP_MS + 50)
+        sDirty = true; // the pop, a frame each pass
+    if (Port::bottomOff && !prompt) { // nothing else to do: drawn again only when something asked for it (a load's box ended)
+        if (sDirty) {
+            DrawOff();
+            sDirty = false;
+        }
+        return;
+    }
     // ACHIEVEMENTS handles its own touches (a drag scrolls, a release opens), except on the tab bar and under a prompt
-    const bool achTab = Port::tab == TAB_ACH && !UpdatePromptShown() && !sInfo.open && !((down & KEY_TOUCH) && t.py < HEADER_H);
+    const bool achTab = Port::tab == TAB_ACH && !sStatusOpen && !UpdatePromptShown() && !sInfo.open && !((down & KEY_TOUCH) && t.py < HEADER_H);
     const int achHit  = achTab ? AchInput(held, down, t) : -1;
     // The STAGES list, the same way (its own touches but the tab bar's)
-    const bool pickOpen = Port::tab == TAB_EXTRAS && sPick && !UpdatePromptShown() && !sInfo.open && !((down & KEY_TOUCH) && t.py < HEADER_H);
+    const bool pickOpen = Port::tab == TAB_EXTRAS && sPick && !sStatusOpen && !UpdatePromptShown() && !sInfo.open && !((down & KEY_TOUCH) && t.py < HEADER_H);
     const int pickHit   = pickOpen ? PickInput(held, down, t) : -1;
     // THEME MANIA MENU's lists (OPTIONS, EXTRAS), the same way
-    const bool maniaOn = ManiaList() && (Port::tab == TAB_OPTIONS || (Port::tab == TAB_EXTRAS && !sPick)) && !UpdatePromptShown() && !sInfo.open
+    const bool maniaOn = ManiaList() && !sStatusOpen && (Port::tab == TAB_OPTIONS || (Port::tab == TAB_EXTRAS && !sPick)) && !UpdatePromptShown() && !sInfo.open
                          && !((down & KEY_TOUCH) && t.py < HEADER_H);
     const int maniaHit = maniaOn ? ManiaInput(held, down, t) : -1;
     // The release notes, the same way (the buttons under them are hit below)
@@ -4913,6 +5142,20 @@ void BottomUi::Update()
         }
         else if (sInfo.open)
             hit = InfoHit(t.px, t.py); // so does the information box
+        else if (sStatusOpen) { // its menu takes every touch: its row, or a touch elsewhere closes it
+            float x, y, w, h;
+            StatusMenuRect(&x, &y, &w, &h);
+            if (Inside(t.px, t.py, x, y + 2, w, STATUS_ROW_H))
+                hit = STATUS_HIT;
+            else if (down & KEY_TOUCH) {
+                sStatusOpen = false;
+                sDirty      = true;
+            }
+        }
+        else if ((down & KEY_TOUCH) && t.py < HEADER_H && t.px >= sStatusX) {
+            sStatusOpen = true; // the clock, Wi-Fi and battery: their menu
+            sDirty      = true;
+        }
         else if ((down & KEY_TOUCH) && t.py < HEADER_H) {
             // The tab bar
             int tabs[TAB_MAX];
@@ -5004,7 +5247,12 @@ void BottomUi::Update()
         sDirty   = true;
     }
 #endif
-    if ((down & KEY_TOUCH) && hit >= 0) {
+    if ((down & KEY_TOUCH) && hit == STATUS_HIT) {
+        sStatusOpen = false; // TURN SCREEN OFF: the page shrinks into the touch
+        sWipe       = { true, false, (float)t.px, (float)t.py, svcGetSystemTick() };
+        sDirty      = true;
+    }
+    else if ((down & KEY_TOUCH) && hit >= 0) {
         if (UpdatePromptShown())
             PromptTap(hit);
         else if (sInfo.open)
@@ -5038,7 +5286,7 @@ void BottomUi::Update()
         sPressed = hit;
         sDirty   = true;
     }
-    if (sRipple.on || MenuAnimating())
+    if (sRipple.on || MenuAnimating() || sWipe.active)
         sDirty = true; // a frame of the animation each pass while it runs
     (void)debugTab;
     const u64 now = svcGetSystemTick();
@@ -5049,7 +5297,10 @@ void BottomUi::Update()
     char notice[8];
     busy = busy || DevFtp::InstallNotice(notice, sizeof(notice), &p, &secs) != 0;
     if (sDirty || UpdatesChanged() || now - sLastDraw > (busy ? SYSCLOCK_ARM11 / 10 : SYSCLOCK_ARM11 / 4)) {
-        Draw();
+        if (Port::bottomOff && !prompted) // TURN SCREEN OFF was touched in this pass
+            DrawOff();
+        else
+            Draw();
         sLastDraw = now;
         sDirty    = false;
     }

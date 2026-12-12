@@ -39,6 +39,8 @@ extern int character;
 // OPTIONS > LOADING: false BAR (the loading box on the bottom screen), true ICON (only the game's own spinning ball,
 // UI/WaitSpinner.bin, on the top screen's bottom right corner where UIWaitSpinner draws it; the bottom screen stays)
 extern bool loadIcon;
+// The bulb next to the clock: the bottom screen black (only the bulb and a faint "touch to turn on"), until a touch
+extern bool bottomOff;
 extern bool cameraAhead; // OPTIONS > CAMERA: AHEAD (on) moves the view ahead of the player at speed, CLASSIC (off, default) is the game's
 
 void Load(); // before the engine starts
