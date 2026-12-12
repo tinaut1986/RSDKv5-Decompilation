@@ -1203,6 +1203,58 @@ static void LoadGameFont()
             sGlyph[GS_SMALLFONT]['a' - GF_FIRST].w, sGlyph[GS_SMALLFONT]['a' - GF_FIRST].h);
 }
 
+// The achievements' pictures (tools/achievements: the PS4 version's trophy icons), 48 px for the opened one and the
+// notice, 24 px for the rows, in one RGB565 texture of 256x256 (128 KB): 48 px five a row from the top, 24 px ten a row
+// under them. Built in a linear buffer and copied to VRAM as the game font (the linear heap is short on the Old 3DS).
+namespace AchIcons
+{
+#include "RSDK/Dev/CTR/AchIcons.inc"
+}
+enum { AI_TEX = 256, AI_BIG = 48, AI_SMALL = 24, AI_SMALL_Y = 4 * AI_BIG };
+static C3D_Tex sAchTex;
+static Tex3DS_SubTexture sAchSub[2][AchIcons::ACH_ICONS]; // [0] 48 px, [1] 24 px
+static bool sAchIcons;
+
+static void LoadAchIcons()
+{
+    const u32 bytes = AI_TEX * AI_TEX * 2;
+    const bool vram = C3D_TexInitVRAM(&sAchTex, AI_TEX, AI_TEX, GPU_RGB565);
+    if (!vram && !C3D_TexInit(&sAchTex, AI_TEX, AI_TEX, GPU_RGB565))
+        return;
+    u16 *tex = vram ? (u16 *)linearAlloc(bytes) : (u16 *)sAchTex.data;
+    if (!tex) {
+        C3D_TexDelete(&sAchTex);
+        memset(&sAchTex, 0, sizeof(sAchTex));
+        return;
+    }
+    memset(tex, 0, bytes);
+    for (int i = 0; i < AchIcons::ACH_ICONS; ++i)
+        for (int k = 0; k < 2; ++k) {
+            const int size = k ? AI_SMALL : AI_BIG, per = AI_TEX / size;
+            const int ox = (i % per) * size, oy = (k ? AI_SMALL_Y : 0) + (i / per) * size;
+            const uint16 *src = k ? AchIcons::kAchIcon24[i] : AchIcons::kAchIcon48[i];
+            for (int y = 0; y < size; ++y)
+                for (int x = 0; x < size; ++x) {
+                    const u32 tx = ox + x, ty = oy + y; // 8x8 tiles, Morton order inside (as LoadArt)
+                    const u32 o  = (((ty >> 3) * (AI_TEX >> 3) + (tx >> 3)) << 6) | (tx & 1) | ((ty & 1) << 1) | ((tx & 2) << 1)
+                                  | ((ty & 2) << 2) | ((tx & 4) << 2) | ((ty & 4) << 3);
+                    tex[o] = src[y * size + x];
+                }
+            sAchSub[k][i] = { (u16)size, (u16)size, ox / (float)AI_TEX, 1 - oy / (float)AI_TEX, (ox + size) / (float)AI_TEX,
+                              1 - (oy + size) / (float)AI_TEX };
+        }
+    if (vram) {
+        GSPGPU_FlushDataCache(tex, bytes);
+        C3D_SyncTextureCopy((u32 *)tex, 0, (u32 *)sAchTex.data, 0, bytes, 8);
+        linearFree(tex);
+    }
+    else
+        C3D_TexFlush(&sAchTex);
+    C3D_TexSetFilter(&sAchTex, GPU_LINEAR, GPU_LINEAR);
+    sAchIcons = true;
+    DEV_LOG("achievement icons: %d, in %s", AchIcons::ACH_ICONS, vram ? "VRAM" : "linear memory");
+}
+
 // The next character of UTF-8 text (Latin-1 range; others are '?')
 static unsigned NextChar(const char **p)
 {
@@ -1301,6 +1353,7 @@ void BottomUi::LoadArtAtBoot()
     LoadArt(globalPalette[0]); // no scene has set the palette yet: the game config's global rows, where the HUD's are
     LoadEmeraldArt();
     LoadGameFont();
+    LoadAchIcons();
     DEV_LOG("hud art at boot: %s, emeralds %s", sArtReady ? "ready" : "NOT READY", sEmeraldReady ? "ready" : "NOT READY");
 }
 
@@ -2640,8 +2693,8 @@ static void PromptTap(int i)
 // with their names and descriptions, Achievements.bin holds which are unlocked; the game unlocks them through the API).
 // The tab: the count, where the unlock notice shows (Port::achNotice: the game's own on the top screen, ours over the
 // tab bar, none) and its sound, then the list, which scrolls (drag it, or the bar on the right); a tap opens one.
-// Steam's icons are not in the game's data: the game's ring stands for each, grey while locked. Unlock times are ours
-// (achievement-dates.txt): the dummy core keeps no date.
+// Each has its picture (LoadAchIcons), grey while locked. Unlock times are ours (achievement-dates.txt): the dummy core
+// keeps no date.
 
 enum { ACH_MAX = 32, ACH_ROW = 32, ACH_TOP = HEADER_H + 34, ACH_CELL_W = 92 };
 static bool sAchSeen[ACH_MAX], sAchSeeded;
@@ -2712,9 +2765,26 @@ static void PollAchievements()
     }
 }
 
-// The achievement's mark: the game's ring (grey while locked) once a stage has loaded it, else the tab's ring.
-static void DrawAchMark(float cx, float cy, float s, bool unlocked, float z)
+// The achievement's mark, `size` px square: its picture (grey while locked); without them the game's ring once a stage
+// has loaded it, else the tab's ring.
+static void DrawAchMark(int ach, float cx, float cy, float size, bool unlocked, float z)
 {
+    if (sAchIcons && ach >= 0 && ach < AchIcons::ACH_ICONS) {
+        const int k = size <= AI_SMALL + 4 ? 1 : 0; // the 24 px set for the rows, reduced or enlarged a little at most
+        const float s = size / (k ? AI_SMALL : AI_BIG);
+        const C2D_Image img = { &sAchTex, &sAchSub[k][ach] };
+        if (unlocked)
+            C2D_DrawImageAt(img, cx - size / 2, cy - size / 2, z, NULL, s, s);
+        else { // in grey, darker: the picture's luminance times a grey
+            C2D_ImageTint tint;
+            C2D_PlainImageTint(&tint, C2D_Color32(150, 154, 162, 255), 1);
+            C2D_SetTintMode(C2D_TintLuma);
+            C2D_DrawImageAt(img, cx - size / 2, cy - size / 2, z, &tint, s, s);
+            C2D_SetTintMode(C2D_TintSolid);
+        }
+        return;
+    }
+    const float s = size / 16;
     if (sArtReady) {
         const ArtFrame &a = sArt[ART_RING];
         if (unlocked)
@@ -2771,13 +2841,15 @@ static void DrawAchievementsTab()
         const AchievementInfo &a = achievementList[i];
         const bool got = a.achieved;
         Panel(6, y, 0.3f, W - 20, ACH_ROW - 3, got ? CellEdge(i) : T().tabOffEdge, got ? CellFill(i) : T().tabOffFill, 1);
-        DrawAchMark(22, y + (ACH_ROW - 3) / 2.0f, 1, got, 0.32f);
+        DrawAchMark(i, 20, y + (ACH_ROW - 3) / 2.0f, 22, got, 0.32f);
         AchDateText(i, line, sizeof(line));
-        // Within the row: the name stops short of the date, the description at the row's edge
-        TextFit(a.name.c_str(), 38, y + 2, 0.45f, got ? T().accent : T().dim, (line[0] ? W - 92 : W - 20) - 38 - 4, 0.33f);
+        // Within the row: the name stops short of the date, the description at the row's edge (clear of the picture
+        // where the slanted themes move it left)
+        enum { TX = 40 };
+        TextFit(a.name.c_str(), TX, y + 2, 0.45f, got ? T().accent : T().dim, (line[0] ? W - 92 : W - 20) - TX - 4, 0.33f);
         if (line[0])
             Text(line, W - 20, y + 3, 0.36f, T().dim, C2D_AlignRight, 0.33f);
-        TextFit(Tr(a.description.c_str()), 38, y + 16, 0.36f, got ? T().text : T().dim, W - 20 - 38 - 4, 0.33f);
+        TextFit(Tr(a.description.c_str()), TX, y + 16, 0.36f, got ? T().text : T().dim, W - 20 - TX - 4, 0.33f);
     }
     // Scroll bar
     if (AchMaxScroll() > 0 && T().slant != 3) {
@@ -2811,13 +2883,13 @@ static void DrawAchievementsTab()
         Text(Tr(vals[c]), x + 5, HEADER_H + 15, 0.42f, T().text, 0, 0.57f);
     }
 
-    // One opened: its ring at three times, name, description, when
+    // One opened: its picture, name, description, when
     if (sAchDetail >= 0 && sAchDetail < n) {
         DialogScope dialog;
         const AchievementInfo &a = achievementList[sAchDetail];
         C2D_DrawRectSolid(0, HEADER_H, 0.8f, W, H - HEADER_H, C2D_Color32(0, 0, 0, 150));
         Panel(PBOX_X - 2, PBOX_Y - 2, 0.82f, PBOX_W + 4, PBOX_H + 4, T().popEdge, T().popFill, 2);
-        DrawAchMark(DlgCentre(kPBox, PBOX_Y + 6, PBOX_Y + 54), PBOX_Y + 30, 3, a.achieved, 0.86f);
+        DrawAchMark(sAchDetail, DlgCentre(kPBox, PBOX_Y + 6, PBOX_Y + 54), PBOX_Y + 30, 48, a.achieved, 0.86f);
         const float ly = DlgText(kPBox, a.name.c_str(), PBOX_Y + 60, 0.55f, a.achieved ? T().accent : T().dim, 17, 0.9f, 2) + 4;
         DlgText(kPBox, Tr(a.description.c_str()), ly, 0.45f, T().text, 14, 0.9f, 4);
         AchDateText(sAchDetail, line, sizeof(line));
@@ -2923,7 +2995,7 @@ static void DrawAchToast()
     }
     const float x = 4, y = 2, w = W - 8, h = 40;
     Panel(x - 1, y - 1, 0.9f, w + 2, h + 2, T().accent, T().popFill, 1);
-    DrawAchMark(x + 20, y + h / 2, 1.5f, true, 0.92f);
+    DrawAchMark(sToastAch, x + 20, y + h / 2, 32, true, 0.92f);
     Text(Tr("ACHIEVEMENT!"), x + 40, y + 4, 0.42f, T().accent, 0, 0.93f);
     Text(achievementList[sToastAch].name.c_str(), x + 40, y + 19, 0.55f, T().text, 0, 0.93f);
 }
@@ -3249,7 +3321,8 @@ struct ManiaItem {
     const char *name, *help;
     char value[32];
     int count; // >= 2: a choice (arrows when chosen); 0: an action; 1: a state
-    int mark = -1; // an achievement's ring: 0 locked, 1 unlocked
+    int mark = -1; // an achievement's picture: 0 locked, 1 unlocked
+    int ach  = -1; // which
     bool here = false; // EXTRAS > STAGES: the scene being played
     char nameBuf[96];
 };
@@ -3267,6 +3340,7 @@ static void MlItem(int src, int r, ManiaItem *it)
 {
     it->value[0] = 0;
     it->mark     = -1;
+    it->ach      = -1;
     it->here     = false;
     if (src == MSRC_ACH) {
         const AchievementInfo &a = achievementList[r];
@@ -3274,6 +3348,7 @@ static void MlItem(int src, int r, ManiaItem *it)
         it->help                 = Tr(a.description.c_str());
         it->count                = 0;
         it->mark                 = a.achieved ? 1 : 0;
+        it->ach                  = r;
         AchDateText(r, it->value, sizeof(it->value));
         if (!it->value[0])
             snprintf(it->value, sizeof(it->value), "%s", Tr(a.achieved ? "UNLOCKED" : "LOCKED"));
@@ -3619,8 +3694,8 @@ static void DrawDiagList(int src, float clipTop, float clipBottom)
         sShear = { true, x, y, DG_W, DG_H, lean };
         float tx = x + lean / 2 + 6;
         if (it.mark >= 0) {
-            DrawAchMark(tx + 7 + ShearDx(tx + 7, cy), cy, 1, it.mark != 0, 0.32f);
-            tx += 18;
+            DrawAchMark(it.ach, tx + 11 + ShearDx(tx + 11, cy), cy, 22, it.mark != 0, 0.32f);
+            tx += 30; // the value's line, lower, is moved left by the slant
         }
         if (tx + ShearDx(tx, cy) < 8) // a row gone out at the left: its name stays on the screen
             tx = 8 - ShearDx(tx, cy);

@@ -1274,9 +1274,70 @@ void AchDateText(int32 i, char *out, int32 cap)
         snprintf(out, cap, "%02d/%02d/%04d", tm->tm_mday, tm->tm_mon + 1, tm->tm_year + 1900);
 }
 
-// The mark of an achievement: the game's ring (grey while locked)
-void AchMark(int32 cx, int32 cy, int32 s, bool unlocked)
+// The achievements' pictures (tools/achievements: the PS4 version's trophy icons), 96 px; each size drawn is made once
+// from them, each pixel the average of the square it covers (sizes that divide 96: 96, 48, 32, 24).
+namespace AchIcons
 {
+#include "RSDK/Dev/Vita/AchIcons.inc"
+}
+enum { AI_SRC = 96, AI_SIZES = 4 };
+struct AchSized {
+    int32 size;
+    uint32 *pix[AchIcons::ACH_ICONS];
+};
+AchSized sAchSized[AI_SIZES];
+
+const uint32 *AchPixels(int ach, int32 size)
+{
+    if (ach < 0 || ach >= AchIcons::ACH_ICONS || size <= 0 || AI_SRC % size)
+        return NULL;
+    AchSized *set = NULL;
+    for (int k = 0; k < AI_SIZES && !set; ++k)
+        if (sAchSized[k].size == size || !sAchSized[k].size)
+            set = &sAchSized[k];
+    if (!set)
+        return NULL;
+    set->size = size;
+    if (!set->pix[ach]) {
+        uint32 *pix = (uint32 *)malloc((size_t)size * size * 4);
+        if (!pix)
+            return NULL;
+        const int32 f = AI_SRC / size, n = f * f;
+        const uint16 *src = AchIcons::kAchIcon96[ach];
+        for (int32 y = 0; y < size; ++y)
+            for (int32 x = 0; x < size; ++x) {
+                int r = 0, g = 0, b = 0;
+                for (int32 j = 0; j < f; ++j)
+                    for (int32 i = 0; i < f; ++i) {
+                        const uint16 c = src[(y * f + j) * AI_SRC + x * f + i];
+                        r += ((c >> 11) << 3) | (c >> 13), g += (((c >> 5) & 63) << 2) | ((c >> 9) & 3), b += ((c & 31) << 3) | ((c >> 2) & 7);
+                    }
+                pix[y * size + x] = Rgba(r / n, g / n, b / n);
+            }
+        set->pix[ach] = pix;
+    }
+    return set->pix[ach];
+}
+
+// The mark of an achievement, `size` px square: its picture (grey and darker while locked); without it the game's ring
+void AchMark(int ach, int32 cx, int32 cy, int32 size, bool unlocked)
+{
+    if (const uint32 *pix = AchPixels(ach, size)) {
+        const int32 x = cx - size / 2, y = cy - size / 2;
+        ShearElem shear(cy);
+        Mark(y, size);
+        for (int32 j = 0; j < size; ++j)
+            for (int32 i = 0; i < size; ++i) {
+                uint32 c = pix[j * size + i];
+                if (!unlocked) {
+                    const int l = (R(c) * 77 + G(c) * 150 + B(c) * 29) >> 8;
+                    c           = Rgba(l * 150 / 255, l * 154 / 255, l * 162 / 255);
+                }
+                Plot(x + i, y + j, c);
+            }
+        return;
+    }
+    const int32 s = size >= 64 ? 4 : size >= 40 ? 3 : size >= 28 ? 2 : 1;
     if (sArtReady && sArt[ART_RING].pix)
         DrawArtCentred(ART_RING, cx, cy, s, !unlocked);
     else
@@ -2014,7 +2075,7 @@ void DrawAchievementsTab()
         const AchievementInfo &a = achievementList[i];
         const bool on = i == sel, gotIt = a.achieved;
         Cell(x, y, cw, ACH_CELL_H, i, on, gotIt);
-        AchMark(x + 32, y + ACH_CELL_H / 2, 2, gotIt);
+        AchMark(i, x + 32, y + ACH_CELL_H / 2, 48, gotIt);
         AchDateText(i, line, sizeof(line));
         const int32 tx = x + 62, right = x + cw - 18;
         const int32 dw = line[0] ? Text(right, y + 19, line, kDim, F_SMALL, RIGHT) + 12 : 0;
@@ -2031,7 +2092,7 @@ void DrawAchievementsTab()
     DrawAchDetail();
 }
 
-// One opened: its ring at four times, name, description, when
+// One opened: its picture, name, description, when
 void DrawAchDetail()
 {
     const int32 n = AchCount();
@@ -2052,7 +2113,7 @@ void DrawAchDetail()
             }
             const int32 bx = M + bh / 2, by = HEADER_H + (H - HEADER_H - bh) / 2, tx = bx + RING_W;
             PopBox(bx, by, bw, bh);
-            AchMark(bx + RING_W / 2, by + bh / 2, 4, a.achieved);
+            AchMark(sAchDetail, bx + RING_W / 2, by + bh / 2, 96, a.achieved);
             Text(tx, by + PAD + NAME_H / 2, a.name.c_str(), a.achieved ? kAccent : kDim, F_HEAD, LEFT, bw - RING_W - 20);
             Wrapped(tx, by + PAD + NAME_H + LINE_H / 2, a.description.c_str(), kText, bw - RING_W - 40, lines, LINE_H, F_BODY);
             AchDateText(sAchDetail, line, sizeof(line));
@@ -2068,7 +2129,7 @@ void DrawAchDetail()
         }
         const int32 bw = 620, bh = 330, bx = (W - bw) / 2, by = HEADER_H + (H - HEADER_H - bh) / 2;
         PopBox(bx, by, bw, bh);
-        AchMark(W / 2, by + 64, 4, a.achieved);
+        AchMark(sAchDetail, W / 2, by + 64, 96, a.achieved);
         Text(W / 2, by + 132, a.name.c_str(), a.achieved ? kAccent : kDim, F_HEAD, CENTER, bw - 40);
         Wrapped(bx + 40, by + 172, a.description.c_str(), kText, bw - 80, 3, 24, F_BODY, CENTER);
         AchDateText(sAchDetail, line, sizeof(line));
@@ -2609,7 +2670,8 @@ struct ListItem {
     const char *name, *help;
     char value[48];
     int32 index, count; // count >= 2: a choice (arrows on the chosen one); 0: an action (cross); 1: a state
-    int32 mark;         // an achievement's ring: -1 none, 0 locked, 1 unlocked
+    int32 mark;         // an achievement's picture: -1 none, 0 locked, 1 unlocked
+    int32 ach;          // which
 };
 enum { SRC_PICK = TAB_COUNT };
 
@@ -2617,7 +2679,7 @@ int32 ItemCount(int32 src) { return src == SRC_PICK ? PickCount() : RowCount(src
 
 void GetItem(int32 src, int32 r, ListItem *it)
 {
-    it->help = "", it->value[0] = 0, it->index = 0, it->count = 1, it->mark = -1;
+    it->help = "", it->value[0] = 0, it->index = 0, it->count = 1, it->mark = -1, it->ach = -1;
     if (src == SRC_PICK) {
         it->name  = sPick == 1 ? sceneInfo.listCategory[r].name : sceneInfo.listData[sceneInfo.listCategory[sPickCat].sceneOffsetStart + r].name;
         it->count = 0;
@@ -2628,6 +2690,7 @@ void GetItem(int32 src, int32 r, ListItem *it)
         it->name                 = a.name.c_str();
         it->help                 = a.description.c_str();
         it->mark                 = a.achieved ? 1 : 0;
+        it->ach                  = r;
         AchDateText(r, it->value, sizeof(it->value));
         if (!it->value[0])
             snprintf(it->value, sizeof(it->value), "%s", a.achieved ? "UNLOCKED" : "LOCKED");
@@ -2699,8 +2762,8 @@ int32 DrawListRows(int32 src, int32 &sel, int32 &scroll, int32 maxBottom = H)
         const int32 x = bx + d, y = by + d, cy = y + L.rowH / 2 + td;
         int32 tx = x + lean + 12;
         if (it.mark >= 0) {
-            AchMark(tx + (mania ? 16 : 8), cy, mania ? 2 : 1, it.mark != 0);
-            tx += mania ? 42 : 26;
+            AchMark(it.ach, tx + (mania ? 16 : 12), cy, mania ? 32 : 24, it.mark != 0);
+            tx += mania ? 42 : 30;
         }
         // the narrow rows beside UPDATES' notes: a smaller name, the value at the right and the name in what it leaves
         const bool side     = src == TAB_UPDATES;
@@ -2826,7 +2889,7 @@ void DrawDiagList(int32 src, int32 &sel, int32 clipBottom)
         const int32 d = (int32)lroundf(off * 2), x = bx + d, cy = by + d + DG_H / 2 + (int32)lroundf(text * 2);
         int32 tx = x + lean + 10;
         if (it.mark >= 0) {
-            AchMark(tx + 16, cy, 2, it.mark != 0);
+            AchMark(it.ach, tx + 16, cy, 32, it.mark != 0);
             tx += 42;
         }
         const int32 right = x + DG_W - lean - 14;
@@ -3262,7 +3325,7 @@ void DrawToast()
         return;
     const int32 w = 560, h = 80, x = (W - w) / 2, y = 12;
     WidePanel(x, y, w, h, kAccent, kPopFill);
-    AchMark(x + 44, y + h / 2, 3, true);
+    AchMark(sToastAch, x + 44, y + h / 2, 48, true);
     Text(x + 88, y + 26, "ACHIEVEMENT!", kAccent, F_HEAD);
     Text(x + 88, y + 56, achievementList[sToastAch].name.c_str(), kText, F_BOLD, LEFT, w - 104);
     ShearEnd();
