@@ -1,5 +1,6 @@
 #include "RSDK/Core/RetroEngine.hpp"
 #include "RSDK/Dev/CTR/Port.hpp"
+#include "RSDK/Dev/Vita/VitaTrophies.hpp"
 
 // ====================
 // API Cores

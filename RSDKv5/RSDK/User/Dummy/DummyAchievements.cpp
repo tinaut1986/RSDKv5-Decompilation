@@ -7,6 +7,9 @@ void DummyAchievements::TryUnlockAchievement(AchievementID *id)
         int32 i = 0;
         for (; i < (int32)achievementList.size(); ++i) {
             if (achievementList[i].identifier == id->identifier) {
+#if RETRO_PLATFORM == RETRO_VITA
+                VitaTrophies::Unlock(i); // its trophy too, with NoTrpDrm (unlocked or not before: the trophy may lack)
+#endif
                 if (!achievementList[i].achieved) {
                     achievementStack.push_back(i);
                     PrintLog(PRINT_NORMAL, "Unlocked Achievement: (%s, %d)", id->identifier, i);

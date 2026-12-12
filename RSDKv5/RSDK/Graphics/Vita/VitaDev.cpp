@@ -213,6 +213,27 @@ void ReadSceneJump()
     }
 }
 
+// debug/ach.txt: an achievement's identifier (ACH_GHZ...): unlocked as the game does (the notice, the tab, the trophy;
+// it stays unlocked), as the 3DS's SITE ACH
+void ReadAchievement()
+{
+    char path[0x100];
+    DataPath(path, sizeof(path), "debug/ach.txt");
+    FILE *f = fopen(path, "r");
+    if (!f)
+        return;
+    static char id[48];
+    const int32 got = fscanf(f, "%47s", id);
+    fclose(f);
+    remove(path);
+    if (got == 1) {
+        static SKU::AchievementID ach;
+        ach.identifier = id;
+        SKU::TryUnlockAchievement(&ach);
+        VitaDev::Log("achievement %s", id);
+    }
+}
+
 } // namespace
 
 void VitaDev::DumpLayers()
@@ -290,6 +311,7 @@ bool VitaDev::Poll()
     KeepAwake();
     ReadSwitches();
     ReadSceneJump();
+    ReadAchievement();
     if (sUfoTime && InUfo()) {
         UfoSetupStatics *u = UfoSetup();
         if (u && u->rings < 50)
