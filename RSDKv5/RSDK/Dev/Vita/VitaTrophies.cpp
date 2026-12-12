@@ -92,11 +92,10 @@ void NoteOnce(int rc)
     DEV_LOG("trophies: not available (0x%08x): the NoTrpDrm plugin is not running", (unsigned)rc);
     if (Port::trophyNote)
         return;
-    const char *lines[] = { "THE ACHIEVEMENTS CAN ALSO BE VITA TROPHIES, WITH THE NOTRPDRM PLUGIN",
-                            "(GITHUB.COM/RINNEGATAMANTE/NOTRPDRM, UNDER *MAIN IN THE TAI CONFIG).",
-                            "ONCE IT IS IN, THE ACHIEVEMENTS YOU HAVE BECOME TROPHIES AT THE NEXT START.",
-                            "WITHOUT IT THEY WORK AS THEY DO NOW: SELECT > ACHIEVEMENTS." };
-    if (VitaUi::Ask("TROPHIES", lines, 4, "OK", NULL) < 0)
+    const char *lines[] = { "THE ACHIEVEMENTS CAN BE VITA TROPHIES WITH THE NOTRPDRM PLUGIN (UNDER *MAIN IN THE TAI CONFIG).",
+                            "THE ONES YOU HAVE BECOME TROPHIES AT THE NEXT START.",
+                            "WITHOUT IT THEY STAY IN SELECT > ACHIEVEMENTS." };
+    if (VitaUi::Ask("TROPHIES", lines, 3, "OK", NULL) < 0)
         return;
     Port::trophyNote = true;
     Port::Save();

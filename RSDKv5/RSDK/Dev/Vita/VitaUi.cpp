@@ -3206,10 +3206,19 @@ void DrawMenu()
 
 // ---- the question, the loading box, the counter, the notice
 
+// THEME MANIA, PAUSE and MAIN MENU: the game's own dialog (UIDialog): black behind, a light blue slanted box, black
+// buttons over a white one (the one taken by CROSS over the buttons' pulsing colour, as the game's chosen button)
+const uint32 kDialogFill = Hex(0x30A0F0);
+
 void DrawAsk()
 {
     sHitCount = 0;
-    Backdrop(0, H, 245);
+    if (Styled()) {
+        ShearNone still;
+        Fill(0, 0, W, H, Rgba(0, 0, 0));
+    }
+    else
+        Backdrop(0, H, 245);
     const int32 lineH = 26;
     // THEME MANIA and PAUSE: PopBox adds the box's height to its width (its slanted sides), so it fits the screen
     int32 bw = 680, textH = 0, bh = 0;
@@ -3222,8 +3231,14 @@ void DrawAsk()
         bw = W - 2 * M - bh;
     }
     const int32 bx = (W - bw) / 2, by = (H - bh) / 2;
-    PopBox(bx, by, bw, bh);
-    Text(W / 2, by + 40, sAskTitle, kAccent, F_TITLE, CENTER);
+    if (Styled()) {
+        const int32 lean = LeanOf(bh);
+        Slant(bx - bh / 2, by, bw + bh, bh, lean, kDialogFill);
+        ShearBox(by, bh, lean);
+    }
+    else
+        PopBox(bx, by, bw, bh);
+    Text(W / 2, by + 40, sAskTitle, Styled() ? kText : kAccent, F_TITLE, CENTER);
     int32 y = by + 92;
     for (int32 i = 0; i < sAskLineCount; ++i) y += Wrapped(bx + 40, y, sAskLines[i], kText, bw - 80, 4, lineH, F_BODY) * lineH + 10;
     const int32 btnW = 280, btnH = 50, btnY = by + bh - btnH - 24;
@@ -3231,7 +3246,10 @@ void DrawAsk()
     for (int32 b = 0; b < buttons; ++b) {
         const int32 x = buttons == 1 ? W / 2 - btnW / 2 : W / 2 + (b ? 12 : -12 - btnW);
         const bool on = sAskChoice >= 0 && (b == 0) == (sAskChoice == 1);
-        Cell(x, btnY, btnW, btnH, b ? 1 : 0, on);
+        if (Styled())
+            SlantBox(x + ShearAt(btnY + btnH / 2), btnY, btnW, btnH, on || (sAskChoice < 0 && !b) ? kPulse : Hex(0xF0F0F0), on ? 6 : 4);
+        else
+            Cell(x, btnY, btnW, btnH, b ? 1 : 0, on);
         const Hint h[] = { { b ? BTN_CIRCLE : BTN_CROSS, b ? BTN_CIRCLE : BTN_CROSS, b ? sAskNo : sAskYes } };
         Hints(x + btnW / 2, btnY + btnH / 2, h, 1, kText);
         AddHit(x, btnY, btnW, btnH, b ? HIT_NO : HIT_YES);
