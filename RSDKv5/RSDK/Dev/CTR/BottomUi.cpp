@@ -3364,8 +3364,10 @@ static void ExtrasTap(int i)
 // The game's OPTIONS menu as the Vita's THEME MANIA draws it, at the game's own scale: UIHeading's bar with the page's
 // heading, a column of wide slanted black rows (the name in the slim letters at the left, the value in the small
 // capitals in the right quarter, between the game's arrows on the chosen row), the chosen row's colour behind it and
-// UIInfoLabel at the bottom with what it does. A tap chooses a row; on the chosen row a tap changes it (its left arrow:
-// back), a drag scrolls the rows. OPTIONS and EXTRAS (not its STAGES list).
+// UIInfoLabel at the bottom with what it does. The chosen row stays in the middle slot and the rows move under it: a
+// tap on another row brings it there, a drag or the arrows move the rows and choose the one that comes to the middle;
+// on the chosen row a tap changes it (its left arrow: back). A list that fits does not move. OPTIONS and EXTRAS (not
+// its STAGES list).
 
 static bool ManiaList() { return T().slant && sGameFont; }
 
@@ -3617,8 +3619,10 @@ static float DrawManiaLabel(const char *text, bool measureOnly, float py = 0)
     return bh;
 }
 
-// The rows' layout: as many as fit above the label (and the arrow under them)
-static void MlLayout(int src, bool showChosen = false)
+// The rows' layout: as many as fit above the label (and the arrow under them); the first one shown follows the chosen
+// one, in the middle slot (above the first row or under the last one the slots are empty)
+static int MlMiddle() { return (sMlVisible - 1) / 2; }
+static void MlLayout(int src)
 {
     ManiaItem it;
     MlItem(src, sMlSel[src], &it);
@@ -3629,15 +3633,16 @@ static void MlLayout(int src, bool showChosen = false)
     int fit          = (int)((room - L.top + (L.step - L.row)) / L.step);
     sMlVisible           = fit < 1 ? 1 : fit;
     const int n          = MlCount(src);
-    int &scroll          = sMlScroll[src];
-    if (showChosen && sMlSel[src] < scroll)
-        scroll = sMlSel[src];
-    if (showChosen && sMlSel[src] >= scroll + sMlVisible)
-        scroll = sMlSel[src] - sMlVisible + 1;
-    if (scroll > n - sMlVisible)
-        scroll = n > sMlVisible ? n - sMlVisible : 0;
-    if (scroll < 0)
-        scroll = 0;
+    if (sMlSel[src] >= n)
+        sMlSel[src] = n ? n - 1 : 0;
+    sMlScroll[src] = n <= sMlVisible ? 0 : sMlSel[src] - MlMiddle();
+}
+
+// Slots drawn (all of them while the list moves) and whether rows are hidden above / below
+static int MlShown(int src)
+{
+    const int n = MlCount(src);
+    return n <= sMlVisible ? n : sMlVisible;
 }
 
 // The value's centre and width on row k (MANIA: in the right quarter; PAUSE: at the right end, the arrow after it)
@@ -3866,10 +3871,12 @@ static void DrawManiaList()
     else
         DrawManiaHeading(src == MSRC_EXTRAS ? 1 : 0);
     MlLayout(src);
-    const int scroll = sMlScroll[src], shown = n - scroll < sMlVisible ? n - scroll : sMlVisible;
+    const int scroll = sMlScroll[src], shown = MlShown(src);
     const float lean = SlantLean(L.row);
     for (int k = 0; k < shown; ++k) {
         const int r = scroll + k;
+        if (r < 0 || r >= n)
+            continue;
         ManiaItem it;
         MlItem(src, r, &it);
         const bool on = r == sMlSel[src], pressed = sPressed == ML_HIT + r;
@@ -3906,14 +3913,14 @@ static void DrawManiaList()
 static int MlHitAt(int src, int px, int py)
 {
     const MlLook L = Look();
-    const int n = MlCount(src), scroll = sMlScroll[src], shown = n - scroll < sMlVisible ? n - scroll : sMlVisible;
+    const int n = MlCount(src), scroll = sMlScroll[src], shown = MlShown(src);
     const float bottom = L.top + shown * L.step - (L.step - L.row), ax = L.x + L.w / 2.0f - (shown - 1) * L.stair / 2;
     if (scroll > 0 && Inside(px, py, ax - 30, L.top - 2 * ML_ARROW_GAP - 8, 60, 2 * ML_ARROW_GAP + 6))
         return ML_UP;
     if (scroll + shown < n && Inside(px, py, ax - 30, bottom, 60, 2 * ML_ARROW_GAP + 10))
         return ML_DOWN;
     for (int k = 0; k < shown; ++k)
-        if (Inside(px, py, RowX(L, k) - L.row / 2.0f, L.top + k * L.step - 2, L.w + L.row, L.row + 4))
+        if (scroll + k >= 0 && scroll + k < n && Inside(px, py, RowX(L, k) - L.row / 2.0f, L.top + k * L.step - 2, L.w + L.row, L.row + 4))
             return ML_HIT + scroll + k;
     return -1;
 }
@@ -3980,7 +3987,7 @@ static int ManiaInput(u32 held, u32 down, const touchPosition &t)
     if (down & KEY_TOUCH) {
         sMlTouchRow = MlHitAt(src, t.px, t.py);
         sMlTouchY = sMlTouchStart = t.py;
-        sMlTouchScroll            = sMlScroll[src];
+        sMlTouchScroll            = sMlSel[src]; // (what a drag moves from: the chosen row)
         sMlDragging               = false;
         sMlBack                   = false;
         if (sMlTouchRow >= ML_HIT && sMlTouchRow - ML_HIT == sMlSel[src]) { // on the chosen row's left arrow: back
@@ -3996,10 +4003,11 @@ static int ManiaInput(u32 held, u32 down, const touchPosition &t)
     if ((held & KEY_TOUCH) && sMlTouchY >= 0) {
         if (abs(t.py - sMlTouchStart) > 6 && sMlTouchRow >= ML_HIT)
             sMlDragging = true;
-        if (sMlDragging) {
-            const int to = sMlTouchScroll + (int)((sMlTouchStart - t.py) / Look().step);
-            if (to != sMlScroll[src]) {
-                sMlScroll[src] = to;
+        if (sMlDragging) { // the rows follow the finger; the one in the middle is chosen
+            int to = sMlTouchScroll + (int)((sMlTouchStart - t.py) / Look().step);
+            to     = to < 0 ? 0 : to > n - 1 ? n - 1 : to;
+            if (to != sMlSel[src]) {
+                sMlSel[src] = to;
                 MlLayout(src);
                 sDirty = true;
             }
@@ -4010,14 +4018,15 @@ static int ManiaInput(u32 held, u32 down, const touchPosition &t)
     if (!(held & KEY_TOUCH) && sMlTouchY >= 0) { // released: a tap acts
         const int hit = sMlDragging ? -1 : sMlTouchRow;
         if (hit == ML_UP || hit == ML_DOWN) {
-            sMlScroll[src] += hit == ML_UP ? -1 : 1;
+            sMlSel[src] += hit == ML_UP ? -1 : 1;
+            sMlSel[src] = sMlSel[src] < 0 ? 0 : sMlSel[src] > n - 1 ? n - 1 : sMlSel[src];
             MlLayout(src);
         }
         else if (hit >= ML_HIT && hit - ML_HIT < n) {
             const int r = hit - ML_HIT;
-            if (r != sMlSel[src]) {
+            if (r != sMlSel[src]) { // chosen: it moves to the middle
                 sMlSel[src] = r;
-                MlLayout(src, true); // its help may take more lines: the row stays in sight
+                MlLayout(src);
             }
             else
                 MlStep(src, r, sMlBack ? -1 : 1);
