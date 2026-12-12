@@ -1368,7 +1368,17 @@ static float GameTextW(const char *s, int set, float scale = 1)
 }
 
 // `s` in the game's letters, centred on cy (the letters' pivots), from x (or centred on it, or ending at it)
-static float GameText(const char *s, float x, float cy, int set, u32 col, u32 align = 0, float z = 0.5f, float scale = 1)
+static float GameText(const char *s, float x, float cy, int set, u32 col, u32 align = 0, float z = 0.5f, float scale = 1);
+
+// A row's name from x, made smaller when it would reach `right` (its value and the value's arrows; long names in some
+// languages, PROFUNDIDAD 3D)
+static void GameTextFit(const char *s, float x, float right, float cy, int set, u32 col, float z)
+{
+    const float w = GameTextW(s, set), room = right - x;
+    GameText(s, x, cy, set, col, 0, z, w > room && w > 0 ? (room / w < 0.6f ? 0.6f : room / w) : 1);
+}
+
+static float GameText(const char *s, float x, float cy, int set, u32 col, u32 align, float z, float scale)
 {
     const float w = GameTextW(s, set, scale);
     if (align & C2D_AlignCenter)
@@ -1724,7 +1734,7 @@ static void DrawGameTab()
 
 // ---------------------------------------------------------------- OPTIONS tab
 
-enum { OPT_FRAMES, OPT_FPS, OPT_HUD, OPT_THEME, OPT_DEPTH, OPT_PLUS, OPT_CAMERA, OPT_EXTRAS, OPT_VIDEOS, OPT_LOADING, OPT_ACCENT, OPT_COUNT }; // the renderer is DEBUG's; the language the game's
+enum { OPT_FRAMES, OPT_FPS, OPT_DEPTH, OPT_CAMERA, OPT_HUD, OPT_LOADING, OPT_THEME, OPT_PLUS, OPT_EXTRAS, OPT_VIDEOS, OPT_ACCENT, OPT_COUNT }; // the renderer is DEBUG's; the language the game's
 enum { OPT_W = 150, OPT_H = 30, OPT_PITCH = 34 };
 // THEME opens a list over the page (the dropdown); its rows are hits OPT_LIST + i, a touch elsewhere OPT_LIST_OUT.
 enum { OPT_LIST = 100, OPT_LIST_OUT = 99, LIST_ROW_H = 22 };
@@ -1736,7 +1746,7 @@ static void SlotRect(int i, float *x, float *y)
     *x = 8 + (i % 2) * 154;
     *y = HEADER_H + 8 + (i / 2) * OPT_PITCH;
 }
-static const unsigned char kOptSlot[OPT_COUNT] = { 0, 1, 2, 4, 3, 6, 7, 8, 9, 10, 5 };
+static const unsigned char kOptSlot[OPT_COUNT] = { 0, 1, 2, 3, 4, 5, 6, 8, 9, 10, 7 };
 static void OptRect(int i, float *x, float *y) { SlotRect(kOptSlot[i], x, y); }
 
 // FRAMES OFF: a warning sign at the right end of the FRAMES cell, its own hit (it explains, the rest of the cell
@@ -1883,18 +1893,18 @@ static void OptValue(int i, char *o, unsigned cap, u32 *col)
     }
 }
 
-static const char *const kOptName[OPT_COUNT] = { "FRAMES", "SHOW FPS", "TOP HUD", "THEME", "3D DEPTH", "PLUS", "CAMERA", "EXTRAS", "VIDEOS", "LOADING", "ACCENT" };
+static const char *const kOptName[OPT_COUNT] = { "FRAMES", "SHOW FPS", "3D DEPTH", "CAMERA", "TOP HUD", "LOADING", "THEME", "PLUS", "EXTRAS", "VIDEOS", "ACCENT" };
 static const char *const kOptHelp[OPT_COUNT] = {
     "AUTO SKIPS A LATE PICTURE TO KEEP THE SPEED, 30 FPS DRAWS EVERY OTHER ONE, OFF DRAWS THEM ALL (THE GAME SLOWS DOWN IF IT CANNOT KEEP UP)",
     "FRAME RATE ON THE TOP SCREEN: L LOGIC, R RENDER (MS)",
-    "AUTO HIDES THE GAME'S HUD WHILE THE GAME TAB SHOWS IT",
-    "THE COLOURS OF THIS SCREEN",
     "HOW STRONG THE 3D EFFECT IS WITH THE SLIDER UP. 100 % IS THE DEFAULT; LOWER IS SOFTER, HIGHER IS STRONGER",
-    "MIGHTY, RAY AND ENCORE MODE, ONLY IF YOU OWN SONIC MANIA PLUS. IT CHANGES AT THE NEXT START",
     "AHEAD MOVES THE VIEW AHEAD OF THE PLAYER AT HIGH SPEED AND BACK WHEN SLOWING DOWN",
+    "AUTO HIDES THE GAME'S HUD WHILE THE GAME TAB SHOWS IT",
+    "BAR: A BOX WITH WHAT IS LOADING AND A PROGRESS BAR ON THIS SCREEN. ICON: ONLY THE GAME'S OWN SPINNING BALL ON THE TOP SCREEN, AS THE ORIGINAL",
+    "THE COLOURS OF THIS SCREEN",
+    "MIGHTY, RAY AND ENCORE MODE, ONLY IF YOU OWN SONIC MANIA PLUS. IT CHANGES AT THE NEXT START",
     "A TAB WITH IMMORTAL, AIR JUMP, A CHARACTER CHOICE AND A STAGE SELECT",
     "HOW MANY OF THE INTRO AND ENDING VIDEOS ARE CONVERTED FOR THE 3DS. THEY ARE CONVERTED ON A PC: SEE THE README",
-    "BAR: A BOX WITH WHAT IS LOADING AND A PROGRESS BAR ON THIS SCREEN. ICON: ONLY THE GAME'S OWN SPINNING BALL ON THE TOP SCREEN, AS THE ORIGINAL",
     "THE COLOURS OF THE CLASSIC THEME",
 };
 static int sLastOpt = -1;
@@ -3448,7 +3458,7 @@ static void MlItem(int src, int r, ManiaItem *it)
             snprintf(it->value, sizeof(it->value), "%s", Tr(val));
         return;
     }
-    static const int kCount[OPT_COUNT] = { 3, 5, 3, UI_THEME_COUNT, 5, 2, 2, 2, 0, 2, ACCENT_COUNT };
+    static const int kCount[OPT_COUNT] = { 3, 5, 5, 2, 3, 2, UI_THEME_COUNT, 2, 2, 0, ACCENT_COUNT };
     u32 col;
     it->name  = Tr(kOptName[r]);
     it->help  = Tr(kOptHelp[r]);
@@ -3789,8 +3799,10 @@ static void DrawDiagList(int src, float clipTop, float clipBottom)
             if (on)
                 DrawMenuArt(MART_ARROW + 1, right - 4 + ShearDx(right - 4, cy), cy, 0.33f);
         }
-        else
-            GameText(it.name, tx, cy, GS_SLIM, kMlText, 0, 0.32f);
+        else { // (the room up to the value, its arrows always counted: the name keeps its size when chosen)
+            const float vw = it.value[0] ? GameTextW(it.value, GS_LETTERS) : 0, vcx = x + DG_W * 3 / 4.0f;
+            GameTextFit(it.name, tx, vcx - vw / 2 - (it.count >= 2 ? 16 : 0) - 6, cy, GS_SLIM, kMlText, 0.32f);
+        }
         if (!sys && (it.value[0] || on)) {
             const float vw = it.value[0] ? GameTextW(it.value, GS_LETTERS) : 0, vcx = x + DG_W * 3 / 4.0f;
             if (it.value[0])
@@ -3885,9 +3897,10 @@ static void DrawManiaList()
             SlantShape(x - 2, y - 2, L.w, L.row, lean, pressed ? Hex(0xE0B0E0) : MlPulse(), 0.3f);
         SlantShape(x, y, L.w, L.row, lean, Rgb(0, 0, 0), 0.31f);
         sShear = { true, x, y, L.w, L.row, lean };
-        GameText(it.name, x + lean / 2 + 8, cy, L.nameSet, on ? kMlText : MlDim(), 0, 0.32f);
         float vcx, vw;
         MlValueSpan(it, k, &vcx, &vw);
+        GameTextFit(it.name, x + lean / 2 + 8, (it.value[0] ? vcx - vw / 2 : x + L.w) - (it.count >= 2 ? 16 : 0) - 6, cy, L.nameSet,
+                    on ? kMlText : MlDim(), 0.32f);
         if (it.value[0])
             GameText(it.value, vcx, cy, GS_LETTERS, on ? MlAccent() : MixC(MlAccent(), T().bg, 0.25f), C2D_AlignCenter, 0.32f);
         if (on && it.count >= 2) {
