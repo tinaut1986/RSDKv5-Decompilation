@@ -1,0 +1,2 @@
+- The bottom screen's OPTIONS, PAUSE and MAIN MENU themes show the game's letters again (since v0.5.5 they had none, except in test builds).
+- The achievements' pictures are loaded the same safe way.
