@@ -1190,6 +1190,9 @@ static void LoadGameFont()
     if (vram) {
         GSPGPU_FlushDataCache(sGlyphPixels, bytes);
         C3D_SyncTextureCopy((u32 *)sGlyphPixels, 0, (u32 *)sGlyphTex.data, 0, bytes, 8); // a plain copy (CopyToVram)
+        // It may still be reading the buffer on return: freed at once, LoadAchIcons got the same memory and cleared it
+        // before the copy was done, and the production builds (no log write in between) had no letters (v0.5.5-v0.5.6)
+        C3DPresent::StagingWait();
         linearFree(sGlyphPixels);
     }
     else
@@ -1246,6 +1249,7 @@ static void LoadAchIcons()
     if (vram) {
         GSPGPU_FlushDataCache(tex, bytes);
         C3D_SyncTextureCopy((u32 *)tex, 0, (u32 *)sAchTex.data, 0, bytes, 8);
+        C3DPresent::StagingWait(); // the copy may still be reading `tex` (LoadGameFont)
         linearFree(tex);
     }
     else
