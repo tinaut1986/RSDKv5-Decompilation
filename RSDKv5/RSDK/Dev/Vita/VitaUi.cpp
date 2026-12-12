@@ -3351,8 +3351,10 @@ void DrawLoadIcon()
     const Art &a = sArt[ART_SPINNER + frame];
     if (!a.pix)
         return;
-    const int32 gw = screens[0].size.x > 0 ? screens[0].size.x : 424, gh = screens[0].size.y > 0 ? screens[0].size.y : 240;
-    // one game pixel: W / gw by H / gh canvas pixels (the picture fills the display); each texel as its own block
+    // As big as the game's own ball in its menus, whatever the scaling: there the picture is always 424x240 (PIXEL
+    // PERFECT draws stages at 960x544 or 480x272, where the ball would be a third or two thirds of that). One game
+    // pixel: W / gw by H / gh canvas pixels; each texel as its own block.
+    const int32 gw = 424, gh = 240;
     for (int32 j = 0; j < a.h; ++j) {
         const int32 ya = (gh - 24 + a.py + j) * H / gh, yb = (gh - 24 + a.py + j + 1) * H / gh;
         for (int32 i = 0; i < a.w; ++i) {
