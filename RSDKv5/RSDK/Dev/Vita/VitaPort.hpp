@@ -45,6 +45,9 @@ extern bool betas;       // UPDATES > BETAS: the updater offers betas too (off b
 enum { THEME_CLASSIC, THEME_MANIA, THEME_PAUSE, THEME_MENU, THEME_COUNT };
 extern int theme;
 extern bool gameFont; // OPTIONS > FONT: the game's own letters (UI/SmallFont.bin, UI/UIElements.bin) instead of the console's
+// OPTIONS > LOADING: false BAR (the box with what is loading and a progress bar), true ICON (only the game's own spinning
+// ball, UI/WaitSpinner.bin, in the picture's bottom right corner where UIWaitSpinner draws it)
+extern bool loadIcon;
 
 void Load(); // before the engine starts
 void Save();

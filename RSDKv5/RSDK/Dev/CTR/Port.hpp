@@ -36,6 +36,9 @@ extern bool airJump;    // EXTRAS > AIR JUMP: hold the 3DS Y button in the air t
 // in Mania Mode, at once in a stage (PortGame_Character); saved, with EXTRAS on
 enum { CHAR_DEFAULT, CHAR_SONIC, CHAR_TAILS, CHAR_KNUCKLES, CHAR_MIGHTY, CHAR_RAY, CHAR_COUNT };
 extern int character;
+// OPTIONS > LOADING: false BAR (the loading box on the bottom screen), true ICON (only the game's own spinning ball,
+// UI/WaitSpinner.bin, on the top screen's bottom right corner where UIWaitSpinner draws it; the bottom screen stays)
+extern bool loadIcon;
 extern bool cameraAhead; // OPTIONS > CAMERA: AHEAD (on) moves the view ahead of the player at speed, CLASSIC (off, default) is the game's
 
 void Load(); // before the engine starts

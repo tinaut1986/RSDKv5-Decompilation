@@ -57,7 +57,8 @@ On both consoles:
   * OPTIONS: frames (AUTO, 30 FPS, OFF), an FPS counter on the top screen, the game's HUD hidden while the GAME tab
     shows it, Sonic Mania Plus, and four themes: CLASSIC, with an ACCENT colour (Mania, Sonic, Knuckles, Super
     Sonic, Green Hill or grey), and OPTIONS, PAUSE and MAIN MENU, drawn like the game's own menus with its letters
-    and art.
+    and art. LOADING: a box with a progress bar on the bottom screen, or only the game's own spinning ball in the top
+    screen's bottom right corner, as the original.
   * ACHIEVEMENTS, with the unlock notice on the top screen (the game's own) or the bottom one.
   * UPDATES: in-app updates with a STABLE and a + BETAS channel.
   * A loading box with the step, the file and a bar while the game loads.
@@ -88,7 +89,8 @@ The bottom screen's themes (CLASSIC, OPTIONS, PAUSE, MAIN MENU) and the notice o
     item boxes picked up.
   * ACHIEVEMENTS.
   * OPTIONS: an FPS counter, the scaling, the camera, Sonic Mania Plus, the EXTRAS tab, the intro video, FRAME SKIP,
-    the theme and the font.
+    the theme, the font, and the loading screen (LOADING: a box with a progress bar, or only the game's own spinning
+    ball in the bottom right corner, as the original).
   * UPDATES: version, update, betas, check at start, and the notes of what is new.
   * EXTRAS (when turned on): immortal, air jump (hold triangle), the character (Mania Mode: Sonic, Tails, Knuckles, and
     Mighty and Ray with Plus; it changes at once in a stage) and a stage select.

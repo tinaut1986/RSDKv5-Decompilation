@@ -38,6 +38,7 @@ bool Port::immortal   = false;
 bool Port::airJump    = false;
 int Port::character    = Port::CHAR_DEFAULT;
 bool Port::cameraAhead = false;
+bool Port::loadIcon    = false;
 
 // One file for the port, the dev tools' switches in it too (DevTools::SaveSwitches). The game's own Settings.ini
 // (language, video, sound) is the engine's and stays apart; dev-settings.ini is where these lived before: read once.
@@ -98,6 +99,8 @@ static bool ReadSettings(const char *path)
             Port::character = v < 0 || v >= Port::CHAR_COUNT ? Port::CHAR_DEFAULT : v;
         else if (!strcmp(key, "camera"))
             Port::cameraAhead = v != 0;
+        else if (!strcmp(key, "loading"))
+            Port::loadIcon = v != 0;
     }
     fclose(f);
     return true;
@@ -118,10 +121,10 @@ void Port::Save()
     if (!f)
         return;
     fprintf(f, "frameskip=%d\nlock30=%d\ngpumode=%d\nfps=%d\nhud=%d\ntab=%d\nautoupdate=%d\nbetas=%d\nlook=%d\naccent=%d\nplus=%d\nplusasked=%d\n"
-               "achnotice=%d\nachsound=%d\ndepth3d=%d\nextras=%d\nimmortal=%d\nairjump=%d\ncamera=%d\ncharacter=%d\n",
+               "achnotice=%d\nachsound=%d\ndepth3d=%d\nextras=%d\nimmortal=%d\nairjump=%d\ncamera=%d\ncharacter=%d\nloading=%d\n",
             (int)frameSkip, (int)lock30, (int)GpuMode(), fps, hud, tab, (int)autoUpdate, (int)betas, theme, accent, (int)plus, (int)plusAsked,
             achNotice, (int)achSound, depth3d, (int)extras, (int)(extras && immortal), (int)(extras && airJump),
-            (int)cameraAhead, extras ? character : 0);
+            (int)cameraAhead, extras ? character : 0, (int)loadIcon);
 #if MANIA_DEV_TOOLS
     DevTools::SaveSwitches(f);
 #endif
