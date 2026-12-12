@@ -137,6 +137,7 @@ tools/site.sh "SET heapcheck 1"             # debug: walk the heap every frame a
 tools/site.sh "SET music 0"                 # debug: no music streams (tell a music fault from others); not saved
 tools/site.sh "TOUCH 230 125"               # one tap on the bottom screen (320x240): drive its tabs, options, dropdowns
 tools/site.sh "ACH ACH_GHZ"                 # unlock one achievement (test the notice, the sound, the ACHIEVEMENTS tab; it stays unlocked)
+tools/site.sh "CHAR 3"                      # EXTRAS > CHARACTER (0 default, 1 Sonic, 2 Tails, 3 Knuckles, 4 Mighty, 5 Ray); replies mode and player 1's character
 tools/site.sh "SET theme N"                 # the bottom screen's theme (OPTIONS > THEME: 0 classic, 1 options, 2 pause, 3 main menu); "SET accent N": the classic one's colours (0 Mania, 1 Sonic, 2 Knuckles, 3 Super Sonic, 4 Green Hill, 5 grey)
 tools/scene-sweep.sh [-i IP] name           # load every scene, log each load's storage pools; stops if the game dies
 tools/ss-tour.sh [-i IP]                    # Special Stages 4, 4+, 7, 1+, 5, 6, 7+: fps and the floor's reason every 5 s

@@ -254,6 +254,49 @@ void PortGame_SceneMode(const char *category)
 #endif
 }
 
+void PortGame_Character(int id)
+{
+    // The game's own choice (a save loaded, a menu) and the last character written here: back to DEFAULT, player 1
+    // returns to the game's choice. globals->playerID differing from what was written means the game chose anew.
+    static int sGameChoice, sWritten;
+    if (!globals)
+        return;
+#if MANIA_USE_PLUS
+    if (globals->gameMode != MODE_MANIA)
+        return;
+    if (id > ID_KNUCKLES && !API.CheckDLC(DLC_PLUS)) // Mighty and Ray: Plus only
+        id = 0;
+#else
+    if (globals->gameMode != MODE_MANIA && globals->gameMode != MODE_NOSAVE)
+        return;
+    if (id > ID_KNUCKLES)
+        id = 0;
+#endif
+    const int current = globals->playerID & 0xFF;
+    if (current != sWritten)
+        sGameChoice = current;
+    if (!id && !sWritten)
+        return; // nothing changed here, nothing to undo
+    const int want = id ? id : sGameChoice;
+    if (!want)
+        return;
+    globals->playerID = (globals->playerID & ~0xFF) | want;
+    sWritten          = want;
+
+    if (!Player || !Player->classID || SceneInfo->state != ENGINESTATE_REGULAR)
+        return;
+    EntityPlayer *p = RSDK_GET_ENTITY(SLOT_PLAYER1, Player);
+    if (p->classID != Player->classID || p->stateInput != Player_Input_P1)
+        return;
+    if (p->characterID != want) {
+        if (p->state == Player_State_Death || p->state == Player_State_Drown || p->animator.animationID == ANI_TRANSFORM)
+            return;
+        Player_ChangeCharacter(p, want);
+    }
+    if (!id)
+        sWritten = 0; // back to the game's choice, in play too: done
+}
+
 void PortGame_AirJump(int on)
 {
     if (!on || !Player || !Player->classID || SceneInfo->state != ENGINESTATE_REGULAR)

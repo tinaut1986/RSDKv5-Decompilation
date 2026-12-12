@@ -30,6 +30,10 @@ extern int trophyNote;   // NoTrpDrm offered (VitaTrophies.cpp): 1 answered, 2 i
 extern bool extras;      // OPTIONS > EXTRAS: shows the EXTRAS tab (IMMORTAL, AIR JUMP, STAGES); off by default
 extern bool immortal;    // EXTRAS > IMMORTAL: player 1 kept invincible (PortGame_Immortal); saved, with EXTRAS on
 extern bool airJump;     // EXTRAS > AIR JUMP: hold triangle in the air to keep rising (PortGame_AirJump)
+// EXTRAS > CHARACTER: 0 the game's own choice, 1 Sonic, 2 Tails, 3 Knuckles, 4 Mighty, 5 Ray (Plus); player 1 becomes it
+// in Mania Mode, at once in a stage (PortGame_Character); saved, with EXTRAS on
+enum { CHAR_DEFAULT, CHAR_SONIC, CHAR_TAILS, CHAR_KNUCKLES, CHAR_MIGHTY, CHAR_RAY, CHAR_COUNT };
+extern int character;
 extern bool cameraAhead; // OPTIONS > CAMERA: AHEAD moves the view ahead of the player at speed; CLASSIC is the game's
 extern bool autoUpdate;  // UPDATES > AUTO CHECK: look for a newer release at boot (on by default)
 extern bool betas;       // UPDATES > BETAS: the updater offers betas too (off by default; on in beta builds)

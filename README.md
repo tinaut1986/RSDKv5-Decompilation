@@ -90,7 +90,8 @@ The bottom screen's themes (CLASSIC, OPTIONS, PAUSE, MAIN MENU) and the notice o
   * OPTIONS: an FPS counter, the scaling, the camera, Sonic Mania Plus, the EXTRAS tab, the intro video, FRAME SKIP,
     the theme and the font.
   * UPDATES: version, update, betas, check at start, and the notes of what is new.
-  * EXTRAS (when turned on): immortal, air jump (hold triangle) and a stage select.
+  * EXTRAS (when turned on): immortal, air jump (hold triangle), the character (Mania Mode: Sonic, Tails, Knuckles, and
+    Mighty and Ray with Plus; it changes at once in a stage) and a stage select.
   * Four themes (OPTIONS > THEME): MAIN MENU, MANIA, PAUSE (the game's own menus, with its letters and art) and
     CLASSIC; the game's font or the system's (OPTIONS > FONT).
 * **Scaling**: SHARP (even pixels with soft edges), SMOOTH, PIXEL, and two pixel-perfect ones, one game pixel to one

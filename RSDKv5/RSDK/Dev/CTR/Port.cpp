@@ -36,6 +36,7 @@ bool Port::achSound   = true;
 bool Port::extras     = false;
 bool Port::immortal   = false;
 bool Port::airJump    = false;
+int Port::character    = Port::CHAR_DEFAULT;
 bool Port::cameraAhead = false;
 
 // One file for the port, the dev tools' switches in it too (DevTools::SaveSwitches). The game's own Settings.ini
@@ -93,6 +94,8 @@ static bool ReadSettings(const char *path)
             Port::immortal = v != 0;
         else if (!strcmp(key, "airjump"))
             Port::airJump = v != 0;
+        else if (!strcmp(key, "character"))
+            Port::character = v < 0 || v >= Port::CHAR_COUNT ? Port::CHAR_DEFAULT : v;
         else if (!strcmp(key, "camera"))
             Port::cameraAhead = v != 0;
     }
@@ -115,10 +118,10 @@ void Port::Save()
     if (!f)
         return;
     fprintf(f, "frameskip=%d\nlock30=%d\ngpumode=%d\nfps=%d\nhud=%d\ntab=%d\nautoupdate=%d\nbetas=%d\nlook=%d\naccent=%d\nplus=%d\nplusasked=%d\n"
-               "achnotice=%d\nachsound=%d\ndepth3d=%d\nextras=%d\nimmortal=%d\nairjump=%d\ncamera=%d\n",
+               "achnotice=%d\nachsound=%d\ndepth3d=%d\nextras=%d\nimmortal=%d\nairjump=%d\ncamera=%d\ncharacter=%d\n",
             (int)frameSkip, (int)lock30, (int)GpuMode(), fps, hud, tab, (int)autoUpdate, (int)betas, theme, accent, (int)plus, (int)plusAsked,
             achNotice, (int)achSound, depth3d, (int)extras, (int)(extras && immortal), (int)(extras && airJump),
-            (int)cameraAhead);
+            (int)cameraAhead, extras ? character : 0);
 #if MANIA_DEV_TOOLS
     DevTools::SaveSwitches(f);
 #endif
@@ -131,13 +134,14 @@ void Port::SetExtras(bool on)
 {
     extras = on;
     if (!on)
-        immortal = airJump = false;
+        immortal = airJump = false, character = CHAR_DEFAULT;
 }
 
 void Port::ApplyExtras()
 {
     PortGame_Immortal(immortal);
     PortGame_AirJump(airJump);
+    PortGame_Character(character > CHAR_DEFAULT && character < CHAR_COUNT ? 1 << (character - 1) : 0);
     PortGame_cameraAhead = cameraAhead; // OPTIONS > CAMERA, read by PortGame_Tick
 }
 

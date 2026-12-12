@@ -3,6 +3,7 @@
 #include "RSDK/Graphics/CTR/GpuFrame.hpp"
 #include "RSDK/Dev/Vita/VitaPort.hpp"
 #include "RSDK/Dev/CTR/Updater.hpp"
+#include "RSDK/Dev/CTR/GameInfo.h"
 #include "VitaVersion.h" // PORT_IS_BETA, PORT_IS_RELEASE (platforms/Vita.cmake)
 
 #if RETRO_PLATFORM == RETRO_VITA
@@ -234,6 +235,25 @@ void ReadAchievement()
     }
 }
 
+// debug/char.txt: EXTRAS > CHARACTER's value (0 default, 1 Sonic .. 5 Ray), EXTRAS turned on with it; not saved
+void ReadCharacter()
+{
+    char path[0x100];
+    DataPath(path, sizeof(path), "debug/char.txt");
+    FILE *f = fopen(path, "r");
+    if (!f)
+        return;
+    int32 v = -1;
+    const int32 got = fscanf(f, "%d", &v);
+    fclose(f);
+    remove(path);
+    if (got == 1 && v >= 0 && v < Port::CHAR_COUNT) {
+        Port::extras    = true;
+        Port::character = v;
+        VitaDev::Log("character %d", v);
+    }
+}
+
 } // namespace
 
 void VitaDev::DumpLayers()
@@ -312,6 +332,7 @@ bool VitaDev::Poll()
     ReadSwitches();
     ReadSceneJump();
     ReadAchievement();
+    ReadCharacter();
     if (sUfoTime && InUfo()) {
         UfoSetupStatics *u = UfoSetup();
         if (u && u->rings < 50)
@@ -352,8 +373,10 @@ void VitaDev::WriteShot(const uint16 *pixels, int32 width, int32 height, int32 p
     o = fopen(path, "w");
     if (o) {
         SceneListEntry *entry = sceneInfo.listData ? &sceneInfo.listData[sceneInfo.listPos] : NULL;
-        fprintf(o, "scene %d %d %s state %d timer %d\n", sceneInfo.activeCategory, sceneInfo.listPos, entry ? entry->name : "-", sceneInfo.state,
-                sceneInfo.timeCounter);
+        PortGameInfo info;
+        PortGame_GetInfo(&info);
+        fprintf(o, "scene %d %d %s state %d timer %d\nmode %d char %d sidekick %d player %d\n", sceneInfo.activeCategory, sceneInfo.listPos,
+                entry ? entry->name : "-", sceneInfo.state, sceneInfo.timeCounter, info.gameMode, info.character, info.sidekick, info.playerValid);
         fclose(o);
     }
 }
