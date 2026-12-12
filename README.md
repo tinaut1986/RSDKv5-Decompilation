@@ -59,6 +59,8 @@ On both consoles:
     Sonic, Green Hill or grey), and OPTIONS, PAUSE and MAIN MENU, drawn like the game's own menus with its letters
     and art. LOADING: a box with a progress bar on the bottom screen, or only the game's own spinning ball in the top
     screen's bottom right corner, as the original.
+  * A touch on the clock, Wi-Fi and battery opens a small menu with TURN SCREEN OFF: the bottom screen goes black (a
+    faint bulb stays in its bottom right corner), and a touch on the bulb brings it back.
   * ACHIEVEMENTS, with the unlock notice on the top screen (the game's own) or the bottom one.
   * UPDATES: in-app updates with a STABLE and a + BETAS channel.
   * A loading box with the step, the file and a bar while the game loads.
