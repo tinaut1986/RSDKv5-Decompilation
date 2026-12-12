@@ -9,6 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include <psp2/common_dialog.h>
 #include <psp2/display.h>
 #include <psp2/io/stat.h>
 #include <psp2/kernel/modulemgr.h>
@@ -516,6 +517,29 @@ void Gxm::EndDisplayScene()
     sArenaUsed = 0;
     if (sSubmitted >= ARENA_SLOTS)
         WaitCompleted(sSubmitted - ARENA_SLOTS + 1);
+}
+
+void Gxm::DialogFrame()
+{
+    // Nothing of ours is pending once the queue is done: the back buffer is free to clear by hand
+    sceGxmFinish(sContext);
+    sceGxmDisplayQueueFinish();
+    memset(sDisplay[sBack].cpu, 0, 4 * kStride * DISPLAY_H);
+    SceCommonDialogUpdateParam update;
+    memset(&update, 0, sizeof(update));
+    update.renderTarget.colorFormat      = SCE_GXM_COLOR_FORMAT_A8B8G8R8;
+    update.renderTarget.surfaceType      = SCE_GXM_COLOR_SURFACE_LINEAR;
+    update.renderTarget.width            = DISPLAY_W;
+    update.renderTarget.height           = DISPLAY_H;
+    update.renderTarget.strideInPixels   = kStride;
+    update.renderTarget.colorSurfaceData = sDisplay[sBack].cpu;
+    update.renderTarget.depthSurfaceData = sDepth.cpu;
+    update.displaySyncObject             = sSync[sBack];
+    sceCommonDialogUpdate(&update);
+    const DisplayData data = { sDisplay[sBack].cpu };
+    sceGxmDisplayQueueAddEntry(sSync[sFront], sSync[sBack], &data);
+    sFront = sBack;
+    sBack  = (sBack + 1) % DISPLAY_BUFFERS;
 }
 
 bool Gxm::MakeProgram(Program &program, const char *name, const char *vertexSource, const char *fragmentSource, const Attr *attrs, int attrCount,

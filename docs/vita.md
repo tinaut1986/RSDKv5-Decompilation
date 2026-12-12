@@ -186,6 +186,34 @@ in `ux0:data/SonicMania/`, which an uninstall leaves alone. Once per version (`l
 loop. The helper's log: `ux0:data/SonicMania/livearea-log.txt`. Measured on the PCH-1000 (2026-12-08): the helper's
 install 7.5 s, the game's uninstall 3.8 s, its install 14 s, about 30 s in all, once.
 
+## Trophies
+
+The game's 18 achievements are trophies 1-18 (achievement `idPS4` + 1) of the set `SMNA00001_00`, with a platinum
+(trophy 0); grades and icons are the PS4 version's (`tools/achievements/icons/`). `tools/achievements/make-trp.py`
+builds the pack, `vita/sce_sys/trophy/SMNA00001_00/TROPHY.TRP` (TRP version 2, not signed: the script's docstring has
+the format), which the VPK carries in `sce_sys/`. The system takes a pack and a game that are not signed only with
+Rinnegatamante's NoTrpDrm plugin (it turns off both checks in SceShell); the comm id must look like Sony's (4 capitals
+and 5 digits).
+
+`Dev/Vita/VitaTrophies.cpp`, at boot after `VitaUi::Init` (the saves' achievements are read by then): the NpTrophy
+module, a context with a dummy signature (fails without the plugin: see below),
+the system's setup dialog (it installs the set; drawn over black frames of ours, `Gxm::DialogFrame`, which hands the
+back buffer to `sceCommonDialogUpdate`), the unlock state, then every achievement already unlocked becomes its trophy.
+After that `DummyAchievements::TryUnlockAchievement` passes each unlock on; a thread of its own calls
+`sceNpTrophyUnlockTrophy` (it blocks while the system shows its notice). The game's own notice and tab stay as they
+are. In Vita3K (which has trophies of its own, no plugin needed) the set installs and the unlocks show in its log
+("Trophy unlocked"); `debug/ach.txt` unlocks one (below). SonicMastr's port has trophies the same way, with its own
+set (`MNIA00001`): both can be installed.
+
+The VPK carries the plugin (`vita/plugins/`, LGPL-3.0, unchanged v1.1) as `app0:plugins/NoTrpDrm.suprx`. When the
+context fails the game asks once (INSTALL / NOT NOW; `trophynote=` in port-settings.ini: 1 answered, 2 installed and
+waiting for a restart). INSTALL copies the plugin to `ur0:tai/`, then edits taiHEN's config (`ux0:tai/config.txt` when
+there is one, else `ur0:tai/config.txt`): a copy as `config_pre_notrpdrm.txt` (kept from the first time), the plugin's
+line right under `*main` (a `*main` section at the end when there is none; the file's own line endings), written to a
+new file and read back before it replaces the old one; then it offers to restart (`scePowerRequestColdReset`). A
+config that already lists it while the context fails gets one notice instead (restart, or a firmware it does not
+know: it hooks SceShell by offset, 3.60 to 3.68, and on others it does not start).
+
 ## On the console
 
 VSA's dev plugin (`Repos/VSA/tools/vsadev.py 192.168.1.137 ...`): `put build/vita/eboot.bin
@@ -265,6 +293,7 @@ Dev hooks of the Vita build (polled twice a second, files in the data folder; th
 |---|---|
 | `debug/shot.req` | next frame to `debug/shot.raw` (u16 w, u16 h, RGB565) and the scene/state to `debug/state.txt`; `tools/vita-shot.py DATA out.png` does it all |
 | `debug/scene.txt` | `category index`: load that scene (1 0 Green Hill 1, 3 0 Special Stage 1) |
+| `debug/ach.txt` | an achievement's id (`ACH_GHZ`): unlocked as the game does (notice, tab, trophy; it stays), as the 3DS's `SITE ACH` |
 | `debug/gpu.txt` | `gpu 0` / `record 0` / `gpu3d 1`: switch the renderer paths |
 | `debug/cmds.req` | the next recorded frame's command list to `debug/cmds.txt` |
 | `debug/input.txt` | hex `KEYMASK_*` held while the file exists (`tools/vita-input.sh DATA MASK [SECONDS]`) |

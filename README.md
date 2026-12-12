@@ -100,6 +100,11 @@ The bottom screen's themes (CLASSIC, OPTIONS, PAUSE, MAIN MENU) and the notice o
   perfect at 960x544 needs it).
 * **Camera**: AHEAD moves the view ahead of the player at high speed; CLASSIC is the game's own.
 * The game's own videos play as they are (decoded with the Vita's NEON): no conversion needed.
+* **Trophies**: the achievements are Vita trophies too (18 and a platinum) with Rinnegatamante's
+  [NoTrpDrm](https://github.com/Rinnegatamante/NoTrpDrm) plugin (firmware 3.60 to 3.68). The game carries it and
+  offers once to install it (it goes to `ur0:tai/`, under `*main` in taiHEN's `config.txt`, keeping a copy of that
+  file; then a restart). Achievements unlocked before it was installed become trophies at the next start. Without it
+  nothing changes.
 * PlayStation button prompts, and the console's user name in the main menu.
 
 Screenshots taken on a PS Vita (PCH-1000), at the console's 960x544.

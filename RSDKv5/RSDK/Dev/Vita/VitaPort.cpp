@@ -27,6 +27,7 @@ void Port::GameSize(int32 *w, int32 *h)
 }
 bool Port::plus        = false;
 bool Port::plusAsked   = false;
+int Port::trophyNote   = 0;
 bool Port::extras      = false;
 bool Port::immortal    = false;
 bool Port::airJump     = false;
@@ -61,6 +62,8 @@ void Port::Load()
                 plus = v != 0;
             else if (!strcmp(key, "plusasked"))
                 plusAsked = v != 0;
+            else if (!strcmp(key, "trophynote"))
+                trophyNote = v;
             else if (!strcmp(key, "extras"))
                 extras = v != 0;
             else if (!strcmp(key, "immortal"))
@@ -89,6 +92,7 @@ void Port::Save()
         return;
     fprintf(f, "fps=%d\nscale=%d\nplus=%d\nplusasked=%d\nextras=%d\nimmortal=%d\nairjump=%d\ncamera=%d\nframeskip=%d\nautoupdate=%d\nbetas=%d\ntheme=%d\nfont=%d\n", fps, scale, (int)plus, (int)plusAsked,
             (int)extras, (int)(extras && immortal), (int)(extras && airJump), (int)cameraAhead, (int)frameSkip, (int)autoUpdate, (int)betas, theme, (int)gameFont);
+    fprintf(f, "trophynote=%d\n", (int)trophyNote);
     fclose(f);
 }
 

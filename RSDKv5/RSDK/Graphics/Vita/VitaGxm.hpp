@@ -72,6 +72,9 @@ Target DisplayTarget();
 // Closes the display scene and queues the buffer; the frame counts as submitted and the next frame's arena slot is
 // made ready.
 void EndDisplayScene();
+// One display frame for a system dialog (a common dialog, such as the trophy setup's): black, the system draws its
+// dialog over it. Between frames of ours only (it waits for the GPU and the display queue).
+void DialogFrame();
 
 // The display's depth/stencil surface (as large as the screen); other scenes may use it too, nothing is kept.
 SceGxmDepthStencilSurface *DepthSurface();
