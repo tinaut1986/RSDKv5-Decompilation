@@ -170,6 +170,7 @@ static void RunSave()
     fclose(f);
 }
 static volatile int sShotRequest; // 1 top screen, 2 bottom screen, 3 top screen's right eye
+static volatile unsigned sShotsWritten; // counts the shots FrameEnd wrote (SITE SHOT waits for its own)
 #endif // MANIA_DEV_TOOLS
 
 struct Session {
@@ -796,8 +797,13 @@ static void HandleSession(int ctrl)
             }
             else if (!strcmp(sub, "SHOT")) {
                 // The top screen's framebuffer as debug/shot-NNNN.raw (tools/shot.sh converts it).
+                // Answered once the frame's end wrote it (up to 3 s: a load draws no frames), so the file can be fetched
+                // at once, with no guessed wait.
+                const unsigned before = sShotsWritten;
                 sShotRequest = (path && !strncasecmp(path, "bottom", 6)) ? 2 : (path && !strncasecmp(path, "right", 5)) ? 3 : 1;
-                Reply(s, "200 shot queued");
+                for (int i = 0; i < 300 && sShotsWritten == before; ++i)
+                    svcSleepThread(10 * 1000 * 1000);
+                Reply(s, sShotsWritten != before ? "200 shot written" : "200 shot queued");
             }
             else if (!strcmp(sub, "VIDSHOT")) {
                 // The video's shown picture as the converter left it (debug/shot-video.raw), and how much of it is lit:
@@ -2189,6 +2195,7 @@ bool DevTools::FrameEnd()
         char path[160];
         snprintf(path, sizeof(path), "%s/shot-%s.raw", kDir, request == 2 ? "bottom" : request == 3 ? "right" : "top");
         WriteShot(request, path);
+        ++sShotsWritten;
     }
     Capture();
     if (sModelCheck) {
