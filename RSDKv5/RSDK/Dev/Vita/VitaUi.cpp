@@ -1448,7 +1448,7 @@ int32 RowCount(int32 tab)
         case TAB_OPTIONS: return 9;
         case TAB_UPDATES: return 4;
         case TAB_ACH: return AchCount();
-        case TAB_EXTRAS: return 3;
+        case TAB_EXTRAS: return 4;
         case TAB_DEBUG: return 4;
         default: return 0;
     }
@@ -1468,6 +1468,9 @@ int32 ContentTop() { return Port::theme == Port::THEME_MANIA ? 112 : Port::theme
 const char *const kFpsName[5]   = { "OFF", "TOP LEFT", "TOP RIGHT", "BOTTOM LEFT", "BOTTOM RIGHT" };
 const char *const kScaleName[Port::SCALE_COUNT] = { "SHARP", "SMOOTH", "PIXEL", "PIXEL PERFECT", "PIXEL PERFECT X2" };
 const char *const kThemeName[Port::THEME_COUNT] = { "CLASSIC", "MANIA", "PAUSE", "MAIN MENU" };
+const char *const kCharName[Port::CHAR_COUNT]   = { "DEFAULT", "SONIC", "TAILS", "KNUCKLES", "MIGHTY", "RAY" };
+// EXTRAS > CHARACTER's choices: Mighty and Ray with Plus only
+int32 CharCount() { return Port::plus ? Port::CHAR_COUNT : Port::CHAR_MIGHTY; }
 
 struct CellText {
     const char *name, *help;
@@ -1520,7 +1523,7 @@ void RowText(int32 tab, int32 row, CellText *t)
                 case 4:
                     t->name = "EXTRAS";
                     onOff(Port::extras);
-                    t->help = "Shows the EXTRAS tab: immortal, air jump and a stage select.";
+                    t->help = "Shows the EXTRAS tab: immortal, air jump, a character choice and a stage select.";
                     break;
                 case 5:
                     t->name  = "INTRO VIDEO";
@@ -1563,6 +1566,12 @@ void RowText(int32 tab, int32 row, CellText *t)
                     t->help = "Hold triangle in the air to keep rising.";
                     break;
                 case 2:
+                    t->name = "CHARACTER";
+                    snprintf(t->value, cap, "%s", kCharName[Port::character]);
+                    t->index = Port::character, t->count = CharCount();
+                    t->help  = "Mania Mode: player 1 becomes this character at once in a stage, or from the next stage on. DEFAULT: the save's own.";
+                    break;
+                case 3:
                     t->name  = "STAGES";
                     t->count = 0;
                     snprintf(t->value, cap, "OPEN");
@@ -1675,7 +1684,8 @@ void ActivateRow(int32 tab, int32 row)
             switch (row) {
                 case 0: Port::immortal = !Port::immortal; break;
                 case 1: Port::airJump = !Port::airJump; break;
-                case 2:
+                case 2: Port::character = (Port::character + 1) % CharCount(); break;
+                case 3:
                     if (sceneInfo.listData && sceneInfo.categoryCount) {
                         sPick       = 1;
                         sPickRow    = sceneInfo.activeCategory;

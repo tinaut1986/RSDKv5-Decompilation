@@ -984,6 +984,19 @@ static void HandleSession(int ctrl)
                 SKU::TryUnlockAchievement(&ach);
                 Reply(s, "200 achievement %s", id);
             }
+            else if (!strcmp(sub, "CHAR")) {
+                // SITE CHAR [N]: EXTRAS > CHARACTER (0 default, 1 Sonic .. 5 Ray), EXTRAS on with it; the game mode and
+                // player 1's character as the game has them now (the change shows a frame later)
+                int v = -1;
+                if (path && sscanf(path, "%d", &v) == 1 && v >= 0 && v < Port::CHAR_COUNT) {
+                    Port::extras    = true;
+                    Port::character = v;
+                }
+                PortGameInfo info;
+                PortGame_GetInfo(&info);
+                Reply(s, "200 option %d mode %d char %d sidekick %d player %d", Port::character, info.gameMode, info.character, info.sidekick,
+                      info.playerValid);
+            }
             else if (!strcmp(sub, "TOUCH") && path) {
                 // SITE TOUCH <x> <y>: one tap on the bottom screen (320x240), to drive its tabs and options remotely.
                 int x = -1, y = -1;

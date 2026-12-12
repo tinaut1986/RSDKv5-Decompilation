@@ -1834,7 +1834,7 @@ static const char *const kOptHelp[OPT_COUNT] = {
     "HOW STRONG THE 3D EFFECT IS WITH THE SLIDER UP. 100 % IS THE DEFAULT; LOWER IS SOFTER, HIGHER IS STRONGER",
     "MIGHTY, RAY AND ENCORE MODE, ONLY IF YOU OWN SONIC MANIA PLUS. IT CHANGES AT THE NEXT START",
     "AHEAD MOVES THE VIEW AHEAD OF THE PLAYER AT HIGH SPEED AND BACK WHEN SLOWING DOWN",
-    "A TAB WITH IMMORTAL, AIR JUMP AND A STAGE SELECT",
+    "A TAB WITH IMMORTAL, AIR JUMP, A CHARACTER CHOICE AND A STAGE SELECT",
     "HOW MANY OF THE INTRO AND ENDING VIDEOS ARE CONVERTED FOR THE 3DS. THEY ARE CONVERTED ON A PC: SEE THE README",
     "THE COLOURS OF THE CLASSIC THEME",
 };
@@ -3233,15 +3233,24 @@ static int PickInput(u32 held, u32 down, const touchPosition &t)
 
 // ---------------------------------------------------------------- EXTRAS tab
 
-// OPTIONS > EXTRAS on: IMMORTAL and AIR JUMP (switches, saved while EXTRAS is on) and STAGES, which opens
-// the list above over this tab. The cells are the OPTIONS tab's; under them, what the last one touched does.
-enum { EXT_IMMORTAL, EXT_AIRJUMP, EXT_STAGES, EXT_COUNT };
-static const char *const kExtName[EXT_COUNT] = { "IMMORTAL", "AIR JUMP", "STAGES" };
+// OPTIONS > EXTRAS on: IMMORTAL and AIR JUMP (switches), CHARACTER (a choice; all saved while EXTRAS is on) and STAGES,
+// which opens the list above over this tab. The cells are the OPTIONS tab's; under them, what the last one touched does.
+enum { EXT_IMMORTAL, EXT_AIRJUMP, EXT_CHARACTER, EXT_STAGES, EXT_COUNT };
+static const char *const kExtName[EXT_COUNT] = { "IMMORTAL", "AIR JUMP", "CHARACTER", "STAGES" };
 static const char *const kExtHelp[EXT_COUNT] = {
     "ENEMIES AND SPIKES DO NOT HURT, AND THERE IS NO DROWNING OR CRUSHING. PITS STILL KILL",
     "HOLD Y IN THE AIR TO KEEP RISING",
+    "MANIA MODE: PLAYER 1 BECOMES THIS CHARACTER AT ONCE IN A STAGE, OR FROM THE NEXT STAGE ON. DEFAULT: THE SAVE'S OWN",
     "GO STRAIGHT TO ANY STAGE OF THE GAME",
 };
+static const char *const kCharName[Port::CHAR_COUNT] = { "DEFAULT", "SONIC", "TAILS", "KNUCKLES", "MIGHTY", "RAY" };
+// EXTRAS > CHARACTER's choices: Mighty and Ray with Plus only
+static int CharCount() { return Port::plus ? Port::CHAR_COUNT : Port::CHAR_MIGHTY; }
+static const char *ExtValue(int i, bool *on)
+{
+    *on = i == EXT_IMMORTAL ? Port::immortal : i == EXT_AIRJUMP ? Port::airJump : i == EXT_CHARACTER ? Port::character != Port::CHAR_DEFAULT : false;
+    return i == EXT_STAGES ? "OPEN" : i == EXT_CHARACTER ? kCharName[Port::character] : *on ? "ON" : "OFF";
+}
 static int sLastExt = -1;
 
 static void DrawExtrasTab()
@@ -3255,8 +3264,8 @@ static void DrawExtrasTab()
         Panel(x, y, 0.3f, OPT_W, OPT_H, pressed ? T().pressEdge : CellEdge(tint), pressed ? T().pressFill : CellFill(tint), 1);
         if (!T().cut)
             C2D_DrawRectSolid(x + 1, y + 1, 0.32f, 148, 1, CellLine(tint));
-        const bool on   = i == EXT_IMMORTAL ? Port::immortal : i == EXT_AIRJUMP ? Port::airJump : false;
-        const char *val = i == EXT_STAGES ? "OPEN" : on ? "ON" : "OFF";
+        bool on;
+        const char *val = ExtValue(i, &on);
         Text(Tr(kExtName[i]), x + 7, y + 3, 0.42f, T().text, 0, 0.33f);
         Text(Tr(val), x + 7, y + 15, 0.5f, i == EXT_STAGES ? T().accent : on ? good : dim, 0, 0.33f);
     }
@@ -3281,6 +3290,7 @@ static void ExtrasTap(int i)
     switch (i) {
         case EXT_IMMORTAL: Port::immortal = !Port::immortal; break;
         case EXT_AIRJUMP: Port::airJump = !Port::airJump; break;
+        case EXT_CHARACTER: Port::character = (Port::character + 1) % CharCount(); break;
         case EXT_STAGES:
             sPick       = 1;
             sPickScroll = 0;
@@ -3368,12 +3378,13 @@ static void MlItem(int src, int r, ManiaItem *it)
         return;
     }
     if (src == MSRC_EXTRAS) {
-        const bool on = r == EXT_IMMORTAL ? Port::immortal : r == EXT_AIRJUMP ? Port::airJump : false;
-        it->name      = Tr(kExtName[r]);
-        it->help      = Tr(kExtHelp[r]);
-        it->count     = r == EXT_STAGES ? 0 : 2;
+        bool on;
+        const char *val = ExtValue(r, &on);
+        it->name        = Tr(kExtName[r]);
+        it->help        = Tr(kExtHelp[r]);
+        it->count       = r == EXT_STAGES ? 0 : r == EXT_CHARACTER ? CharCount() : 2;
         if (r != EXT_STAGES)
-            snprintf(it->value, sizeof(it->value), "%s", Tr(on ? "ON" : "OFF"));
+            snprintf(it->value, sizeof(it->value), "%s", Tr(val));
         return;
     }
     static const int kCount[OPT_COUNT] = { 3, 5, 3, UI_THEME_COUNT, 5, 2, 2, 2, 0, ACCENT_COUNT };
@@ -3396,7 +3407,10 @@ static void MlStep(int src, int r, int dir)
         return;
     }
     if (src == MSRC_EXTRAS) {
-        ExtrasTap(r);
+        if (r == EXT_CHARACTER && dir < 0) // back: the previous character
+            Port::character = (Port::character + CharCount() - 1) % CharCount(), sLastExt = r;
+        else
+            ExtrasTap(r);
         return;
     }
     if (r == OPT_THEME) {
