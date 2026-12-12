@@ -18,6 +18,7 @@
 #include <psp2/pvf.h>
 #include <psp2/sysmodule.h>
 #include <psp2/kernel/processmgr.h>
+#include <psp2/kernel/threadmgr.h>
 #include <psp2/io/fcntl.h>
 #include <stdlib.h>
 #include <stdio.h>
@@ -871,7 +872,8 @@ enum ArtId {
     ART_ARROW   = ART_PSBTN + 4,         // UI/UIElements.bin's arrows: left, right, up, down
     ART_HEADBAR = ART_ARROW + 4,         // UI/UIElements.bin's heading bar (UIHeading)
     ART_HEADING,                         // UI/HeadingsEN.bin's OPTIONS, EXTRAS
-    ART_COUNT   = ART_HEADING + 2,
+    ART_SPINNER = ART_HEADING + 2,       // UI/WaitSpinner.bin's spinning ball (OPTIONS > LOADING: ICON)
+    ART_COUNT   = ART_SPINNER + 8,
 };
 struct Art {
     int16 w, h, px, py;
@@ -879,6 +881,9 @@ struct Art {
 };
 Art sArt[ART_COUNT];
 bool sArtReady, sEmeraldReady;
+// The spinning ball's frames: how many, each one's duration and the animation's speed (as the engine's ProcessAnimation:
+// the timer goes up by the speed every game frame, the frame changes when it passes the duration)
+int32 sSpinCount, sSpinSpeed, sSpinDur[8];
 
 const SpriteFrame *FindFrame(uint16 id, int anim, int frame)
 {
@@ -1445,7 +1450,7 @@ void NextTab(int32 dir)
 int32 RowCount(int32 tab)
 {
     switch (tab) {
-        case TAB_OPTIONS: return 9;
+        case TAB_OPTIONS: return 10;
         case TAB_UPDATES: return 4;
         case TAB_ACH: return AchCount();
         case TAB_EXTRAS: return 4;
@@ -1550,6 +1555,13 @@ void RowText(int32 tab, int32 row, CellText *t)
                     snprintf(t->value, cap, "%s", Port::gameFont ? (sGameFont ? "GAME" : "GAME (NOT FOUND)") : "SYSTEM");
                     t->index = Port::gameFont;
                     t->help  = "The letters of this menu: the game's own, or the console's.";
+                    break;
+                case 9:
+                    t->name = "LOADING";
+                    snprintf(t->value, cap, "%s", Port::loadIcon ? "ICON" : "BAR");
+                    t->index = Port::loadIcon;
+                    t->help  = Port::loadIcon ? "Only the game's own spinning ball in the bottom right corner while it loads, as the original."
+                                              : "A box with what is loading and a progress bar.";
                     break;
             }
             break;
@@ -1671,6 +1683,7 @@ void ActivateRow(int32 tab, int32 row)
                 case 6: Port::frameSkip = !Port::frameSkip; break;
                 case 7: Port::theme = (Port::theme + 1) % Port::THEME_COUNT; break;
                 case 8: Port::gameFont = !Port::gameFont; break;
+                case 9: Port::loadIcon = !Port::loadIcon; break;
                 case 5:
                     if (sceneInfo.listData) {
                         sPending = PENDING_INTRO;
@@ -2155,33 +2168,38 @@ void DrawAchDetail()
 // ---- OPTIONS / EXTRAS / DEBUG: a grid of cells as the 3DS screen's OPTIONS, cross changes the chosen one
 
 enum { CELL_H = 80, CELL_GAP = 14 };
+// Four rows of cells (OPTIONS) are shorter, to leave room for the help under them
+int32 GridRows(int32 tab) { return (RowCount(tab) + ColsOf(tab) - 1) / ColsOf(tab); }
+int32 CellH(int32 tab) { return GridRows(tab) > 3 ? 66 : CELL_H; }
+int32 CellGap(int32 tab) { return GridRows(tab) > 3 ? 12 : CELL_GAP; }
 
-int32 GridBottom(int32 tab, int32 y0) { return y0 + (RowCount(tab) + ColsOf(tab) - 1) / ColsOf(tab) * (CELL_H + CELL_GAP) - CELL_GAP; }
+int32 GridBottom(int32 tab, int32 y0) { return y0 + GridRows(tab) * (CellH(tab) + CellGap(tab)) - CellGap(tab); }
 
 void DrawGrid(int32 tab, int32 y0, bool infoBox)
 {
     const int32 count = RowCount(tab), cols = ColsOf(tab), cw = (W - 2 * M - (cols - 1) * CELL_GAP) / cols;
+    const int32 ch = CellH(tab), mid = ch / 2;
     CellText chosen;
     chosen.help = "";
     chosen.name = "";
     for (int32 r = 0; r < count; ++r) {
         CellText t;
         RowText(tab, r, &t);
-        const int32 x = M + (r % cols) * (cw + CELL_GAP), y = y0 + (r / cols) * (CELL_H + CELL_GAP);
+        const int32 x = M + (r % cols) * (cw + CELL_GAP), y = y0 + (r / cols) * (ch + CellGap(tab));
         const bool on = r == sRow[tab];
-        Cell(x, y, cw, CELL_H, r, on);
+        Cell(x, y, cw, ch, r, on);
         if (Styled()) { // as the game's menus: the option's name large, its value small
-            Text(x + 24, y + 28, t.name, on ? kText : kLabel, F_HEAD, LEFT, cw - 44);
-            Text(x + 24, y + 56, t.value, kAccent, F_BOLD, LEFT, cw - 100);
+            Text(x + 24, y + mid - 12, t.name, on ? kText : kLabel, F_HEAD, LEFT, cw - 44);
+            Text(x + 24, y + mid + 16, t.value, kAccent, F_BOLD, LEFT, cw - 100);
         }
         else {
-            Text(x + 20, y + 26, t.name, on ? kText : kLabel, F_BOLD, LEFT, cw - 40);
-            Text(x + 20, y + 54, t.value, kAccent, F_HEAD, LEFT, cw - 80);
+            Text(x + 20, y + mid - 14, t.name, on ? kText : kLabel, F_BOLD, LEFT, cw - 40);
+            Text(x + 20, y + mid + 14, t.value, kAccent, F_HEAD, LEFT, cw - 80);
         }
         // where the value is among its choices, as dots; an action: the button that does it
         if (t.count >= 2) {
             for (int32 k = 0; k < t.count; ++k) {
-                const float dx = (float)(x + cw - 24 - (t.count - 1 - k) * 16), dy = (float)(y + CELL_H - 20);
+                const float dx = (float)(x + cw - 24 - (t.count - 1 - k) * 16), dy = (float)(y + ch - 20);
                 if (k == t.index)
                     Ring(dx, dy, 5.0f, 0, kAccent);
                 else
@@ -2189,10 +2207,10 @@ void DrawGrid(int32 tab, int32 y0, bool infoBox)
             }
         }
         if (on && t.count == 0)
-            DrawBtn(x + cw - 24 - 2 * BTN_R_PX, y + 54, BTN_CROSS);
+            DrawBtn(x + cw - 24 - 2 * BTN_R_PX, y + mid + 14, BTN_CROSS);
         if (on)
             chosen = t;
-        AddHit(x, y, cw, CELL_H, HIT_ROW + r);
+        AddHit(x, y, cw, ch, HIT_ROW + r);
     }
     if (infoBox && chosen.help[0]) {
         const int32 by = GridBottom(tab, y0) + 18, room = FOOTER_Y - 12 - by;
@@ -3317,6 +3335,36 @@ void DrawLoadBoxDynamic()
     ShearEnd();
 }
 
+// OPTIONS > LOADING: ICON, instead of the box: the game's spinning ball where UIWaitSpinner draws it (24 game pixels in
+// from the picture's bottom right corner, centred there), at the picture's scale. Its frame follows the time since the
+// load began, as the game would animate it at 60 frames a second. Not before the boot has copied it (the first load).
+bool LoadIconShown() { return Port::loadIcon && sSpinCount > 0; }
+
+void DrawLoadIcon()
+{
+    int32 total = 0;
+    for (int32 i = 0; i < sSpinCount; ++i) total += sSpinDur[i];
+    // game frames since the load began, times the speed: where the animation's timer is in its loop
+    int32 t     = (int32)(((NowUs() - sLoad.start) * 60 / 1000000 * sSpinSpeed) % (total > 0 ? total : 1));
+    int32 frame = 0;
+    while (frame < sSpinCount - 1 && t >= sSpinDur[frame]) t -= sSpinDur[frame++];
+    const Art &a = sArt[ART_SPINNER + frame];
+    if (!a.pix)
+        return;
+    const int32 gw = screens[0].size.x > 0 ? screens[0].size.x : 424, gh = screens[0].size.y > 0 ? screens[0].size.y : 240;
+    // one game pixel: W / gw by H / gh canvas pixels (the picture fills the display); each texel as its own block
+    for (int32 j = 0; j < a.h; ++j) {
+        const int32 ya = (gh - 24 + a.py + j) * H / gh, yb = (gh - 24 + a.py + j + 1) * H / gh;
+        for (int32 i = 0; i < a.w; ++i) {
+            const uint32 c = a.pix[j * a.w + i];
+            if (!c)
+                continue;
+            const int32 xa = (gw - 24 + a.px + i) * W / gw, xb = (gw - 24 + a.px + i + 1) * W / gw;
+            Fill(xa, ya, xb - xa, yb - ya, c);
+        }
+    }
+}
+
 void DrawFps()
 {
     if (!Port::fps)
@@ -3357,7 +3405,7 @@ void DrawToast()
 
 void Redraw()
 {
-    const bool boxOnly = sLoad.active && !sAsking && !sOpen && sToastAch < 0;
+    const bool boxOnly = sLoad.active && !sAsking && !sOpen && sToastAch < 0 && !LoadIconShown();
     if (boxOnly && sBoxReady && sLastBoxOnly) {
         // only the load box on the canvas, as last time: its band put back and the changing parts drawn
         memcpy(sCanvas + BOX_BAND0 * W, sBoxBand, (size_t)(BOX_BAND1 - BOX_BAND0) * W * 4);
@@ -3390,7 +3438,9 @@ void Redraw()
             DrawFps();
         DrawToast();
     }
-    if (sLoad.active) {
+    if (sLoad.active && LoadIconShown())
+        DrawLoadIcon();
+    else if (sLoad.active) {
         DrawLoadBoxStatic();
         if (boxOnly) {
             if (!sBoxBand)
@@ -3427,10 +3477,29 @@ void MaybeShowLoad(bool force)
         return;
     sLoad.lastDraw = now;
     sDirty         = true;
-    VitaPresentHold(0.5f);
+    VitaPresentHold(LoadIconShown() ? 1.0f : 0.5f); // ICON: the picture as the game left it (faded out)
     sLoad.boxUs += NowUs() - now;
     ++sLoad.boxes;
 }
+
+#if !PORT_IS_RELEASE
+// debug/uishot.req (dev builds): this canvas, what is laid over the game (the menu, the loading screen), to
+// debug/uishot.raw (u16 w, u16 h, RGBA rows); the game's own screenshot (debug/shot.req) does not have it
+void UiShot()
+{
+    FILE *rq = fopen(BASE_PATH "debug/uishot.req", "r");
+    if (!rq)
+        return;
+    fclose(rq);
+    if (FILE *out = fopen(BASE_PATH "debug/uishot.raw", "wb")) {
+        const uint16 wh[2] = { W, H };
+        fwrite(wh, sizeof(wh), 1, out);
+        fwrite(sCanvas, 4, (size_t)W * H, out);
+        fclose(out);
+    }
+    sceIoRemove(BASE_PATH "debug/uishot.req");
+}
+#endif
 
 // ---- input on the open menu
 
@@ -3602,12 +3671,22 @@ void VitaUi::LoadArtAtBoot()
     const uint16 buttons = LoadSpriteAnimation("UI/Buttons.bin", SCOPE_STAGE);
     if (SheetPalette("UI/Buttons.bin", uiPal))
         for (int i = 0; i < 4; ++i) CopyFrame(ART_PSBTN + i, FindFrame(buttons, 3, i), uiPal);
+    // OPTIONS > LOADING: ICON's spinning ball (UIWaitSpinner's animation 0, on UI/UI.gif)
+    const uint16 spinner = LoadSpriteAnimation("UI/WaitSpinner.bin", SCOPE_STAGE);
+    if (spinner < SPRFILE_COUNT && SheetPalette("UI/WaitSpinner.bin", uiPal)) {
+        const SpriteAnimation &sa = spriteAnimationList[spinner];
+        int32 n                   = 0;
+        for (; n < 8 && CopyFrame(ART_SPINNER + n, FindFrame(spinner, 0, n), uiPal); ++n)
+            sSpinDur[n] = sa.frames[sa.animations[0].frameListOffset + n].duration;
+        sSpinSpeed = n ? sa.animations[0].animationSpeed : 0;
+        sSpinCount = sSpinSpeed > 0 ? n : 0;
+    }
     sGameFont = letters[GS_SMALLFONT] > 60;
     if (ManiaTheme())
         WarmManiaBackdrop();
-    DEV_LOG("vita ui art: hud %s, emeralds %s, game letters %d/%d/%d/%d, buttons %s, heading %s", sArtReady ? "ready" : "NOT READY",
+    DEV_LOG("vita ui art: hud %s, emeralds %s, game letters %d/%d/%d/%d, buttons %s, heading %s, spinner %d frames", sArtReady ? "ready" : "NOT READY",
             sEmeraldReady ? "ready" : "NOT READY", (int)letters[0], (int)letters[1], (int)letters[2], (int)letters[3],
-            sArt[ART_PSBTN].pix ? "ready" : "NOT READY", sArt[ART_HEADBAR].pix ? "ready" : "NOT READY");
+            sArt[ART_PSBTN].pix ? "ready" : "NOT READY", sArt[ART_HEADBAR].pix ? "ready" : "NOT READY", (int)sSpinCount);
 }
 
 bool VitaUi::Paused() { return sOpen; }
@@ -3624,6 +3703,10 @@ bool VitaUi::Frame()
     Port::ApplyExtras();
     if (!sReady)
         return false;
+#if !PORT_IS_RELEASE
+    if (sOpen && !sDirty) // the menu as drawn
+        UiShot();
+#endif
 
     // UPDATES: a finished install starts the game again into the new build, two seconds after it is in
     {
@@ -3780,6 +3863,23 @@ void VitaUi::LoadEnd()
 {
     if (!sLoad.active)
         return;
+#if !PORT_IS_RELEASE
+    // debug/loadhold.txt (dev builds): the loading screen stays this many ms more, redrawn as a load does (Vita3K loads
+    // too fast to see it). Its time is left out of the load's own.
+    if (FILE *hf = fopen(BASE_PATH "debug/loadhold.txt", "r")) {
+        int holdMs = 0;
+        if (fscanf(hf, "%d", &holdMs) != 1)
+            holdMs = 0;
+        fclose(hf);
+        const SceInt64 holdStart = NowUs();
+        while (holdMs > 0 && NowUs() - holdStart < (SceInt64)holdMs * 1000) {
+            MaybeShowLoad(false);
+            sceKernelDelayThread(20000);
+            UiShot();
+        }
+        sLoad.start += NowUs() - holdStart;
+    }
+#endif
     const float ms         = (NowUs() - sLoad.start) / 1000.0f;
     const ReaderStats &a   = sLoad.io0, &b = readerStats;
     memmove(sLoadTimes + 1, sLoadTimes, sizeof(sLoadTimes) - sizeof(sLoadTimes[0]));

@@ -295,6 +295,8 @@ Dev hooks of the Vita build (polled twice a second, files in the data folder; th
 | `debug/scene.txt` | `category index`: load that scene (1 0 Green Hill 1, 3 0 Special Stage 1) |
 | `debug/ach.txt` | an achievement's id (`ACH_GHZ`): unlocked as the game does (notice, tab, trophy; it stays), as the 3DS's `SITE ACH` |
 | `debug/char.txt` | EXTRAS > CHARACTER (0 default, 1 Sonic, 2 Tails, 3 Knuckles, 4 Mighty, 5 Ray), EXTRAS on with it; not saved. `debug/state.txt` has the mode and player 1's character |
+| `debug/loadhold.txt` | a number of ms: every loading screen stays that much longer (Vita3K loads too fast to see it); delete it to stop |
+| `debug/uishot.req` | what is laid over the game (the SELECT menu, the loading screen; not in `shot.raw`) to `debug/uishot.raw` (u16 w, u16 h, RGBA rows), while the menu is open or during a `loadhold.txt` wait |
 | `debug/gpu.txt` | `gpu 0` / `record 0` / `gpu3d 1`: switch the renderer paths |
 | `debug/cmds.req` | the next recorded frame's command list to `debug/cmds.txt` |
 | `debug/input.txt` | hex `KEYMASK_*` held while the file exists (`tools/vita-input.sh DATA MASK [SECONDS]`) |

@@ -37,6 +37,7 @@ bool Port::autoUpdate  = true;
 bool Port::betas       = PORT_IS_BETA != 0;
 int Port::theme        = Port::THEME_CLASSIC;
 bool Port::gameFont    = false;
+bool Port::loadIcon    = false;
 
 static void SettingsPath(char *out, size_t size) { snprintf(out, size, "%sport-settings.ini", BASE_PATH); }
 
@@ -79,6 +80,8 @@ void Port::Load()
                 theme = v < 0 || v >= THEME_COUNT ? THEME_CLASSIC : v;
             else if (!strcmp(key, "font"))
                 gameFont = v != 0;
+            else if (!strcmp(key, "loading"))
+                loadIcon = v != 0;
         }
         fclose(f);
     }
@@ -95,7 +98,7 @@ void Port::Save()
         return;
     fprintf(f, "fps=%d\nscale=%d\nplus=%d\nplusasked=%d\nextras=%d\nimmortal=%d\nairjump=%d\ncamera=%d\nframeskip=%d\nautoupdate=%d\nbetas=%d\ntheme=%d\nfont=%d\n", fps, scale, (int)plus, (int)plusAsked,
             (int)extras, (int)(extras && immortal), (int)(extras && airJump), (int)cameraAhead, (int)frameSkip, (int)autoUpdate, (int)betas, theme, (int)gameFont);
-    fprintf(f, "trophynote=%d\ncharacter=%d\n", (int)trophyNote, extras ? character : 0);
+    fprintf(f, "trophynote=%d\ncharacter=%d\nloading=%d\n", (int)trophyNote, extras ? character : 0, (int)loadIcon);
     fclose(f);
 }
 
