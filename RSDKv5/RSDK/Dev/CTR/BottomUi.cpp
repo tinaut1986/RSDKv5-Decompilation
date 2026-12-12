@@ -1026,6 +1026,59 @@ static void LoadEmeraldArt()
     sEmeraldReady = true;
 }
 
+// OPTIONS > LOADING: ICON's spinning ball, UIWaitSpinner's animation (UI/WaitSpinner.bin animation 0, on UI/UI.gif),
+// copied at boot as the emeralds: its frames, their durations and the animation's speed (the engine's ProcessAnimation:
+// the timer goes up by the speed every game frame, the frame changes when it passes the duration).
+enum { SPIN_FRAMES = 8, SPIN_TEX_W = 128, SPIN_TEX_H = 16 };
+static ArtFrame sSpin[SPIN_FRAMES];
+static C3D_Tex sSpinTex;
+static int sSpinCount, sSpinSpeed, sSpinDur[SPIN_FRAMES];
+
+static void PutTexel(u16 *tex, int texW, u32 tx, u32 ty, uint16 c); // (the menu letters' texture, below)
+
+static void LoadSpinnerArt()
+{
+    const uint16 id = LoadSpriteAnimation("UI/WaitSpinner.bin", SCOPE_STAGE);
+    static uint16 pal[256];
+    if (id >= SPRFILE_COUNT || !SheetPalette("UI/WaitSpinner.bin", pal))
+        return;
+    const SpriteAnimation &sa = spriteAnimationList[id];
+    if (!sa.animations || !sa.frames || sa.animCount < 1 || sa.animations[0].frameCount < 1 || sa.animations[0].animationSpeed <= 0)
+        return;
+    const int count = sa.animations[0].frameCount < SPIN_FRAMES ? sa.animations[0].frameCount : SPIN_FRAMES;
+    if (!C3D_TexInit(&sSpinTex, SPIN_TEX_W, SPIN_TEX_H, GPU_RGBA5551))
+        return;
+    u16 *tex = (u16 *)sSpinTex.data;
+    memset(tex, 0, SPIN_TEX_W * SPIN_TEX_H * 2);
+    int sx = 0;
+    for (int i = 0; i < count; ++i) {
+        const SpriteFrame &f   = sa.frames[sa.animations[0].frameListOffset + i];
+        const GFXSurface &surf = gfxSurface[f.sheetID];
+        if (!surf.pixels || f.width <= 0 || f.height <= 0 || f.height > SPIN_TEX_H || sx + f.width > SPIN_TEX_W ||
+            f.sprX + f.width > surf.width || f.sprY + f.height > surf.height) {
+            C3D_TexDelete(&sSpinTex);
+            return;
+        }
+        for (int y = 0; y < f.height; ++y)
+            for (int x = 0; x < f.width; ++x) {
+                const uint8 index = surf.pixels[(f.sprY + y) * surf.width + f.sprX + x];
+                if (index)
+                    PutTexel(tex, SPIN_TEX_W, sx + x, y, pal[index]);
+            }
+        ArtFrame &a  = sSpin[i];
+        a.w = f.width, a.h = f.height, a.px = f.pivotX, a.py = f.pivotY;
+        a.sub        = { (u16)f.width, (u16)f.height, sx / (float)SPIN_TEX_W, 1, (sx + f.width) / (float)SPIN_TEX_W, 1 - f.height / (float)SPIN_TEX_H };
+        a.img.tex    = &sSpinTex;
+        a.img.subtex = &a.sub;
+        sSpinDur[i]  = f.duration;
+        sx += f.width + 1;
+    }
+    C3D_TexFlush(&sSpinTex);
+    C3D_TexSetFilter(&sSpinTex, GPU_NEAREST, GPU_NEAREST);
+    sSpinSpeed = sa.animations[0].animationSpeed;
+    sSpinCount = count;
+}
+
 // ---------------------------------------------------------------- the game's menu letters and art (THEME MANIA MENU)
 // As the Vita's: the small font of the menus' info labels (UI/SmallFont.bin) and UI/UIElements.bin's small, medium and
 // slim capitals, its heading bar (UIHeading) and arrows, and UI/HeadingsEN.bin's OPTIONS and EXTRAS, copied at boot
@@ -1356,9 +1409,10 @@ void BottomUi::LoadArtAtBoot()
     LoadSpriteAnimation("Global/ItemBox.bin", SCOPE_GLOBAL);
     LoadArt(globalPalette[0]); // no scene has set the palette yet: the game config's global rows, where the HUD's are
     LoadEmeraldArt();
+    LoadSpinnerArt();
     LoadGameFont();
     LoadAchIcons();
-    DEV_LOG("hud art at boot: %s, emeralds %s", sArtReady ? "ready" : "NOT READY", sEmeraldReady ? "ready" : "NOT READY");
+    DEV_LOG("hud art at boot: %s, emeralds %s, spinner %d frames", sArtReady ? "ready" : "NOT READY", sEmeraldReady ? "ready" : "NOT READY", sSpinCount);
 }
 
 // Frame `id` drawn as the game does at (x, y): its pivot from there, `s` times its size.
@@ -1670,7 +1724,7 @@ static void DrawGameTab()
 
 // ---------------------------------------------------------------- OPTIONS tab
 
-enum { OPT_FRAMES, OPT_FPS, OPT_HUD, OPT_THEME, OPT_DEPTH, OPT_PLUS, OPT_CAMERA, OPT_EXTRAS, OPT_VIDEOS, OPT_ACCENT, OPT_COUNT }; // the renderer is DEBUG's; the language the game's
+enum { OPT_FRAMES, OPT_FPS, OPT_HUD, OPT_THEME, OPT_DEPTH, OPT_PLUS, OPT_CAMERA, OPT_EXTRAS, OPT_VIDEOS, OPT_LOADING, OPT_ACCENT, OPT_COUNT }; // the renderer is DEBUG's; the language the game's
 enum { OPT_W = 150, OPT_H = 30, OPT_PITCH = 34 };
 // THEME opens a list over the page (the dropdown); its rows are hits OPT_LIST + i, a touch elsewhere OPT_LIST_OUT.
 enum { OPT_LIST = 100, OPT_LIST_OUT = 99, LIST_ROW_H = 22 };
@@ -1682,7 +1736,7 @@ static void SlotRect(int i, float *x, float *y)
     *x = 8 + (i % 2) * 154;
     *y = HEADER_H + 8 + (i / 2) * OPT_PITCH;
 }
-static const unsigned char kOptSlot[OPT_COUNT] = { 0, 1, 2, 4, 3, 6, 7, 8, 9, 5 };
+static const unsigned char kOptSlot[OPT_COUNT] = { 0, 1, 2, 4, 3, 6, 7, 8, 9, 10, 5 };
 static void OptRect(int i, float *x, float *y) { SlotRect(kOptSlot[i], x, y); }
 
 // FRAMES OFF: a warning sign at the right end of the FRAMES cell, its own hit (it explains, the rest of the cell
@@ -1812,6 +1866,10 @@ static void OptValue(int i, char *o, unsigned cap, u32 *col)
             snprintf(o, cap, "%s", Tr(Port::cameraAhead ? "AHEAD" : "CLASSIC"));
             *col = Port::cameraAhead ? good : dim;
             break;
+        case OPT_LOADING:
+            snprintf(o, cap, "%s", Tr(Port::loadIcon ? "ICON" : "BAR"));
+            *col = Port::loadIcon ? good : dim;
+            break;
         case OPT_VIDEOS: { // converted / all (VideoFiles.cpp)
             const int n = VideoFiles::Converted(), all = VideoFiles::Count();
             snprintf(o, cap, "%d/%d", n, all);
@@ -1825,7 +1883,7 @@ static void OptValue(int i, char *o, unsigned cap, u32 *col)
     }
 }
 
-static const char *const kOptName[OPT_COUNT] = { "FRAMES", "SHOW FPS", "TOP HUD", "THEME", "3D DEPTH", "PLUS", "CAMERA", "EXTRAS", "VIDEOS", "ACCENT" };
+static const char *const kOptName[OPT_COUNT] = { "FRAMES", "SHOW FPS", "TOP HUD", "THEME", "3D DEPTH", "PLUS", "CAMERA", "EXTRAS", "VIDEOS", "LOADING", "ACCENT" };
 static const char *const kOptHelp[OPT_COUNT] = {
     "AUTO SKIPS A LATE PICTURE TO KEEP THE SPEED, 30 FPS DRAWS EVERY OTHER ONE, OFF DRAWS THEM ALL (THE GAME SLOWS DOWN IF IT CANNOT KEEP UP)",
     "FRAME RATE ON THE TOP SCREEN: L LOGIC, R RENDER (MS)",
@@ -1836,6 +1894,7 @@ static const char *const kOptHelp[OPT_COUNT] = {
     "AHEAD MOVES THE VIEW AHEAD OF THE PLAYER AT HIGH SPEED AND BACK WHEN SLOWING DOWN",
     "A TAB WITH IMMORTAL, AIR JUMP, A CHARACTER CHOICE AND A STAGE SELECT",
     "HOW MANY OF THE INTRO AND ENDING VIDEOS ARE CONVERTED FOR THE 3DS. THEY ARE CONVERTED ON A PC: SEE THE README",
+    "BAR: A BOX WITH WHAT IS LOADING AND A PROGRESS BAR ON THIS SCREEN. ICON: ONLY THE GAME'S OWN SPINNING BALL ON THE TOP SCREEN, AS THE ORIGINAL",
     "THE COLOURS OF THE CLASSIC THEME",
 };
 static int sLastOpt = -1;
@@ -1933,6 +1992,7 @@ static void TapOption(int i)
             break;
         case OPT_CAMERA: Port::cameraAhead = !Port::cameraAhead; break;
         case OPT_VIDEOS: ExplainVideos(); break;
+        case OPT_LOADING: Port::loadIcon = !Port::loadIcon; break;
         default: Port::plus = !Port::plus; break; // OPT_PLUS
     }
     sLastOpt = i;
@@ -1968,9 +2028,8 @@ static void DrawOptionsTab()
         if (i == OPT_FRAMES && FramesWarning()) // the sign, which opens what OFF means
             DrawWarningSign(x + OPT_W - INFO_W - WARN_W / 2.0f, y + OPT_H / 2.0f, sPressed == OPT_WARN, 0.34f);
     }
-    // What an option does is behind its i (the information box); the name and version under the options
-    Text("SONIC MANIA 3DS", W / 2.0f, H - 30, 0.45f, T().footer, C2D_AlignCenter);
-    Text("V" PORT_VERSION_LABEL, W / 2.0f, H - 17, 0.4f, T().footer, C2D_AlignCenter);
+    // What an option does is behind its i (the information box). (The name and version that were under the options
+    // made room for the sixth row: UPDATES has the version.)
     if (sThemeOpen)
         DrawThemeList();
 }
@@ -3387,7 +3446,7 @@ static void MlItem(int src, int r, ManiaItem *it)
             snprintf(it->value, sizeof(it->value), "%s", Tr(val));
         return;
     }
-    static const int kCount[OPT_COUNT] = { 3, 5, 3, UI_THEME_COUNT, 5, 2, 2, 2, 0, ACCENT_COUNT };
+    static const int kCount[OPT_COUNT] = { 3, 5, 3, UI_THEME_COUNT, 5, 2, 2, 2, 0, 2, ACCENT_COUNT };
     u32 col;
     it->name  = Tr(kOptName[r]);
     it->help  = Tr(kOptHelp[r]);
@@ -4377,10 +4436,80 @@ static void DrawLoadingDialog(float by, float bh)
     Text("SONIC MANIA 3DS", W / 2.0f, H - 18, 0.42f, Rgb(150, 150, 170), C2D_AlignCenter);
 }
 
+// OPTIONS > LOADING: ICON. Instead of the box, the game's spinning ball on the top screen where UIWaitSpinner draws it,
+// 24 pixels in from the bottom right corner (centred there), over the picture the game left there; the bottom screen
+// keeps what it showed. The top target still holds that picture, so only the ball is drawn into it. Its frames differ
+// in shape, so the target's rows under the ball (the target is the screen turned: a row of 8x8 tiles is 8 screen
+// columns) are copied out at the first draw of a load and put back before each next one, by the transfer engine,
+// queued ahead of the frame's drawing. Both eyes when the 3D is on. Not at boot (the ball is not copied yet).
+enum { SPIN_TILE_ROW = 240 * 8 * 2, SPIN_ROWS = 4 }; // bytes of one row of tiles (RGB565), rows kept per eye
+static u8 *sSpinSave;  // SPIN_ROWS rows of tiles for each eye (linear memory)
+static int sSpinRow0 = -1; // the first row kept for this load; -1: nothing kept yet
+static unsigned sSpinDrawn, sSpinBusy, sSpinLast = ~0u; // this load's ball draws, those skipped (GPU busy), the last frame
+
+static bool LoadIconShown() { return Port::loadIcon && sSpinCount > 0 && !sLoad.boot && DEV_SW_GPUPRESENT && C3DPresent::Ready(); }
+
+static void DrawLoadingIcon()
+{
+    if (!sSpinSave && !(sSpinSave = (u8 *)linearAlloc(2 * SPIN_ROWS * SPIN_TILE_ROW)))
+        return;
+    if (!C3D_FrameBegin(C3D_FRAME_NONBLOCK)) { // the GPU still busy: next time
+        ++sSpinBusy;
+        return;
+    }
+    // the frame the game would show now: game frames since the load began, times the speed, through the durations
+    int total = 0;
+    for (int i = 0; i < sSpinCount; ++i) total += sSpinDur[i];
+    const u64 gameFrames = (svcGetSystemTick() - sLoad.start) * 60 / SYSCLOCK_ARM11;
+    int t = (int)((gameFrames * sSpinSpeed) % (u64)(total > 0 ? total : 1)), frame = 0;
+    while (frame < sSpinCount - 1 && t >= sSpinDur[frame]) t -= sSpinDur[frame++];
+    const ArtFrame &a = sSpin[frame];
+    ++sSpinDrawn, sSpinLast = frame;
+    const int gw = screens[0].size.x > 0 ? screens[0].size.x : 400, gh = screens[0].size.y > 0 ? screens[0].size.y : 240;
+    const float x = (float)(gw - 24 + a.px), y = (float)(gh - 24 + a.py);
+
+    C3D_RenderTarget *eyes[2] = { (C3D_RenderTarget *)C3DPresent::Target(), C3DPresent::Stereo() ? (C3D_RenderTarget *)C3DPresent::TargetRight() : NULL };
+    // the rows of tiles that hold the screen columns x - 8 .. x + 14 + 8 (all the frames' widths, and a margin)
+    int row0 = ((int)x - 8) / 8;
+    row0     = row0 < 0 ? 0 : row0 > 400 / 8 - SPIN_ROWS ? 400 / 8 - SPIN_ROWS : row0;
+    const bool save = sSpinRow0 != row0;
+    for (int e = 0; e < 2; ++e) {
+        if (!eyes[e])
+            continue;
+        u8 *rows = (u8 *)eyes[e]->frameBuf.colorBuf + row0 * SPIN_TILE_ROW, *kept = sSpinSave + e * SPIN_ROWS * SPIN_TILE_ROW;
+        if (save)
+            GX_TextureCopy((u32 *)rows, 0, (u32 *)kept, 0, SPIN_ROWS * SPIN_TILE_ROW, 8);
+        else
+            GX_TextureCopy((u32 *)kept, 0, (u32 *)rows, 0, SPIN_ROWS * SPIN_TILE_ROW, 8);
+    }
+    sSpinRow0 = row0;
+
+    C2D_Prepare();
+    C3D_DepthTest(false, GPU_ALWAYS, GPU_WRITE_COLOR);
+    C3D_StencilTest(false, GPU_ALWAYS, 0, 0xFF, 0xFF);
+    C3D_AlphaTest(false, GPU_ALWAYS, 0);
+    C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_SRC_ALPHA, GPU_ONE_MINUS_SRC_ALPHA, GPU_SRC_ALPHA, GPU_ONE_MINUS_SRC_ALPHA);
+    for (int e = 0; e < 2; ++e) {
+        if (!eyes[e])
+            continue;
+        C2D_SceneBegin(eyes[e]);
+        C2D_DrawImageAt(a.img, x, y, 0.5f, NULL, 1, 1);
+    }
+    C3D_FrameEnd(0);
+    sLoad.lastDraw = svcGetSystemTick();
+#if MANIA_DEV_TOOLS
+    DevTools::ShotFromFile();
+#endif
+}
+
 static void DrawLoading()
 {
     if (!sReady)
         return;
+    if (LoadIconShown()) {
+        DrawLoadingIcon();
+        return;
+    }
     char line[64];
     // Not waiting for the last frame (or citro3d's frame pacing): while the GPU is still busy this redraw is skipped
     // (a wait each time was ~40 ms, 3 s of a zone's load)
@@ -4432,8 +4561,9 @@ static void DrawLoading()
 
 static void MaybeDrawLoading(bool now)
 {
-    // Every 200 ms: a redraw takes ~24 ms on the New 3DS, every 50 ms it was a third of a zone's load
-    if (sLoad.active && (now || svcGetSystemTick() - sLoad.lastDraw > SYSCLOCK_ARM11 / 5)) {
+    // Every 200 ms: a redraw takes ~24 ms on the New 3DS, every 50 ms it was a third of a zone's load. LOADING ICON's
+    // ball (one sprite and a copy) every 50 ms: its frames last 67 ms.
+    if (sLoad.active && (now || svcGetSystemTick() - sLoad.lastDraw > SYSCLOCK_ARM11 / (LoadIconShown() ? 20 : 5))) {
         const u64 t0 = svcGetSystemTick();
         DrawLoading();
         sLoad.drawTicks += svcGetSystemTick() - t0;
@@ -4464,6 +4594,8 @@ void BottomUi::LoadBegin(const char *title)
     sLoad.draws               = 0;
     sLoad.io0                 = readerStats;
     sLoad.active              = true;
+    sSpinRow0                 = -1; // LOADING ICON: the picture under the ball is this load's
+    sSpinDrawn = sSpinBusy = 0;
     MaybeDrawLoading(true);
 }
 
@@ -4513,7 +4645,26 @@ void BottomUi::LoadDetail(const char *file)
 void BottomUi::LoadEnd()
 {
 #if MANIA_DEV_TOOLS
+    // debug/loadhold.txt: the loading screen stays this many ms more, redrawn as a load does (to see it in Azahar, or
+    // take a picture of it); its time is left out of the load's own
     if (sLoad.active) {
+        FILE *hf = fopen("sdmc:/3ds/Sonic Mania 3DS/debug/loadhold.txt", "r");
+        int holdMs = 0;
+        if (hf) {
+            if (fscanf(hf, "%d", &holdMs) != 1)
+                holdMs = 0;
+            fclose(hf);
+        }
+        const u64 holdStart = svcGetSystemTick();
+        while (holdMs > 0 && svcGetSystemTick() - holdStart < (u64)holdMs * (SYSCLOCK_ARM11 / 1000)) {
+            MaybeDrawLoading(false);
+            svcSleepThread(20 * 1000 * 1000);
+        }
+        sLoad.start += svcGetSystemTick() - holdStart;
+    }
+    if (sLoad.active) {
+        if (sSpinDrawn || sSpinBusy)
+            DEV_LOG("load icon: %u draws, %u skipped (GPU busy), last frame %u", sSpinDrawn, sSpinBusy, sSpinLast);
         DEV_LOG("load: %s in %lu ms", sLoad.title, (unsigned long)((svcGetSystemTick() - sLoad.start) / (SYSCLOCK_ARM11 / 1000)));
         LoadPhaseEnd();
         const ReaderStats &a = sLoad.io0, &b = readerStats;
