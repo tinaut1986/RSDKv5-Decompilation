@@ -1483,8 +1483,14 @@ struct CellText {
     int32 index, count; // the value's place among `count` (cross goes to the next); count 0: an action
 };
 
+// OPTIONS in groups: the picture (SCALING, FRAME SKIP, SHOW FPS), the game (PLUS, EXTRAS, CAMERA), the look (LOADING,
+// THEME, FONT), then INTRO VIDEO. kOptRow[place] is the option's case below (the settings are saved by name).
+const int32 kOptRow[10] = { 1, 6, 0, 3, 4, 2, 9, 7, 8, 5 };
+int32 OptRow(int32 tab, int32 row) { return tab == TAB_OPTIONS && row >= 0 && row < 10 ? kOptRow[row] : row; }
+
 void RowText(int32 tab, int32 row, CellText *t)
 {
+    row = OptRow(tab, row);
     t->help     = "";
     t->name     = "";
     t->value[0] = 0;
@@ -1672,6 +1678,7 @@ void RowText(int32 tab, int32 row, CellText *t)
 // Cross (or a tap on the chosen cell): the next value, or the action
 void ActivateRow(int32 tab, int32 row)
 {
+    row = OptRow(tab, row);
     switch (tab) {
         case TAB_OPTIONS:
             switch (row) {
