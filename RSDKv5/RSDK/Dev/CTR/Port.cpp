@@ -116,22 +116,94 @@ void Port::Load()
     SetExtras(extras); // IMMORTAL and AIR JUMP count only with EXTRAS on
 }
 
-void Port::Save()
+// The file is written by a thread of its own: a write to the SD from the game's thread held the frame 60-170 ms on the
+// New 3DS (more in a stage, the music reading the SD too), and a slow or full card can take seconds (#26: a tab change
+// froze the game). Save takes a snapshot of the text; the thread writes the latest one; Flush waits for it at exit.
+static char sSaveText[1024];
+static char sSaveBusy[1024];
+static bool sSavePending, sSaveStop;
+static LightLock sSaveLock;
+static LightEvent sSaveEvent;
+static Thread sSaveThread;
+
+static void WriteSettings(const char *text)
 {
     mkdir("sdmc:/3ds", 0777);
     mkdir("sdmc:/3ds/Sonic Mania 3DS", 0777);
     FILE *f = fopen(kSettings, "w");
     if (!f)
         return;
-    fprintf(f, "frameskip=%d\nlock30=%d\ngpumode=%d\nfps=%d\nhud=%d\ntab=%d\nautoupdate=%d\nbetas=%d\nlook=%d\naccent=%d\nplus=%d\nplusasked=%d\n"
-               "achnotice=%d\nachsound=%d\ndepth3d=%d\nextras=%d\nimmortal=%d\nairjump=%d\ncamera=%d\ncharacter=%d\nloading=%d\nbottomoff=%d\n",
-            (int)frameSkip, (int)lock30, (int)GpuMode(), fps, hud, tab, (int)autoUpdate, (int)betas, theme, accent, (int)plus, (int)plusAsked,
-            achNotice, (int)achSound, depth3d, (int)extras, (int)(extras && immortal), (int)(extras && airJump),
-            (int)cameraAhead, extras ? character : 0, (int)loadIcon, (int)bottomOff);
-#if MANIA_DEV_TOOLS
-    DevTools::SaveSwitches(f);
-#endif
+    fputs(text, f);
     fclose(f);
+}
+
+static void SaveThread(void *)
+{
+    for (;;) {
+        LightEvent_Wait(&sSaveEvent);
+        LightLock_Lock(&sSaveLock);
+        const bool pending = sSavePending, stop = sSaveStop;
+        if (pending)
+            memcpy(sSaveBusy, sSaveText, sizeof(sSaveBusy));
+        LightLock_Unlock(&sSaveLock);
+        if (pending)
+            WriteSettings(sSaveBusy);
+        LightLock_Lock(&sSaveLock);
+        if (pending && !memcmp(sSaveBusy, sSaveText, sizeof(sSaveBusy)))
+            sSavePending = false; // a Save during the write left another snapshot: written on the next turn
+        const bool again = sSavePending;
+        LightLock_Unlock(&sSaveLock);
+        if (again)
+            LightEvent_Signal(&sSaveEvent);
+        else if (stop)
+            return;
+    }
+}
+
+void Port::Save()
+{
+    char text[sizeof(sSaveText)];
+    int n = snprintf(text, sizeof(text),
+                     "frameskip=%d\nlock30=%d\ngpumode=%d\nfps=%d\nhud=%d\ntab=%d\nautoupdate=%d\nbetas=%d\nlook=%d\naccent=%d\nplus=%d\nplusasked=%d\n"
+                     "achnotice=%d\nachsound=%d\ndepth3d=%d\nextras=%d\nimmortal=%d\nairjump=%d\ncamera=%d\ncharacter=%d\nloading=%d\nbottomoff=%d\n",
+                     (int)frameSkip, (int)lock30, (int)GpuMode(), fps, hud, tab, (int)autoUpdate, (int)betas, theme, accent, (int)plus,
+                     (int)plusAsked, achNotice, (int)achSound, depth3d, (int)extras, (int)(extras && immortal), (int)(extras && airJump),
+                     (int)cameraAhead, extras ? character : 0, (int)loadIcon, (int)bottomOff);
+#if MANIA_DEV_TOOLS
+    if (n > 0 && n < (int)sizeof(text))
+        DevTools::SaveSwitches(text + n, sizeof(text) - n);
+#else
+    (void)n;
+#endif
+    if (!sSaveThread) {
+        LightLock_Init(&sSaveLock);
+        LightEvent_Init(&sSaveEvent, RESET_ONESHOT);
+        s32 prio = 0x30;
+        svcGetThreadPriority(&prio, CUR_THREAD_HANDLE);
+        sSaveThread = threadCreate(SaveThread, NULL, 16 * 1024, prio + 1 < 0x3F ? prio + 1 : 0x3F, -2, false);
+        if (!sSaveThread) { // no thread: as before, on the spot
+            WriteSettings(text);
+            return;
+        }
+    }
+    LightLock_Lock(&sSaveLock);
+    memcpy(sSaveText, text, sizeof(text));
+    sSavePending = true;
+    LightLock_Unlock(&sSaveLock);
+    LightEvent_Signal(&sSaveEvent);
+}
+
+void Port::Flush()
+{
+    if (!sSaveThread)
+        return;
+    LightLock_Lock(&sSaveLock);
+    sSaveStop = true;
+    LightLock_Unlock(&sSaveLock);
+    LightEvent_Signal(&sSaveEvent);
+    threadJoin(sSaveThread, U64_MAX);
+    threadFree(sSaveThread);
+    sSaveThread = NULL;
 }
 
 // ---------------------------------------------------------------- EXTRAS

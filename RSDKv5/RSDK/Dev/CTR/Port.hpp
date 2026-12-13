@@ -44,7 +44,8 @@ extern bool bottomOff;
 extern bool cameraAhead; // OPTIONS > CAMERA: AHEAD (on) moves the view ahead of the player at speed, CLASSIC (off, default) is the game's
 
 void Load(); // before the engine starts
-void Save();
+void Save();  // written by a thread of its own (a slow SD card must not hold the game)
+void Flush(); // at exit: the last Save is on the card
 
 // EXTRAS off: the switches it holds go off too (and are saved off).
 void SetExtras(bool on);

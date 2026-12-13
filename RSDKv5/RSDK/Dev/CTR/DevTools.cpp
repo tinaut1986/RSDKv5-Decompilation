@@ -1939,9 +1939,9 @@ static const char *kOldSettingsPath = "sdmc:/3ds/Sonic Mania 3DS/dev-settings.in
 
 void DevTools::SaveSettings() { Port::Save(); }
 
-void DevTools::SaveSwitches(void *file)
+void DevTools::SaveSwitches(char *out, unsigned cap)
 {
-    fprintf((FILE *)file, "maxskip=%d\nflipcopy=%d\nsyncdraw=%d\nvblank=%d\ngpu3d=%d\nstereofar=%d\nforce3d=%d\nftp=%d\n", swMaxSkip, (int)swFlipCopy,
+    snprintf(out, cap, "maxskip=%d\nflipcopy=%d\nsyncdraw=%d\nvblank=%d\ngpu3d=%d\nstereofar=%d\nforce3d=%d\nftp=%d\n", swMaxSkip, (int)swFlipCopy,
             (int)swSyncDraw, (int)swVblankWait, (int)swGpu3D, GpuRender::stereoFar, (int)swForce3D, (int)swFtp);
 }
 

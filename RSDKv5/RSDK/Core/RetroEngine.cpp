@@ -467,6 +467,9 @@ int32 RSDK::RunRetroEngine(int32 argc, char *argv[])
 #if RETRO_PLATFORM == RETRO_3DS || RETRO_PLATFORM == RETRO_VITA
     Updater_Shutdown();
 #endif
+#if RETRO_PLATFORM == RETRO_3DS
+    Port::Flush(); // the options' file, written by its own thread
+#endif
 
     ReleaseInputDevices();
     AudioDevice::Release();
