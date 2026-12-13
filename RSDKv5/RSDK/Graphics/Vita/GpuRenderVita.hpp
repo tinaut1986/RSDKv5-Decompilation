@@ -24,6 +24,10 @@ bool VitaReady();
 // The picture the last Render drew (RGBA): the game's size times Port::pictureScale (VitaPictureSize).
 SceGxmTexture *VitaPicture();
 void VitaPictureSize(int32 *w, int32 *h);
+// The UI layer the last Render drew (424x240 RGBA, transparent around what is on it; PIXEL PERFECT's pause menu), or NULL.
+SceGxmTexture *VitaUiPicture();
+// What the screen fills among the UI layer's commands do to it (the pause menu's fade out): colour * keep + add.
+void VitaUiFade(float keep[3], float add[3]);
 // The picture as RGB565 (after Gxm::Finish), `pitch` pixels a row: the dev screenshot.
 void VitaReadPicture(uint16 *out, int32 pitch);
 

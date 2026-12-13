@@ -31,11 +31,13 @@ int Port::trophyNote   = 0;
 bool Port::extras      = false;
 bool Port::immortal    = false;
 bool Port::airJump     = false;
+int Port::character     = Port::CHAR_DEFAULT;
 bool Port::cameraAhead = false;
 bool Port::autoUpdate  = true;
 bool Port::betas       = PORT_IS_BETA != 0;
 int Port::theme        = Port::THEME_CLASSIC;
 bool Port::gameFont    = false;
+bool Port::loadIcon    = false;
 
 static void SettingsPath(char *out, size_t size) { snprintf(out, size, "%sport-settings.ini", BASE_PATH); }
 
@@ -70,12 +72,16 @@ void Port::Load()
                 immortal = v != 0;
             else if (!strcmp(key, "airjump"))
                 airJump = v != 0;
+            else if (!strcmp(key, "character"))
+                character = v < 0 || v >= CHAR_COUNT ? CHAR_DEFAULT : v;
             else if (!strcmp(key, "camera"))
                 cameraAhead = v != 0;
             else if (!strcmp(key, "theme"))
                 theme = v < 0 || v >= THEME_COUNT ? THEME_CLASSIC : v;
             else if (!strcmp(key, "font"))
                 gameFont = v != 0;
+            else if (!strcmp(key, "loading"))
+                loadIcon = v != 0;
         }
         fclose(f);
     }
@@ -92,7 +98,7 @@ void Port::Save()
         return;
     fprintf(f, "fps=%d\nscale=%d\nplus=%d\nplusasked=%d\nextras=%d\nimmortal=%d\nairjump=%d\ncamera=%d\nframeskip=%d\nautoupdate=%d\nbetas=%d\ntheme=%d\nfont=%d\n", fps, scale, (int)plus, (int)plusAsked,
             (int)extras, (int)(extras && immortal), (int)(extras && airJump), (int)cameraAhead, (int)frameSkip, (int)autoUpdate, (int)betas, theme, (int)gameFont);
-    fprintf(f, "trophynote=%d\n", (int)trophyNote);
+    fprintf(f, "trophynote=%d\ncharacter=%d\nloading=%d\n", (int)trophyNote, extras ? character : 0, (int)loadIcon);
     fclose(f);
 }
 
@@ -100,13 +106,14 @@ void Port::SetExtras(bool on)
 {
     extras = on;
     if (!on)
-        immortal = airJump = false;
+        immortal = airJump = false, character = CHAR_DEFAULT;
 }
 
 void Port::ApplyExtras()
 {
     PortGame_Immortal(immortal);
     PortGame_AirJump(airJump);
+    PortGame_Character(character > CHAR_DEFAULT && character < CHAR_COUNT ? 1 << (character - 1) : 0);
     PortGame_cameraAhead = cameraAhead;
 }
 

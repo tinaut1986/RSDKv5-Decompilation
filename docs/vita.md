@@ -139,6 +139,10 @@ the owner's console with less overhead.
 
 ## Backgrounds on a tall screen
 
+Touch (`Dev/Vita/VitaUi.cpp`, `GameTouch`): the front screen's fingers go to the engine's `touchInfo` (0..1 over the display, which the picture always fills), so the game's menus answer them as on the phones (SonicMastr's port does the same through SDL). Not while SELECT's menu is open, nor until the finger that closed it is lifted. A tap in the bottom left corner opens SELECT's menu (the top corners are the menus' BACK and CONFIRM prompts). RSDK's own dev menu stays closed (`Settings.ini` `devMenu`, no way to open it): our menu covers what works on the Vita. Opened in the game's menus SELECT's menu leaves the music playing (only the sound effects pause); opened while playing everything pauses, as with the game's own pause. It plays the game's MenuBleep, MenuAccept and MenuWoosh. The CLASSIC theme's redraw (150 ms, four divisions a blended pixel) is down to ~28 ms. In a stage the pause menu's UIControl is a UI layer class too, so its touch checks see the 424x240 screen its buttons are on.
+
+The UI layer (PIXEL PERFECT and X2, issue #27): the pause menu, its buttons and dialogs, the title card, the act's results and the game over were made for 424x240 and place themselves from the screen's size and centre, so on a 960x544 stage they came out small and off centre. `Scene/Object.cpp` (`UiView`) gives them screen 0 as a 424x240 screen with the same centre while they are made, update and draw (ActClear only while it draws: its states move the players by the real screen's edges); their recorded commands carry `ui` and `GpuRender` draws them into a 424x240 target that `VitaRenderDevice::PresentUi` scales over the stage with the menus' sharp-bilinear filter. Full-screen tints and fills among them (the pause grey, the fade out) go to the stage, and the fills also fade the layer (`VitaUiFade`). `uilayer 0` in `debug/gpu.txt` turns it off. Drawn by the software renderer they keep the stage's screen.
+
 PIXEL PERFECT draws a stage 544 lines tall. Some backgrounds are a band made for 240 lines and wrapped past their end:
 Green Hill 1 showed its sky again under the lake, behind the player. `tallLayerFills` in `Scene.cpp` (2026-12-09) lists,
 per zone folder and layer (size and number of scroll infos), the rows that go on above the art and below it, and for
@@ -294,7 +298,11 @@ Dev hooks of the Vita build (polled twice a second, files in the data folder; th
 | `debug/shot.req` | next frame to `debug/shot.raw` (u16 w, u16 h, RGB565) and the scene/state to `debug/state.txt`; `tools/vita-shot.py DATA out.png` does it all |
 | `debug/scene.txt` | `category index`: load that scene (1 0 Green Hill 1, 3 0 Special Stage 1) |
 | `debug/ach.txt` | an achievement's id (`ACH_GHZ`): unlocked as the game does (notice, tab, trophy; it stays), as the 3DS's `SITE ACH` |
-| `debug/gpu.txt` | `gpu 0` / `record 0` / `gpu3d 1`: switch the renderer paths |
+| `debug/char.txt` | EXTRAS > CHARACTER (0 default, 1 Sonic, 2 Tails, 3 Knuckles, 4 Mighty, 5 Ray), EXTRAS on with it; not saved. `debug/state.txt` has the mode and player 1's character |
+| `debug/spawn.txt` | an object class (`ActClear`), optionally a slot and `1` to freeze the engine (`GameOver 16 1`: the game over as a death with no lives left): made at player 1 as the game makes it; a class the scene has not loaded is logged |
+| `debug/loadhold.txt` | a number of ms: every loading screen stays that much longer (Vita3K loads too fast to see it); delete it to stop |
+| `debug/uishot.req` | what is laid over the game (the SELECT menu, the loading screen; not in `shot.raw`) to `debug/uishot.raw` (u16 w, u16 h, RGBA rows), while the menu is open or during a `loadhold.txt` wait |
+| `debug/gpu.txt` | `gpu 0` / `record 0` / `gpu3d 1`: switch the renderer paths; `uilayer 0`: no UI layer (the in-stage menus drawn at the stage's size, as before) |
 | `debug/cmds.req` | the next recorded frame's command list to `debug/cmds.txt` |
 | `debug/input.txt` | hex `KEYMASK_*` held while the file exists (`tools/vita-input.sh DATA MASK [SECONDS]`) |
 

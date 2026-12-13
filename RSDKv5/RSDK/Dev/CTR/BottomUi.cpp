@@ -498,7 +498,7 @@ static int ShownTabs(int out[TAB_MAX])
     int n = 0;
     for (int i = 0; i < TAB_MAX; ++i)
         if (TabShown(kTabs[i]))
-            out[n++] = kTabs[i];
+            n++, out ? (void)(out[n - 1] = kTabs[i]) : (void)0;
     return n;
 }
 
@@ -706,6 +706,44 @@ static void DrawTabIcon(int tab, float cx, float cy, u32 col, float z)
     }
 }
 
+// The clock, the Wi-Fi bars and the battery are one button (from sStatusX to the right end of the tab bar): it opens a
+// small menu under them (sStatusOpen) with extra actions; for now TURN SCREEN OFF (Port::bottomOff). The bulb (9x13,
+// in runs) is that action's icon, and what the black screen keeps.
+static float sStatusX = W - 90;
+static bool sStatusOpen;
+enum { STATUS_MENU_W = 150, STATUS_ROW_H = 26, STATUS_HIT = 700 };
+// The screen-off line's "pop" (DrawOff): its pieces scaled by (sx, sy) around (gx, gy) while it wobbles
+static struct {
+    bool on;
+    float gx, gy, sx, sy;
+} sPopXf;
+static void XfRect(float x, float y, float z, float w, float h, u32 col)
+{
+    if (sPopXf.on) {
+        x = sPopXf.gx + (x - sPopXf.gx) * sPopXf.sx, w *= sPopXf.sx;
+        y = sPopXf.gy + (y - sPopXf.gy) * sPopXf.sy, h *= sPopXf.sy;
+    }
+    C2D_DrawRectSolid(x, y, z, w, h, col);
+}
+
+static void DrawBulb(float cx, float cy, u32 col, float z)
+{
+    static const char *const kBulb[13] = { "..XXXXX..", ".XX...XX.", "XX.....XX", "X.......X", "X.......X", "XX.....XX", ".XX...XX.",
+                                           "..XX.XX..", "...X.X...", "...XXX...", "...XXX...", "...XXX...", "....X...." };
+    for (int r = 0; r < 13; ++r)
+        for (int c = 0; c < 9;) {
+            if (kBulb[r][c] != 'X') {
+                ++c;
+                continue;
+            }
+            int e = c;
+            while (e < 9 && kBulb[r][e] == 'X')
+                ++e;
+            XfRect(cx - 4 + c, cy - 6 + r, z, e - c, 1, col);
+            c = e;
+        }
+}
+
 static void DrawTabBar()
 {
     C2D_DrawRectSolid(0, 0, 0.7f, W, HEADER_H, T().slant ? Rgb(0, 0, 0) : T().bg);
@@ -781,6 +819,136 @@ static void DrawTabBar()
     // The system font's digits start ~0.3 of its scale's line below the text's y and are ~0.79 of it tall at 0.5:
     // scaled so they are bh tall, moved up by that offset
     Text(clock, wx - 6, by - 3.8f, 0.63f, T().clock, C2D_AlignRight, 0.75f);
+    // Where the status button starts (the clock's width: its digits differ); lit while its menu is open
+    C2D_Text ct;
+    C2D_TextParse(&ct, sTextBuf, clock);
+    float cw = 0, ch = 0;
+    C2D_TextGetDimensions(&ct, 0.63f, 0.63f, &cw, &ch);
+    sStatusX = wx - 6 - cw - 4;
+    if (sStatusOpen)
+        C2D_DrawRectSolid(sStatusX, 1, 0.715f, W - sStatusX, HEADER_H - 3, MixC(T().battery, T().slant ? Rgb(0, 0, 0) : T().bg, 0.8f));
+}
+
+static void StatusMenuRect(float *x, float *y, float *w, float *h)
+{
+    *w = STATUS_MENU_W, *h = STATUS_ROW_H + 4;
+    *x = W - *w - 2, *y = HEADER_H + 1;
+}
+
+// The status button's menu: the rows under the clock, as THEME's dropdown
+static void DrawStatusMenu()
+{
+    if (!sStatusOpen)
+        return;
+    float x, y, w, h;
+    StatusMenuRect(&x, &y, &w, &h);
+    C2D_DrawRectSolid(0, HEADER_H, 0.86f, W, H - HEADER_H, C2D_Color32(0, 0, 0, 90));
+    if (T().slant) {
+        C2D_DrawRectSolid(x - 2, y - 2, 0.87f, w + 4, h + 4, T().noteEdge);
+        C2D_DrawRectSolid(x, y, 0.875f, w, h, Rgb(0, 0, 0));
+    }
+    else { // (the panel's fill lets the cells show through: the page's colour under it)
+        C2D_DrawRectSolid(x - 1, y - 1, 0.865f, w + 2, h + 2, T().bg);
+        Panel(x - 1, y - 1, 0.87f, w + 2, h + 2, T().popEdge, T().popFill, 1);
+    }
+    const float ry = y + 2;
+    if (sPressed == STATUS_HIT)
+        C2D_DrawRectSolid(x + 2, ry, 0.88f, w - 4, STATUS_ROW_H, T().slant ? T().pressEdge : T().pressFill);
+    const u32 col = T().slant ? Rgb(255, 255, 255) : T().text;
+    DrawBulb(x + 14, ry + STATUS_ROW_H / 2.0f, col, 0.89f);
+    Text(Tr("TURN SCREEN OFF"), x + 26, ry + 6, 0.45f, col, 0, 0.89f);
+}
+
+// The screen off: the bulb that turns it on again (only a touch on it, with a margin: not by chance)
+enum { OFF_BULB_X = W - 22, OFF_BULB_Y = H - 16, OFF_BULB_HIT = 18 };
+
+// Turning the screen on or off: a circular wipe from the touch (on: the page shows inside a growing circle; off: the
+// circle shrinks to the touch and leaves black), then, off, the line pops up after a moment, wobbling as a jelly.
+enum { WIPE_MS = 380, POP_DELAY_MS = 450, POP_MS = 700 };
+static struct {
+    bool active, on;
+    float cx, cy;
+    u64 start;
+} sWipe;
+static u64 sPopStart; // 0: the line is shown still (a load's black, the boot)
+static float MsSince(u64 t) { return (svcGetSystemTick() - t) * 1000.0f / SYSCLOCK_ARM11; }
+
+// Black outside the circle of the wipe's radius now, in 2-pixel rows (citro2d has no masks): over everything drawn
+static void DrawWipeMask()
+{
+    if (!sWipe.active)
+        return;
+    float k = MsSince(sWipe.start) / WIPE_MS;
+    k       = k > 1 ? 1 : k;
+    k       = sWipe.on ? 1 - (1 - k) * (1 - k) * (1 - k) : (1 - k) * (1 - k) * (1 - k); // eased, out and in
+    const float fx = sWipe.cx > W / 2 ? sWipe.cx : W - sWipe.cx, fy = sWipe.cy > H / 2 ? sWipe.cy : H - sWipe.cy;
+    const float r = sqrtf(fx * fx + fy * fy) * k + 1;
+    const u32 black = Rgb(0, 0, 0);
+    for (int y = 0; y < H; y += 2) {
+        const float dy = y + 1 - sWipe.cy;
+        if (fabsf(dy) >= r) {
+            C2D_DrawRectSolid(0, y, 0.99f, W, 2, black);
+            continue;
+        }
+        const float half = sqrtf(r * r - dy * dy), x0 = sWipe.cx - half, x1 = sWipe.cx + half;
+        if (x0 > 0)
+            C2D_DrawRectSolid(0, y, 0.99f, x0, 2, black);
+        if (x1 < W)
+            C2D_DrawRectSolid(x1, y, 0.99f, W - x1, 2, black);
+    }
+}
+
+// The pop's scale now: nothing before its delay, then out from 0 past 1 and back, x and y wobbling against each other
+static bool PopScale(float *sx, float *sy)
+{
+    *sx = *sy = 1;
+    if (!sPopStart)
+        return true;
+    const float ms = MsSince(sPopStart) - POP_DELAY_MS;
+    if (ms < 0)
+        return false;
+    const float t = ms / POP_MS;
+    if (t >= 1)
+        return true;
+    const float grow = t < 0.18f ? t / 0.18f : 1, s = 1 - (1 - grow) * (1 - grow); // up fast
+    const float wob  = 0.32f * expf(-5.5f * t) * sinf(t * 26);
+    *sx = s * (1 + wob), *sy = s * (1 - wob);
+    return true;
+}
+static void DrawBootTop();
+static void DrawOff(bool bootTop = false)
+{
+    C2D_TextBufClear(sTextBuf);
+    C3D_FrameBegin(0);
+    C2D_Prepare();
+    C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_SRC_ALPHA, GPU_ONE_MINUS_SRC_ALPHA, GPU_SRC_ALPHA, GPU_ONE_MINUS_SRC_ALPHA);
+    C2D_TargetClear(sTarget, Rgb(0, 0, 0));
+    C2D_SceneBegin(sTarget);
+    sShear.on = false;
+    // At the bottom right, far from the game above: the bulb, a small arrow pointing at it and the line before them
+    // (popping up after the wipe: all of it scaled around its middle)
+    const u32 faint = Rgb(70, 70, 70);
+    const float cx = OFF_BULB_X, cy = OFF_BULB_Y;
+    float sx, sy;
+    if (PopScale(&sx, &sy)) {
+        C2D_Text txt;
+        C2D_TextParse(&txt, sTextBuf, Tr("TOUCH TO TURN ON"));
+        C2D_TextOptimize(&txt);
+        float tw = 0, th = 0;
+        C2D_TextGetDimensions(&txt, 0.4f, 0.4f, &tw, &th);
+        sPopXf = { true, (cx + 5 + cx - 23 - tw) / 2, cy, sx, sy };
+        DrawBulb(cx, cy, faint, 0.5f);
+        for (int i = 0; i < 4; ++i) // the arrow's head, then its shaft
+            XfRect(cx - 13 + i, cy - 3 + i, 0.5f, 1, 7 - 2 * i, faint);
+        XfRect(cx - 19, cy, 0.5f, 6, 1, faint);
+        const float tx = sPopXf.gx + (cx - 23 - tw - sPopXf.gx) * sx, ty = sPopXf.gy + (cy - 6 - sPopXf.gy) * sy;
+        if (sx > 0.05f && sy > 0.05f)
+            C2D_DrawText(&txt, C2D_WithColor, tx, ty, 0.5f, 0.4f * sx, 0.4f * sy, faint);
+        sPopXf.on = false;
+    }
+    if (bootTop) // the boot's load: the top screen's colour all the same
+        DrawBootTop();
+    C3D_FrameEnd(0);
 }
 
 // ---------------------------------------------------------------- GAME tab
@@ -1026,6 +1194,59 @@ static void LoadEmeraldArt()
     sEmeraldReady = true;
 }
 
+// OPTIONS > LOADING: ICON's spinning ball, UIWaitSpinner's animation (UI/WaitSpinner.bin animation 0, on UI/UI.gif),
+// copied at boot as the emeralds: its frames, their durations and the animation's speed (the engine's ProcessAnimation:
+// the timer goes up by the speed every game frame, the frame changes when it passes the duration).
+enum { SPIN_FRAMES = 8, SPIN_TEX_W = 128, SPIN_TEX_H = 16 };
+static ArtFrame sSpin[SPIN_FRAMES];
+static C3D_Tex sSpinTex;
+static int sSpinCount, sSpinSpeed, sSpinDur[SPIN_FRAMES];
+
+static void PutTexel(u16 *tex, int texW, u32 tx, u32 ty, uint16 c); // (the menu letters' texture, below)
+
+static void LoadSpinnerArt()
+{
+    const uint16 id = LoadSpriteAnimation("UI/WaitSpinner.bin", SCOPE_STAGE);
+    static uint16 pal[256];
+    if (id >= SPRFILE_COUNT || !SheetPalette("UI/WaitSpinner.bin", pal))
+        return;
+    const SpriteAnimation &sa = spriteAnimationList[id];
+    if (!sa.animations || !sa.frames || sa.animCount < 1 || sa.animations[0].frameCount < 1 || sa.animations[0].animationSpeed <= 0)
+        return;
+    const int count = sa.animations[0].frameCount < SPIN_FRAMES ? sa.animations[0].frameCount : SPIN_FRAMES;
+    if (!C3D_TexInit(&sSpinTex, SPIN_TEX_W, SPIN_TEX_H, GPU_RGBA5551))
+        return;
+    u16 *tex = (u16 *)sSpinTex.data;
+    memset(tex, 0, SPIN_TEX_W * SPIN_TEX_H * 2);
+    int sx = 0;
+    for (int i = 0; i < count; ++i) {
+        const SpriteFrame &f   = sa.frames[sa.animations[0].frameListOffset + i];
+        const GFXSurface &surf = gfxSurface[f.sheetID];
+        if (!surf.pixels || f.width <= 0 || f.height <= 0 || f.height > SPIN_TEX_H || sx + f.width > SPIN_TEX_W ||
+            f.sprX + f.width > surf.width || f.sprY + f.height > surf.height) {
+            C3D_TexDelete(&sSpinTex);
+            return;
+        }
+        for (int y = 0; y < f.height; ++y)
+            for (int x = 0; x < f.width; ++x) {
+                const uint8 index = surf.pixels[(f.sprY + y) * surf.width + f.sprX + x];
+                if (index)
+                    PutTexel(tex, SPIN_TEX_W, sx + x, y, pal[index]);
+            }
+        ArtFrame &a  = sSpin[i];
+        a.w = f.width, a.h = f.height, a.px = f.pivotX, a.py = f.pivotY;
+        a.sub        = { (u16)f.width, (u16)f.height, sx / (float)SPIN_TEX_W, 1, (sx + f.width) / (float)SPIN_TEX_W, 1 - f.height / (float)SPIN_TEX_H };
+        a.img.tex    = &sSpinTex;
+        a.img.subtex = &a.sub;
+        sSpinDur[i]  = f.duration;
+        sx += f.width + 1;
+    }
+    C3D_TexFlush(&sSpinTex);
+    C3D_TexSetFilter(&sSpinTex, GPU_NEAREST, GPU_NEAREST);
+    sSpinSpeed = sa.animations[0].animationSpeed;
+    sSpinCount = count;
+}
+
 // ---------------------------------------------------------------- the game's menu letters and art (THEME MANIA MENU)
 // As the Vita's: the small font of the menus' info labels (UI/SmallFont.bin) and UI/UIElements.bin's small, medium and
 // slim capitals, its heading bar (UIHeading) and arrows, and UI/HeadingsEN.bin's OPTIONS and EXTRAS, copied at boot
@@ -1190,6 +1411,9 @@ static void LoadGameFont()
     if (vram) {
         GSPGPU_FlushDataCache(sGlyphPixels, bytes);
         C3D_SyncTextureCopy((u32 *)sGlyphPixels, 0, (u32 *)sGlyphTex.data, 0, bytes, 8); // a plain copy (CopyToVram)
+        // It may still be reading the buffer on return: freed at once, LoadAchIcons got the same memory and cleared it
+        // before the copy was done, and the production builds (no log write in between) had no letters (v0.5.5-v0.5.6)
+        C3DPresent::StagingWait();
         linearFree(sGlyphPixels);
     }
     else
@@ -1246,6 +1470,7 @@ static void LoadAchIcons()
     if (vram) {
         GSPGPU_FlushDataCache(tex, bytes);
         C3D_SyncTextureCopy((u32 *)tex, 0, (u32 *)sAchTex.data, 0, bytes, 8);
+        C3DPresent::StagingWait(); // the copy may still be reading `tex` (LoadGameFont)
         linearFree(tex);
     }
     else
@@ -1311,7 +1536,17 @@ static float GameTextW(const char *s, int set, float scale = 1)
 }
 
 // `s` in the game's letters, centred on cy (the letters' pivots), from x (or centred on it, or ending at it)
-static float GameText(const char *s, float x, float cy, int set, u32 col, u32 align = 0, float z = 0.5f, float scale = 1)
+static float GameText(const char *s, float x, float cy, int set, u32 col, u32 align = 0, float z = 0.5f, float scale = 1);
+
+// A row's name from x, made smaller when it would reach `right` (its value and the value's arrows; long names in some
+// languages, PROFUNDIDAD 3D)
+static void GameTextFit(const char *s, float x, float right, float cy, int set, u32 col, float z)
+{
+    const float w = GameTextW(s, set), room = right - x;
+    GameText(s, x, cy, set, col, 0, z, w > room && w > 0 ? (room / w < 0.6f ? 0.6f : room / w) : 1);
+}
+
+static float GameText(const char *s, float x, float cy, int set, u32 col, u32 align, float z, float scale)
 {
     const float w = GameTextW(s, set, scale);
     if (align & C2D_AlignCenter)
@@ -1352,9 +1587,10 @@ void BottomUi::LoadArtAtBoot()
     LoadSpriteAnimation("Global/ItemBox.bin", SCOPE_GLOBAL);
     LoadArt(globalPalette[0]); // no scene has set the palette yet: the game config's global rows, where the HUD's are
     LoadEmeraldArt();
+    LoadSpinnerArt();
     LoadGameFont();
     LoadAchIcons();
-    DEV_LOG("hud art at boot: %s, emeralds %s", sArtReady ? "ready" : "NOT READY", sEmeraldReady ? "ready" : "NOT READY");
+    DEV_LOG("hud art at boot: %s, emeralds %s, spinner %d frames", sArtReady ? "ready" : "NOT READY", sEmeraldReady ? "ready" : "NOT READY", sSpinCount);
 }
 
 // Frame `id` drawn as the game does at (x, y): its pivot from there, `s` times its size.
@@ -1666,7 +1902,7 @@ static void DrawGameTab()
 
 // ---------------------------------------------------------------- OPTIONS tab
 
-enum { OPT_FRAMES, OPT_FPS, OPT_HUD, OPT_THEME, OPT_DEPTH, OPT_PLUS, OPT_CAMERA, OPT_EXTRAS, OPT_VIDEOS, OPT_ACCENT, OPT_COUNT }; // the renderer is DEBUG's; the language the game's
+enum { OPT_FRAMES, OPT_FPS, OPT_DEPTH, OPT_CAMERA, OPT_HUD, OPT_LOADING, OPT_THEME, OPT_PLUS, OPT_EXTRAS, OPT_VIDEOS, OPT_ACCENT, OPT_COUNT }; // the renderer is DEBUG's; the language the game's
 enum { OPT_W = 150, OPT_H = 30, OPT_PITCH = 34 };
 // THEME opens a list over the page (the dropdown); its rows are hits OPT_LIST + i, a touch elsewhere OPT_LIST_OUT.
 enum { OPT_LIST = 100, OPT_LIST_OUT = 99, LIST_ROW_H = 22 };
@@ -1678,7 +1914,7 @@ static void SlotRect(int i, float *x, float *y)
     *x = 8 + (i % 2) * 154;
     *y = HEADER_H + 8 + (i / 2) * OPT_PITCH;
 }
-static const unsigned char kOptSlot[OPT_COUNT] = { 0, 1, 2, 4, 3, 6, 7, 8, 9, 5 };
+static const unsigned char kOptSlot[OPT_COUNT] = { 0, 1, 2, 3, 4, 5, 6, 8, 9, 10, 7 };
 static void OptRect(int i, float *x, float *y) { SlotRect(kOptSlot[i], x, y); }
 
 // FRAMES OFF: a warning sign at the right end of the FRAMES cell, its own hit (it explains, the rest of the cell
@@ -1808,6 +2044,10 @@ static void OptValue(int i, char *o, unsigned cap, u32 *col)
             snprintf(o, cap, "%s", Tr(Port::cameraAhead ? "AHEAD" : "CLASSIC"));
             *col = Port::cameraAhead ? good : dim;
             break;
+        case OPT_LOADING:
+            snprintf(o, cap, "%s", Tr(Port::loadIcon ? "ICON" : "BAR"));
+            *col = Port::loadIcon ? good : dim;
+            break;
         case OPT_VIDEOS: { // converted / all (VideoFiles.cpp)
             const int n = VideoFiles::Converted(), all = VideoFiles::Count();
             snprintf(o, cap, "%d/%d", n, all);
@@ -1821,16 +2061,17 @@ static void OptValue(int i, char *o, unsigned cap, u32 *col)
     }
 }
 
-static const char *const kOptName[OPT_COUNT] = { "FRAMES", "SHOW FPS", "TOP HUD", "THEME", "3D DEPTH", "PLUS", "CAMERA", "EXTRAS", "VIDEOS", "ACCENT" };
+static const char *const kOptName[OPT_COUNT] = { "FRAMES", "SHOW FPS", "3D DEPTH", "CAMERA", "TOP HUD", "LOADING", "THEME", "PLUS", "EXTRAS", "VIDEOS", "ACCENT" };
 static const char *const kOptHelp[OPT_COUNT] = {
     "AUTO SKIPS A LATE PICTURE TO KEEP THE SPEED, 30 FPS DRAWS EVERY OTHER ONE, OFF DRAWS THEM ALL (THE GAME SLOWS DOWN IF IT CANNOT KEEP UP)",
     "FRAME RATE ON THE TOP SCREEN: L LOGIC, R RENDER (MS)",
-    "AUTO HIDES THE GAME'S HUD WHILE THE GAME TAB SHOWS IT",
-    "THE COLOURS OF THIS SCREEN",
     "HOW STRONG THE 3D EFFECT IS WITH THE SLIDER UP. 100 % IS THE DEFAULT; LOWER IS SOFTER, HIGHER IS STRONGER",
-    "MIGHTY, RAY AND ENCORE MODE, ONLY IF YOU OWN SONIC MANIA PLUS. IT CHANGES AT THE NEXT START",
     "AHEAD MOVES THE VIEW AHEAD OF THE PLAYER AT HIGH SPEED AND BACK WHEN SLOWING DOWN",
-    "A TAB WITH IMMORTAL, AIR JUMP AND A STAGE SELECT",
+    "AUTO HIDES THE GAME'S HUD WHILE THE GAME TAB SHOWS IT",
+    "BAR: A BOX WITH WHAT IS LOADING AND A PROGRESS BAR ON THIS SCREEN. ICON: ONLY THE GAME'S OWN SPINNING BALL ON THE TOP SCREEN, AS THE ORIGINAL",
+    "THE COLOURS OF THIS SCREEN",
+    "MIGHTY, RAY AND ENCORE MODE, ONLY IF YOU OWN SONIC MANIA PLUS. IT CHANGES AT THE NEXT START",
+    "A TAB WITH IMMORTAL, AIR JUMP, A CHARACTER CHOICE AND A STAGE SELECT",
     "HOW MANY OF THE INTRO AND ENDING VIDEOS ARE CONVERTED FOR THE 3DS. THEY ARE CONVERTED ON A PC: SEE THE README",
     "THE COLOURS OF THE CLASSIC THEME",
 };
@@ -1929,6 +2170,7 @@ static void TapOption(int i)
             break;
         case OPT_CAMERA: Port::cameraAhead = !Port::cameraAhead; break;
         case OPT_VIDEOS: ExplainVideos(); break;
+        case OPT_LOADING: Port::loadIcon = !Port::loadIcon; break;
         default: Port::plus = !Port::plus; break; // OPT_PLUS
     }
     sLastOpt = i;
@@ -1964,9 +2206,8 @@ static void DrawOptionsTab()
         if (i == OPT_FRAMES && FramesWarning()) // the sign, which opens what OFF means
             DrawWarningSign(x + OPT_W - INFO_W - WARN_W / 2.0f, y + OPT_H / 2.0f, sPressed == OPT_WARN, 0.34f);
     }
-    // What an option does is behind its i (the information box); the name and version under the options
-    Text("SONIC MANIA 3DS", W / 2.0f, H - 30, 0.45f, T().footer, C2D_AlignCenter);
-    Text("V" PORT_VERSION_LABEL, W / 2.0f, H - 17, 0.4f, T().footer, C2D_AlignCenter);
+    // What an option does is behind its i (the information box). (The name and version that were under the options
+    // made room for the sixth row: UPDATES has the version.)
     if (sThemeOpen)
         DrawThemeList();
 }
@@ -3229,15 +3470,24 @@ static int PickInput(u32 held, u32 down, const touchPosition &t)
 
 // ---------------------------------------------------------------- EXTRAS tab
 
-// OPTIONS > EXTRAS on: IMMORTAL and AIR JUMP (switches, saved while EXTRAS is on) and STAGES, which opens
-// the list above over this tab. The cells are the OPTIONS tab's; under them, what the last one touched does.
-enum { EXT_IMMORTAL, EXT_AIRJUMP, EXT_STAGES, EXT_COUNT };
-static const char *const kExtName[EXT_COUNT] = { "IMMORTAL", "AIR JUMP", "STAGES" };
+// OPTIONS > EXTRAS on: IMMORTAL and AIR JUMP (switches), CHARACTER (a choice; all saved while EXTRAS is on) and STAGES,
+// which opens the list above over this tab. The cells are the OPTIONS tab's; under them, what the last one touched does.
+enum { EXT_IMMORTAL, EXT_AIRJUMP, EXT_CHARACTER, EXT_STAGES, EXT_COUNT };
+static const char *const kExtName[EXT_COUNT] = { "IMMORTAL", "AIR JUMP", "CHARACTER", "STAGES" };
 static const char *const kExtHelp[EXT_COUNT] = {
     "ENEMIES AND SPIKES DO NOT HURT, AND THERE IS NO DROWNING OR CRUSHING. PITS STILL KILL",
     "HOLD Y IN THE AIR TO KEEP RISING",
+    "MANIA MODE: PLAYER 1 BECOMES THIS CHARACTER AT ONCE IN A STAGE, OR FROM THE NEXT STAGE ON. DEFAULT: THE SAVE'S OWN",
     "GO STRAIGHT TO ANY STAGE OF THE GAME",
 };
+static const char *const kCharName[Port::CHAR_COUNT] = { "DEFAULT", "SONIC", "TAILS", "KNUCKLES", "MIGHTY", "RAY" };
+// EXTRAS > CHARACTER's choices: Mighty and Ray with Plus only
+static int CharCount() { return Port::plus ? Port::CHAR_COUNT : Port::CHAR_MIGHTY; }
+static const char *ExtValue(int i, bool *on)
+{
+    *on = i == EXT_IMMORTAL ? Port::immortal : i == EXT_AIRJUMP ? Port::airJump : i == EXT_CHARACTER ? Port::character != Port::CHAR_DEFAULT : false;
+    return i == EXT_STAGES ? "OPEN" : i == EXT_CHARACTER ? kCharName[Port::character] : *on ? "ON" : "OFF";
+}
 static int sLastExt = -1;
 
 static void DrawExtrasTab()
@@ -3251,8 +3501,8 @@ static void DrawExtrasTab()
         Panel(x, y, 0.3f, OPT_W, OPT_H, pressed ? T().pressEdge : CellEdge(tint), pressed ? T().pressFill : CellFill(tint), 1);
         if (!T().cut)
             C2D_DrawRectSolid(x + 1, y + 1, 0.32f, 148, 1, CellLine(tint));
-        const bool on   = i == EXT_IMMORTAL ? Port::immortal : i == EXT_AIRJUMP ? Port::airJump : false;
-        const char *val = i == EXT_STAGES ? "OPEN" : on ? "ON" : "OFF";
+        bool on;
+        const char *val = ExtValue(i, &on);
         Text(Tr(kExtName[i]), x + 7, y + 3, 0.42f, T().text, 0, 0.33f);
         Text(Tr(val), x + 7, y + 15, 0.5f, i == EXT_STAGES ? T().accent : on ? good : dim, 0, 0.33f);
     }
@@ -3277,6 +3527,7 @@ static void ExtrasTap(int i)
     switch (i) {
         case EXT_IMMORTAL: Port::immortal = !Port::immortal; break;
         case EXT_AIRJUMP: Port::airJump = !Port::airJump; break;
+        case EXT_CHARACTER: Port::character = (Port::character + 1) % CharCount(); break;
         case EXT_STAGES:
             sPick       = 1;
             sPickScroll = 0;
@@ -3291,8 +3542,10 @@ static void ExtrasTap(int i)
 // The game's OPTIONS menu as the Vita's THEME MANIA draws it, at the game's own scale: UIHeading's bar with the page's
 // heading, a column of wide slanted black rows (the name in the slim letters at the left, the value in the small
 // capitals in the right quarter, between the game's arrows on the chosen row), the chosen row's colour behind it and
-// UIInfoLabel at the bottom with what it does. A tap chooses a row; on the chosen row a tap changes it (its left arrow:
-// back), a drag scrolls the rows. OPTIONS and EXTRAS (not its STAGES list).
+// UIInfoLabel at the bottom with what it does. The chosen row stays in the middle slot and the rows move under it: a
+// tap on another row brings it there, a drag or the arrows move the rows and choose the one that comes to the middle;
+// on the chosen row a tap changes it (its left arrow: back). A list that fits does not move. OPTIONS and EXTRAS (not
+// its STAGES list).
 
 static bool ManiaList() { return T().slant && sGameFont; }
 
@@ -3364,15 +3617,16 @@ static void MlItem(int src, int r, ManiaItem *it)
         return;
     }
     if (src == MSRC_EXTRAS) {
-        const bool on = r == EXT_IMMORTAL ? Port::immortal : r == EXT_AIRJUMP ? Port::airJump : false;
-        it->name      = Tr(kExtName[r]);
-        it->help      = Tr(kExtHelp[r]);
-        it->count     = r == EXT_STAGES ? 0 : 2;
+        bool on;
+        const char *val = ExtValue(r, &on);
+        it->name        = Tr(kExtName[r]);
+        it->help        = Tr(kExtHelp[r]);
+        it->count       = r == EXT_STAGES ? 0 : r == EXT_CHARACTER ? CharCount() : 2;
         if (r != EXT_STAGES)
-            snprintf(it->value, sizeof(it->value), "%s", Tr(on ? "ON" : "OFF"));
+            snprintf(it->value, sizeof(it->value), "%s", Tr(val));
         return;
     }
-    static const int kCount[OPT_COUNT] = { 3, 5, 3, UI_THEME_COUNT, 5, 2, 2, 2, 0, ACCENT_COUNT };
+    static const int kCount[OPT_COUNT] = { 3, 5, 5, 2, 3, 2, UI_THEME_COUNT, 2, 2, 0, ACCENT_COUNT };
     u32 col;
     it->name  = Tr(kOptName[r]);
     it->help  = Tr(kOptHelp[r]);
@@ -3392,7 +3646,10 @@ static void MlStep(int src, int r, int dir)
         return;
     }
     if (src == MSRC_EXTRAS) {
-        ExtrasTap(r);
+        if (r == EXT_CHARACTER && dir < 0) // back: the previous character
+            Port::character = (Port::character + CharCount() - 1) % CharCount(), sLastExt = r;
+        else
+            ExtrasTap(r);
         return;
     }
     if (r == OPT_THEME) {
@@ -3540,8 +3797,10 @@ static float DrawManiaLabel(const char *text, bool measureOnly, float py = 0)
     return bh;
 }
 
-// The rows' layout: as many as fit above the label (and the arrow under them)
-static void MlLayout(int src, bool showChosen = false)
+// The rows' layout: as many as fit above the label (and the arrow under them); the first one shown follows the chosen
+// one, in the middle slot (above the first row or under the last one the slots are empty)
+static int MlMiddle() { return (sMlVisible - 1) / 2; }
+static void MlLayout(int src)
 {
     ManiaItem it;
     MlItem(src, sMlSel[src], &it);
@@ -3552,15 +3811,16 @@ static void MlLayout(int src, bool showChosen = false)
     int fit          = (int)((room - L.top + (L.step - L.row)) / L.step);
     sMlVisible           = fit < 1 ? 1 : fit;
     const int n          = MlCount(src);
-    int &scroll          = sMlScroll[src];
-    if (showChosen && sMlSel[src] < scroll)
-        scroll = sMlSel[src];
-    if (showChosen && sMlSel[src] >= scroll + sMlVisible)
-        scroll = sMlSel[src] - sMlVisible + 1;
-    if (scroll > n - sMlVisible)
-        scroll = n > sMlVisible ? n - sMlVisible : 0;
-    if (scroll < 0)
-        scroll = 0;
+    if (sMlSel[src] >= n)
+        sMlSel[src] = n ? n - 1 : 0;
+    sMlScroll[src] = n <= sMlVisible ? 0 : sMlSel[src] - MlMiddle();
+}
+
+// Slots drawn (all of them while the list moves) and whether rows are hidden above / below
+static int MlShown(int src)
+{
+    const int n = MlCount(src);
+    return n <= sMlVisible ? n : sMlVisible;
 }
 
 // The value's centre and width on row k (MANIA: in the right quarter; PAUSE: at the right end, the arrow after it)
@@ -3707,8 +3967,10 @@ static void DrawDiagList(int src, float clipTop, float clipBottom)
             if (on)
                 DrawMenuArt(MART_ARROW + 1, right - 4 + ShearDx(right - 4, cy), cy, 0.33f);
         }
-        else
-            GameText(it.name, tx, cy, GS_SLIM, kMlText, 0, 0.32f);
+        else { // (the room up to the value, its arrows always counted: the name keeps its size when chosen)
+            const float vw = it.value[0] ? GameTextW(it.value, GS_LETTERS) : 0, vcx = x + DG_W * 3 / 4.0f;
+            GameTextFit(it.name, tx, vcx - vw / 2 - (it.count >= 2 ? 16 : 0) - 6, cy, GS_SLIM, kMlText, 0.32f);
+        }
         if (!sys && (it.value[0] || on)) {
             const float vw = it.value[0] ? GameTextW(it.value, GS_LETTERS) : 0, vcx = x + DG_W * 3 / 4.0f;
             if (it.value[0])
@@ -3789,10 +4051,12 @@ static void DrawManiaList()
     else
         DrawManiaHeading(src == MSRC_EXTRAS ? 1 : 0);
     MlLayout(src);
-    const int scroll = sMlScroll[src], shown = n - scroll < sMlVisible ? n - scroll : sMlVisible;
+    const int scroll = sMlScroll[src], shown = MlShown(src);
     const float lean = SlantLean(L.row);
     for (int k = 0; k < shown; ++k) {
         const int r = scroll + k;
+        if (r < 0 || r >= n)
+            continue;
         ManiaItem it;
         MlItem(src, r, &it);
         const bool on = r == sMlSel[src], pressed = sPressed == ML_HIT + r;
@@ -3801,9 +4065,10 @@ static void DrawManiaList()
             SlantShape(x - 2, y - 2, L.w, L.row, lean, pressed ? Hex(0xE0B0E0) : MlPulse(), 0.3f);
         SlantShape(x, y, L.w, L.row, lean, Rgb(0, 0, 0), 0.31f);
         sShear = { true, x, y, L.w, L.row, lean };
-        GameText(it.name, x + lean / 2 + 8, cy, L.nameSet, on ? kMlText : MlDim(), 0, 0.32f);
         float vcx, vw;
         MlValueSpan(it, k, &vcx, &vw);
+        GameTextFit(it.name, x + lean / 2 + 8, (it.value[0] ? vcx - vw / 2 : x + L.w) - (it.count >= 2 ? 16 : 0) - 6, cy, L.nameSet,
+                    on ? kMlText : MlDim(), 0.32f);
         if (it.value[0])
             GameText(it.value, vcx, cy, GS_LETTERS, on ? MlAccent() : MixC(MlAccent(), T().bg, 0.25f), C2D_AlignCenter, 0.32f);
         if (on && it.count >= 2) {
@@ -3829,14 +4094,14 @@ static void DrawManiaList()
 static int MlHitAt(int src, int px, int py)
 {
     const MlLook L = Look();
-    const int n = MlCount(src), scroll = sMlScroll[src], shown = n - scroll < sMlVisible ? n - scroll : sMlVisible;
+    const int n = MlCount(src), scroll = sMlScroll[src], shown = MlShown(src);
     const float bottom = L.top + shown * L.step - (L.step - L.row), ax = L.x + L.w / 2.0f - (shown - 1) * L.stair / 2;
     if (scroll > 0 && Inside(px, py, ax - 30, L.top - 2 * ML_ARROW_GAP - 8, 60, 2 * ML_ARROW_GAP + 6))
         return ML_UP;
     if (scroll + shown < n && Inside(px, py, ax - 30, bottom, 60, 2 * ML_ARROW_GAP + 10))
         return ML_DOWN;
     for (int k = 0; k < shown; ++k)
-        if (Inside(px, py, RowX(L, k) - L.row / 2.0f, L.top + k * L.step - 2, L.w + L.row, L.row + 4))
+        if (scroll + k >= 0 && scroll + k < n && Inside(px, py, RowX(L, k) - L.row / 2.0f, L.top + k * L.step - 2, L.w + L.row, L.row + 4))
             return ML_HIT + scroll + k;
     return -1;
 }
@@ -3903,7 +4168,7 @@ static int ManiaInput(u32 held, u32 down, const touchPosition &t)
     if (down & KEY_TOUCH) {
         sMlTouchRow = MlHitAt(src, t.px, t.py);
         sMlTouchY = sMlTouchStart = t.py;
-        sMlTouchScroll            = sMlScroll[src];
+        sMlTouchScroll            = sMlSel[src]; // (what a drag moves from: the chosen row)
         sMlDragging               = false;
         sMlBack                   = false;
         if (sMlTouchRow >= ML_HIT && sMlTouchRow - ML_HIT == sMlSel[src]) { // on the chosen row's left arrow: back
@@ -3919,10 +4184,11 @@ static int ManiaInput(u32 held, u32 down, const touchPosition &t)
     if ((held & KEY_TOUCH) && sMlTouchY >= 0) {
         if (abs(t.py - sMlTouchStart) > 6 && sMlTouchRow >= ML_HIT)
             sMlDragging = true;
-        if (sMlDragging) {
-            const int to = sMlTouchScroll + (int)((sMlTouchStart - t.py) / Look().step);
-            if (to != sMlScroll[src]) {
-                sMlScroll[src] = to;
+        if (sMlDragging) { // the rows follow the finger; the one in the middle is chosen
+            int to = sMlTouchScroll + (int)((sMlTouchStart - t.py) / Look().step);
+            to     = to < 0 ? 0 : to > n - 1 ? n - 1 : to;
+            if (to != sMlSel[src]) {
+                sMlSel[src] = to;
                 MlLayout(src);
                 sDirty = true;
             }
@@ -3933,14 +4199,15 @@ static int ManiaInput(u32 held, u32 down, const touchPosition &t)
     if (!(held & KEY_TOUCH) && sMlTouchY >= 0) { // released: a tap acts
         const int hit = sMlDragging ? -1 : sMlTouchRow;
         if (hit == ML_UP || hit == ML_DOWN) {
-            sMlScroll[src] += hit == ML_UP ? -1 : 1;
+            sMlSel[src] += hit == ML_UP ? -1 : 1;
+            sMlSel[src] = sMlSel[src] < 0 ? 0 : sMlSel[src] > n - 1 ? n - 1 : sMlSel[src];
             MlLayout(src);
         }
         else if (hit >= ML_HIT && hit - ML_HIT < n) {
             const int r = hit - ML_HIT;
-            if (r != sMlSel[src]) {
+            if (r != sMlSel[src]) { // chosen: it moves to the middle
                 sMlSel[src] = r;
-                MlLayout(src, true); // its help may take more lines: the row stays in sight
+                MlLayout(src);
             }
             else
                 MlStep(src, r, sMlBack ? -1 : 1);
@@ -4100,6 +4367,7 @@ static void Draw()
         default: DrawGameTab(); break;
     }
     DrawTabBar();
+    DrawStatusMenu();
     DrawInfoBox();
     DrawRipple();
     DrawAchToast();
@@ -4133,6 +4401,7 @@ static void Draw()
             snprintf(val, sizeof(val), "...");
         Text(val, W / 2.0f, py + 3, 0.55f, Rgb(255, 255, 255), C2D_AlignCenter, 0.95f);
     }
+    DrawWipeMask();
 
     C3D_FrameEnd(0);
     sDrawTicks += svcGetSystemTick() - tDraw;
@@ -4275,6 +4544,7 @@ void BottomUi::DrawTopOverlaySoft(unsigned short *fb, int pitch)
 
 static struct {
     bool active, boot; // boot: the start of the game (the top screen gets a colour)
+    bool offDrawn;     // the screen off (Port::bottomOff): black drawn for this load
     char title[64], step[48], file[64];
     float lo, hi, progress;
     u64 start, lastDraw;
@@ -4359,10 +4629,97 @@ static void DrawLoadingDialog(float by, float bh)
     Text("SONIC MANIA 3DS", W / 2.0f, H - 18, 0.42f, Rgb(150, 150, 170), C2D_AlignCenter);
 }
 
+// OPTIONS > LOADING: ICON. Instead of the box, the game's spinning ball on the top screen where UIWaitSpinner draws it,
+// 24 pixels in from the bottom right corner (centred there), over the picture the game left there; the bottom screen
+// keeps what it showed. The top target still holds that picture, so only the ball is drawn into it. Its frames differ
+// in shape, so the target's rows under the ball (the target is the screen turned: a row of 8x8 tiles is 8 screen
+// columns) are copied out at the first draw of a load and put back before each next one, by the transfer engine,
+// queued ahead of the frame's drawing. Both eyes when the 3D is on. Not at boot (the ball is not copied yet).
+enum { SPIN_TILE_ROW = 240 * 8 * 2, SPIN_ROWS = 4 }; // bytes of one row of tiles (RGB565), rows kept per eye
+static u8 *sSpinSave;  // SPIN_ROWS rows of tiles for each eye (linear memory)
+static int sSpinRow0 = -1; // the first row kept for this load; -1: nothing kept yet
+static unsigned sSpinDrawn, sSpinBusy, sSpinLast = ~0u; // this load's ball draws, those skipped (GPU busy), the last frame
+
+// (the bottom screen off: always the ball, whatever LOADING says)
+static bool LoadIconShown() { return (Port::loadIcon || Port::bottomOff) && sSpinCount > 0 && !sLoad.boot && DEV_SW_GPUPRESENT && C3DPresent::Ready(); }
+
+static void DrawLoadingIcon()
+{
+    if (!sSpinSave && !(sSpinSave = (u8 *)linearAlloc(2 * SPIN_ROWS * SPIN_TILE_ROW)))
+        return;
+    if (!C3D_FrameBegin(C3D_FRAME_NONBLOCK)) { // the GPU still busy: next time
+        ++sSpinBusy;
+        return;
+    }
+    // the frame the game would show now: game frames since the load began, times the speed, through the durations
+    int total = 0;
+    for (int i = 0; i < sSpinCount; ++i) total += sSpinDur[i];
+    const u64 gameFrames = (svcGetSystemTick() - sLoad.start) * 60 / SYSCLOCK_ARM11;
+    int t = (int)((gameFrames * sSpinSpeed) % (u64)(total > 0 ? total : 1)), frame = 0;
+    while (frame < sSpinCount - 1 && t >= sSpinDur[frame]) t -= sSpinDur[frame++];
+    const ArtFrame &a = sSpin[frame];
+    ++sSpinDrawn, sSpinLast = frame;
+    const int gw = screens[0].size.x > 0 ? screens[0].size.x : 400, gh = screens[0].size.y > 0 ? screens[0].size.y : 240;
+    const float x = (float)(gw - 24 + a.px), y = (float)(gh - 24 + a.py);
+
+    C3D_RenderTarget *eyes[2] = { (C3D_RenderTarget *)C3DPresent::Target(), C3DPresent::Stereo() ? (C3D_RenderTarget *)C3DPresent::TargetRight() : NULL };
+    // the rows of tiles that hold the screen columns x - 8 .. x + 14 + 8 (all the frames' widths, and a margin)
+    int row0 = ((int)x - 8) / 8;
+    row0     = row0 < 0 ? 0 : row0 > 400 / 8 - SPIN_ROWS ? 400 / 8 - SPIN_ROWS : row0;
+    const bool save = sSpinRow0 != row0;
+    for (int e = 0; e < 2; ++e) {
+        if (!eyes[e])
+            continue;
+        u8 *rows = (u8 *)eyes[e]->frameBuf.colorBuf + row0 * SPIN_TILE_ROW, *kept = sSpinSave + e * SPIN_ROWS * SPIN_TILE_ROW;
+        if (save)
+            GX_TextureCopy((u32 *)rows, 0, (u32 *)kept, 0, SPIN_ROWS * SPIN_TILE_ROW, 8);
+        else
+            GX_TextureCopy((u32 *)kept, 0, (u32 *)rows, 0, SPIN_ROWS * SPIN_TILE_ROW, 8);
+    }
+    sSpinRow0 = row0;
+
+    C2D_Prepare();
+    C3D_DepthTest(false, GPU_ALWAYS, GPU_WRITE_COLOR);
+    C3D_StencilTest(false, GPU_ALWAYS, 0, 0xFF, 0xFF);
+    C3D_AlphaTest(false, GPU_ALWAYS, 0);
+    C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_SRC_ALPHA, GPU_ONE_MINUS_SRC_ALPHA, GPU_SRC_ALPHA, GPU_ONE_MINUS_SRC_ALPHA);
+    for (int e = 0; e < 2; ++e) {
+        if (!eyes[e])
+            continue;
+        C2D_SceneBegin(eyes[e]);
+        C2D_DrawImageAt(a.img, x, y, 0.5f, NULL, 1, 1);
+    }
+    C3D_FrameEnd(0);
+    sLoad.lastDraw = svcGetSystemTick();
+#if MANIA_DEV_TOOLS
+    DevTools::ShotFromFile();
+#endif
+}
+
+static void DrawBootTop()
+{
+    if (DEV_SW_GPUPRESENT && (C3DPresent::Ready() || C3DPresent::Init())) {
+        C3D_RenderTarget *top = (C3D_RenderTarget *)C3DPresent::Target();
+        C2D_SceneBegin(top);
+        C2D_DrawRectSolid(0, 0, 0.01f, 400, 240, Hex(kBootTop)); // not C2D_TargetClear: its colour came out wrong on this RGB565 target
+    }
+}
+
 static void DrawLoading()
 {
     if (!sReady)
         return;
+    if (LoadIconShown()) {
+        DrawLoadingIcon();
+        return;
+    }
+    if (Port::bottomOff) { // the screen off: no box, only the black screen once (whatever was there goes)
+        if (!sLoad.offDrawn)
+            DrawOff(sLoad.boot);
+        sLoad.offDrawn = true;
+        sLoad.lastDraw = svcGetSystemTick();
+        return;
+    }
     char line[64];
     // Not waiting for the last frame (or citro3d's frame pacing): while the GPU is still busy this redraw is skipped
     // (a wait each time was ~40 ms, 3 s of a zone's load)
@@ -4400,11 +4757,8 @@ static void DrawLoading()
         Text("SONIC MANIA 3DS", W / 2.0f, H - 18, 0.42f, T().footer, C2D_AlignCenter);
     }
     // The top screen's GPU target is made by the first frame the game presents, after this load: made here if not yet
-    if (sLoad.boot && DEV_SW_GPUPRESENT && (C3DPresent::Ready() || C3DPresent::Init())) {
-        C3D_RenderTarget *top = (C3D_RenderTarget *)C3DPresent::Target();
-        C2D_SceneBegin(top);
-        C2D_DrawRectSolid(0, 0, 0.01f, 400, 240, Hex(kBootTop)); // not C2D_TargetClear: its colour came out wrong on this RGB565 target
-    }
+    if (sLoad.boot)
+        DrawBootTop();
     C3D_FrameEnd(0);
     sLoad.lastDraw = svcGetSystemTick();
 #if MANIA_DEV_TOOLS
@@ -4414,8 +4768,9 @@ static void DrawLoading()
 
 static void MaybeDrawLoading(bool now)
 {
-    // Every 200 ms: a redraw takes ~24 ms on the New 3DS, every 50 ms it was a third of a zone's load
-    if (sLoad.active && (now || svcGetSystemTick() - sLoad.lastDraw > SYSCLOCK_ARM11 / 5)) {
+    // Every 200 ms: a redraw takes ~24 ms on the New 3DS, every 50 ms it was a third of a zone's load. LOADING ICON's
+    // ball (one sprite and a copy) every 50 ms: its frames last 67 ms.
+    if (sLoad.active && (now || svcGetSystemTick() - sLoad.lastDraw > SYSCLOCK_ARM11 / (LoadIconShown() ? 20 : 5))) {
         const u64 t0 = svcGetSystemTick();
         DrawLoading();
         sLoad.drawTicks += svcGetSystemTick() - t0;
@@ -4446,6 +4801,9 @@ void BottomUi::LoadBegin(const char *title)
     sLoad.draws               = 0;
     sLoad.io0                 = readerStats;
     sLoad.active              = true;
+    sSpinRow0                 = -1; // LOADING ICON: the picture under the ball is this load's
+    sLoad.offDrawn            = false;
+    sSpinDrawn = sSpinBusy = 0;
     MaybeDrawLoading(true);
 }
 
@@ -4495,7 +4853,26 @@ void BottomUi::LoadDetail(const char *file)
 void BottomUi::LoadEnd()
 {
 #if MANIA_DEV_TOOLS
+    // debug/loadhold.txt: the loading screen stays this many ms more, redrawn as a load does (to see it in Azahar, or
+    // take a picture of it); its time is left out of the load's own
     if (sLoad.active) {
+        FILE *hf = fopen("sdmc:/3ds/Sonic Mania 3DS/debug/loadhold.txt", "r");
+        int holdMs = 0;
+        if (hf) {
+            if (fscanf(hf, "%d", &holdMs) != 1)
+                holdMs = 0;
+            fclose(hf);
+        }
+        const u64 holdStart = svcGetSystemTick();
+        while (holdMs > 0 && svcGetSystemTick() - holdStart < (u64)holdMs * (SYSCLOCK_ARM11 / 1000)) {
+            MaybeDrawLoading(false);
+            svcSleepThread(20 * 1000 * 1000);
+        }
+        sLoad.start += svcGetSystemTick() - holdStart;
+    }
+    if (sLoad.active) {
+        if (sSpinDrawn || sSpinBusy)
+            DEV_LOG("load icon: %u draws, %u skipped (GPU busy), last frame %u", sSpinDrawn, sSpinBusy, sSpinLast);
         DEV_LOG("load: %s in %lu ms", sLoad.title, (unsigned long)((svcGetSystemTick() - sLoad.start) / (SYSCLOCK_ARM11 / 1000)));
         LoadPhaseEnd();
         const ReaderStats &a = sLoad.io0, &b = readerStats;
@@ -4567,6 +4944,8 @@ int BottomUi::Ask(const char *title, const char *const *lines, int lineCount, co
 {
     if (!sReady)
         return -1;
+    sDirty         = true;  // what it covered is drawn again after it (black, with the screen off)
+    sLoad.offDrawn = false; // (a question in a load: the black again at the load's next redraw)
     const float by = PBOX_Y, bw = PBOX_W, bh = PBOX_H, cy = by + bh - 32;
     float btnW, yesX;
     DlgRow(kPBox, cy, 24, no ? 2 : 1, no ? (bw - 24) / 2 : 120, &yesX, &btnW);
@@ -4701,14 +5080,55 @@ void BottomUi::Update()
         held &= ~KEY_TOUCH;
     }
 #endif
+    // The screen off: a touch on its bulb turns it on (anywhere else: nothing), and is not taken by what comes back
+    // under it (until the finger is lifted). An update question is shown all the same (with the page under it), and the screen goes black
+    // again once it is answered.
+    static bool swallow, prompted;
+    const bool prompt = UpdatePromptShown();
+    if (prompt != prompted) {
+        prompted = prompt;
+        sDirty   = true;
+    }
+    if (Port::bottomOff && (down & KEY_TOUCH) && !prompt && abs(t.px - OFF_BULB_X) <= OFF_BULB_HIT && abs(t.py - OFF_BULB_Y) <= OFF_BULB_HIT) {
+        sWipe           = { true, true, (float)t.px, (float)t.py, svcGetSystemTick() }; // the page out of the bulb
+        sPopStart       = 0;
+        Port::bottomOff = false;
+        swallow         = (down & KEY_TOUCH) != 0;
+        SaveAll();
+        sDirty = true;
+    }
+    if (swallow && !(held & KEY_TOUCH))
+        swallow = false;
+    if (sWipe.active && MsSince(sWipe.start) >= WIPE_MS) {
+        sWipe.active = false;
+        if (!sWipe.on) { // shrunk to nothing: off, and the line pops up in a moment
+            Port::bottomOff = true;
+            sPopStart       = svcGetSystemTick();
+            SaveAll();
+        }
+        sDirty = true;
+    }
+    if (swallow || sWipe.active || (Port::bottomOff && !prompt)) {
+        down &= ~KEY_TOUCH;
+        held &= ~KEY_TOUCH;
+    }
+    if (sPopStart && MsSince(sPopStart) < POP_DELAY_MS + POP_MS + 50)
+        sDirty = true; // the pop, a frame each pass
+    if (Port::bottomOff && !prompt) { // nothing else to do: drawn again only when something asked for it (a load's box ended)
+        if (sDirty) {
+            DrawOff();
+            sDirty = false;
+        }
+        return;
+    }
     // ACHIEVEMENTS handles its own touches (a drag scrolls, a release opens), except on the tab bar and under a prompt
-    const bool achTab = Port::tab == TAB_ACH && !UpdatePromptShown() && !sInfo.open && !((down & KEY_TOUCH) && t.py < HEADER_H);
+    const bool achTab = Port::tab == TAB_ACH && !sStatusOpen && !UpdatePromptShown() && !sInfo.open && !((down & KEY_TOUCH) && t.py < HEADER_H);
     const int achHit  = achTab ? AchInput(held, down, t) : -1;
     // The STAGES list, the same way (its own touches but the tab bar's)
-    const bool pickOpen = Port::tab == TAB_EXTRAS && sPick && !UpdatePromptShown() && !sInfo.open && !((down & KEY_TOUCH) && t.py < HEADER_H);
+    const bool pickOpen = Port::tab == TAB_EXTRAS && sPick && !sStatusOpen && !UpdatePromptShown() && !sInfo.open && !((down & KEY_TOUCH) && t.py < HEADER_H);
     const int pickHit   = pickOpen ? PickInput(held, down, t) : -1;
     // THEME MANIA MENU's lists (OPTIONS, EXTRAS), the same way
-    const bool maniaOn = ManiaList() && (Port::tab == TAB_OPTIONS || (Port::tab == TAB_EXTRAS && !sPick)) && !UpdatePromptShown() && !sInfo.open
+    const bool maniaOn = ManiaList() && !sStatusOpen && (Port::tab == TAB_OPTIONS || (Port::tab == TAB_EXTRAS && !sPick)) && !UpdatePromptShown() && !sInfo.open
                          && !((down & KEY_TOUCH) && t.py < HEADER_H);
     const int maniaHit = maniaOn ? ManiaInput(held, down, t) : -1;
     // The release notes, the same way (the buttons under them are hit below)
@@ -4722,6 +5142,20 @@ void BottomUi::Update()
         }
         else if (sInfo.open)
             hit = InfoHit(t.px, t.py); // so does the information box
+        else if (sStatusOpen) { // its menu takes every touch: its row, or a touch elsewhere closes it
+            float x, y, w, h;
+            StatusMenuRect(&x, &y, &w, &h);
+            if (Inside(t.px, t.py, x, y + 2, w, STATUS_ROW_H))
+                hit = STATUS_HIT;
+            else if (down & KEY_TOUCH) {
+                sStatusOpen = false;
+                sDirty      = true;
+            }
+        }
+        else if ((down & KEY_TOUCH) && t.py < HEADER_H && t.px >= sStatusX) {
+            sStatusOpen = true; // the clock, Wi-Fi and battery: their menu
+            sDirty      = true;
+        }
         else if ((down & KEY_TOUCH) && t.py < HEADER_H) {
             // The tab bar
             int tabs[TAB_MAX];
@@ -4813,7 +5247,12 @@ void BottomUi::Update()
         sDirty   = true;
     }
 #endif
-    if ((down & KEY_TOUCH) && hit >= 0) {
+    if ((down & KEY_TOUCH) && hit == STATUS_HIT) {
+        sStatusOpen = false; // TURN SCREEN OFF: the page shrinks into the touch
+        sWipe       = { true, false, (float)t.px, (float)t.py, svcGetSystemTick() };
+        sDirty      = true;
+    }
+    else if ((down & KEY_TOUCH) && hit >= 0) {
         if (UpdatePromptShown())
             PromptTap(hit);
         else if (sInfo.open)
@@ -4847,7 +5286,7 @@ void BottomUi::Update()
         sPressed = hit;
         sDirty   = true;
     }
-    if (sRipple.on || MenuAnimating())
+    if (sRipple.on || MenuAnimating() || sWipe.active)
         sDirty = true; // a frame of the animation each pass while it runs
     (void)debugTab;
     const u64 now = svcGetSystemTick();
@@ -4858,7 +5297,10 @@ void BottomUi::Update()
     char notice[8];
     busy = busy || DevFtp::InstallNotice(notice, sizeof(notice), &p, &secs) != 0;
     if (sDirty || UpdatesChanged() || now - sLastDraw > (busy ? SYSCLOCK_ARM11 / 10 : SYSCLOCK_ARM11 / 4)) {
-        Draw();
+        if (Port::bottomOff && !prompted) // TURN SCREEN OFF was touched in this pass
+            DrawOff();
+        else
+            Draw();
         sLastDraw = now;
         sDirty    = false;
     }

@@ -23,6 +23,17 @@ namespace GpuFrame
 extern bool active;  // inside the draw lists: calls are recorded
 extern bool pending; // commands waiting for Present
 
+// Vita, PIXEL PERFECT: the pause menu and its dialog draw as on a 424x240 screen (Object.cpp swaps screen 0 for them).
+// Their commands are marked `ui`: the GPU draws them on a layer of that size, scaled over the stage as the menus are.
+// A full-screen tint or fill among them (the pause menu's grey, its fade out) belongs to the stage: it is recorded with the
+// stage's screen, uiMain (screen 0 as it was before the swap).
+extern bool uiLayer;
+struct UiMain {
+    Vector2 position, size;
+    int32 clip[4];
+};
+extern UiMain uiMain;
+
 // Takes the command buffers now (they are taken at the first recorded frame otherwise): at boot, before the network
 // and the updater's check take their share of a heap the engine leaves nearly full.
 void Reserve();

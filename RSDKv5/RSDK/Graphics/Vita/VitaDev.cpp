@@ -3,6 +3,7 @@
 #include "RSDK/Graphics/CTR/GpuFrame.hpp"
 #include "RSDK/Dev/Vita/VitaPort.hpp"
 #include "RSDK/Dev/CTR/Updater.hpp"
+#include "RSDK/Dev/CTR/GameInfo.h"
 #include "VitaVersion.h" // PORT_IS_BETA, PORT_IS_RELEASE (platforms/Vita.cmake)
 
 #if RETRO_PLATFORM == RETRO_VITA
@@ -39,6 +40,7 @@ bool VitaDev::cmdStats    = false;
 int32 VitaDev::skipCmdTypes = 0;
 bool VitaDev::freeze        = false;
 int32 VitaDev::tallBackgrounds = 1;
+int32 VitaDev::uiLayer         = 1;
 int32 VitaDev::skipLayerKinds = 0;
 int32 VitaDev::skipLayerIndex = 0;
 int32 VitaDev::spanTiles      = 1024;
@@ -117,6 +119,11 @@ void ReadSwitches()
         if (!strcmp(name, "tilequads")) {
             VitaDev::tileQuadMin = value;
             VitaDev::Log("switch tilequads %d", value);
+            continue;
+        }
+        if (!strcmp(name, "uilayer")) {
+            VitaDev::uiLayer = value;
+            VitaDev::Log("switch uilayer %d", value);
             continue;
         }
         if (!strcmp(name, "tallbg")) {
@@ -234,6 +241,60 @@ void ReadAchievement()
     }
 }
 
+// debug/spawn.txt: an object class's name (ActClear...), and optionally a slot and 1 to freeze the engine: one is made at
+// player 1 (in that slot), as the game makes it ("GameOver 16 1": the game over, as a death with no lives left); a class
+// the scene has not loaded is logged
+void ReadSpawn()
+{
+    char path[0x100];
+    DataPath(path, sizeof(path), "debug/spawn.txt");
+    FILE *f = fopen(path, "r");
+    if (!f)
+        return;
+    char name[48];
+    int32 slot = -1, freeze = 0;
+    const int32 got = fscanf(f, "%47s %d %d", name, &slot, &freeze);
+    fclose(f);
+    remove(path);
+    if (got < 1 || sceneInfo.state != ENGINESTATE_REGULAR)
+        return;
+    RETRO_HASH_MD5(hash);
+    GEN_HASH_MD5(name, hash);
+    for (int32 c = 1; c < sceneInfo.classCount; ++c) {
+        if (HASH_MATCH_MD5(objectClassList[stageObjectIDs[c]].hash, hash)) {
+            Entity *player = &objectEntityList[0];
+            if (slot >= 0 && slot < ENTITY_COUNT)
+                ResetEntitySlot(slot, c, NULL);
+            else
+                CreateEntity(c, NULL, player->position.x, player->position.y);
+            if (freeze == 1)
+                sceneInfo.state = ENGINESTATE_FROZEN;
+            VitaDev::Log("spawn %s", name);
+            return;
+        }
+    }
+    VitaDev::Log("spawn %s: not in this scene", name);
+}
+
+// debug/char.txt: EXTRAS > CHARACTER's value (0 default, 1 Sonic .. 5 Ray), EXTRAS turned on with it; not saved
+void ReadCharacter()
+{
+    char path[0x100];
+    DataPath(path, sizeof(path), "debug/char.txt");
+    FILE *f = fopen(path, "r");
+    if (!f)
+        return;
+    int32 v = -1;
+    const int32 got = fscanf(f, "%d", &v);
+    fclose(f);
+    remove(path);
+    if (got == 1 && v >= 0 && v < Port::CHAR_COUNT) {
+        Port::extras    = true;
+        Port::character = v;
+        VitaDev::Log("character %d", v);
+    }
+}
+
 } // namespace
 
 void VitaDev::DumpLayers()
@@ -312,6 +373,8 @@ bool VitaDev::Poll()
     ReadSwitches();
     ReadSceneJump();
     ReadAchievement();
+    ReadCharacter();
+    ReadSpawn();
     if (sUfoTime && InUfo()) {
         UfoSetupStatics *u = UfoSetup();
         if (u && u->rings < 50)
@@ -352,8 +415,10 @@ void VitaDev::WriteShot(const uint16 *pixels, int32 width, int32 height, int32 p
     o = fopen(path, "w");
     if (o) {
         SceneListEntry *entry = sceneInfo.listData ? &sceneInfo.listData[sceneInfo.listPos] : NULL;
-        fprintf(o, "scene %d %d %s state %d timer %d\n", sceneInfo.activeCategory, sceneInfo.listPos, entry ? entry->name : "-", sceneInfo.state,
-                sceneInfo.timeCounter);
+        PortGameInfo info;
+        PortGame_GetInfo(&info);
+        fprintf(o, "scene %d %d %s state %d timer %d\nmode %d char %d sidekick %d player %d\n", sceneInfo.activeCategory, sceneInfo.listPos,
+                entry ? entry->name : "-", sceneInfo.state, sceneInfo.timeCounter, info.gameMode, info.character, info.sidekick, info.playerValid);
         fclose(o);
     }
 }

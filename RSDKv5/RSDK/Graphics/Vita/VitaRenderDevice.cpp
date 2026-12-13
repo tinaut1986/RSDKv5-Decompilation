@@ -74,11 +74,27 @@ const char *const kOverlayF = "half4 main(float2 vUv : TEXCOORD0, uniform sample
                               "    return (half4)tex2D(tex, vUv);\n"
                               "}\n";
 
+// PIXEL PERFECT's UI layer (the pause menu at 424x240, GpuRender::VitaUiPicture) over the picture: the sharp-bilinear
+// scale of the menus, blended. The layer is transparent black around what is drawn, so a filtered texel holds the colour
+// times its coverage: divided back, BLEND_ALPHA lays it at that coverage without a dark edge. uMul and uAdd: the dimming and
+// the screen fills among the layer's commands (GpuRender::VitaUiFade).
+const char *const kUiF = "half4 main(float2 vUv : TEXCOORD0, uniform sampler2D tex : TEXUNIT0, uniform float4 uSize, uniform float4 uSharp,\n"
+                         "            uniform float4 uMul, uniform float4 uAdd) : COLOR\n"
+                         "{\n"
+                         "    float2 t = vUv * uSize.xy - 0.5f;\n"
+                         "    float2 i = floor(t);\n"
+                         "    float2 f = clamp((t - i - 0.5f) * uSharp.xy + 0.5f, 0.0f, 1.0f);\n"
+                         "    half4 c = tex2D(tex, (i + f + 0.5f) * uSize.zw);\n"
+                         "    return half4(c.rgb / max(c.a, (half)0.004f) * (half3)uMul.rgb + (half3)uAdd.rgb, c.a);\n"
+                         "}\n";
+
 struct PresentVertex {
     float x, y, u, v;
 };
 
-RSDK::Gxm::Program sPresent, sYuv, sOverlay, sCopy;
+RSDK::Gxm::Program sPresent, sYuv, sOverlay, sCopy, sUi;
+const SceGxmProgramParameter *sUiSize, *sUiSharp, *sUiMul, *sUiAdd;
+bool sUiReady;
 const SceGxmProgramParameter *sPresentSize, *sPresentSharp, *sPresentMul, *sYuvMul;
 bool sYuvReady, sOverlayReady, sCopyReady;
 const SceGxmProgramParameter *sCopyMul;
@@ -163,6 +179,13 @@ bool InitPresent()
     if (RSDK::Gxm::MakeProgram(sCopy, "copy", kPresentV, kCopyF, attrs, 2, sizeof(PresentVertex))) {
         sCopyMul   = RSDK::Gxm::FragmentParam(sCopy, "uMul");
         sCopyReady = sCopyMul != NULL;
+    }
+    if (RSDK::Gxm::MakeProgram(sUi, "ui", kPresentV, kUiF, attrs, 2, sizeof(PresentVertex))) {
+        sUiSize  = RSDK::Gxm::FragmentParam(sUi, "uSize");
+        sUiSharp = RSDK::Gxm::FragmentParam(sUi, "uSharp");
+        sUiMul   = RSDK::Gxm::FragmentParam(sUi, "uMul");
+        sUiAdd   = RSDK::Gxm::FragmentParam(sUi, "uAdd");
+        sUiReady = sUiSize && sUiSharp && sUiMul && sUiAdd;
     }
     return sPresentSize && sPresentSharp && sPresentMul;
 }
@@ -306,6 +329,46 @@ void PresentOverlay()
 
 void PresentPicture(Picture &p, float dim);
 
+// The UI layer over the whole display (sharp-bilinear, as the menus), blended.
+void PresentUi(SceGxmTexture *tex, float dim)
+{
+    using namespace RSDK;
+    if (!sUiReady || !tex)
+        return;
+    SceGxmContext *ctx = Gxm::Context();
+    PresentVertex *v   = (PresentVertex *)Gxm::FrameAlloc(4 * sizeof(PresentVertex) + 4 * sizeof(uint16));
+    if (!v)
+        return;
+    v[0]        = { -1.f, 1.f, 0.f, 0.f };
+    v[1]        = { 1.f, 1.f, 1.f, 0.f };
+    v[2]        = { -1.f, -1.f, 0.f, 1.f };
+    v[3]        = { 1.f, -1.f, 1.f, 1.f };
+    uint16 *idx = (uint16 *)(v + 4);
+    for (uint16 i = 0; i < 4; ++i) idx[i] = i;
+    const int32 w = sceGxmTextureGetWidth(tex), h = sceGxmTextureGetHeight(tex);
+    sceGxmTextureSetMinFilter(tex, SCE_GXM_TEXTURE_FILTER_LINEAR);
+    sceGxmTextureSetMagFilter(tex, SCE_GXM_TEXTURE_FILTER_LINEAR);
+    sceGxmTextureSetUAddrMode(tex, SCE_GXM_TEXTURE_ADDR_CLAMP);
+    sceGxmTextureSetVAddrMode(tex, SCE_GXM_TEXTURE_ADDR_CLAMP);
+    sceGxmSetVertexProgram(ctx, sUi.vertex);
+    sceGxmSetFragmentProgram(ctx, Gxm::Fragment(sUi, Gxm::BLEND_ALPHA));
+    void *buffer = NULL;
+    sceGxmReserveFragmentDefaultUniformBuffer(ctx, &buffer);
+    const float size[4]  = { (float)w, (float)h, 1.0f / w, 1.0f / h };
+    const float sharp[4] = { (float)Gxm::DISPLAY_W / w, (float)Gxm::DISPLAY_H / h, 0, 0 };
+    float keep[3], add[3];
+    GpuRender::VitaUiFade(keep, add);
+    const float mul[4]  = { dim * keep[0], dim * keep[1], dim * keep[2], 1.0f };
+    const float addv[4] = { dim * add[0], dim * add[1], dim * add[2], 0.0f };
+    sceGxmSetUniformDataF(buffer, sUiSize, 0, 4, size);
+    sceGxmSetUniformDataF(buffer, sUiSharp, 0, 4, sharp);
+    sceGxmSetUniformDataF(buffer, sUiMul, 0, 4, mul);
+    sceGxmSetUniformDataF(buffer, sUiAdd, 0, 4, addv);
+    sceGxmSetFragmentTexture(ctx, 0, tex);
+    sceGxmSetVertexStream(ctx, 0, v);
+    sceGxmDraw(ctx, SCE_GXM_PRIMITIVE_TRIANGLE_STRIP, SCE_GXM_INDEX_FORMAT_U16, idx, 4);
+}
+
 // The game's last picture (the GPU's, the software one, or a full-screen picture or video frame) and the overlay,
 // in an open display scene.
 void PresentGame(bool drawnByGpu, float dim)
@@ -321,6 +384,7 @@ void PresentGame(bool drawnByGpu, float dim)
             int32 w = 0, h = 0;
             GpuRender::VitaPictureSize(&w, &h);
             PresentTexture(GpuRender::VitaPicture(), w, h, true, dim);
+            PresentUi(GpuRender::VitaUiPicture(), dim);
         }
     }
     else if (SoftwareTexture(&tex))

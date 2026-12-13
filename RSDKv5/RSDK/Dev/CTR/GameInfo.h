@@ -34,6 +34,14 @@ void PortGame_Immortal(int on);
 // (jumping again and again, to reach high places quickly).
 void PortGame_AirJump(int on);
 
+// EXTRAS > CHARACTER: called every frame with the character asked for (ID_SONIC 1 .. ID_RAY 16; 0: the game's own
+// choice, nothing done). Mania Mode only (not Encore, Time Attack or Competition, which have their own rules about
+// characters). Out of a stage it is written into globals->playerID, so the next stage starts with it; in a stage player
+// 1 is changed on the spot with the game's own Player_ChangeCharacter (as Encore's swaps do) once he is in play (not
+// in a cutscene, a transformation, a death). Back to 0, player 1 returns to the game's own choice (the save's, the
+// menu's) the same way. The save keeps the character it was made with (SaveRAM.characterID).
+void PortGame_Character(int id);
+
 // SITE ENTS: the players' states, the ActClear entity and the cutscene sequences, as raw function pointers (resolve them
 // with addr2line on the ELF), to find what a stuck cutscene waits for.
 void PortGame_Describe(char *out, unsigned cap);

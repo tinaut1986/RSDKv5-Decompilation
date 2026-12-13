@@ -296,6 +296,17 @@ int32 sPictureH = SCREEN_YSIZE;
 const int32 kPictureMaxW = 960, kPictureMaxH = 544; // OPTIONS > SCALING > PIXEL PERFECT
 const int32 kLinesW = 1024; // the line-bank textures: one texel a screen line (up to kPictureMaxH)
 
+// The UI layer (PIXEL PERFECT: the pause menu and its dialog, GpuFrame::uiLayer): 424x240, transparent where nothing is
+// drawn, scaled over the picture by the display pass as the menus' pictures are.
+const int32 kUiW = 424, kUiH = SCREEN_YSIZE;
+Gxm::Block sUiMem;
+SceGxmColorSurface sUiSurface;
+SceGxmTexture sUiTex;
+bool sUiReady; // its memory and render target are there
+bool sUiDrawn; // the last Render drew on it
+// The UI layer's share of the screen fills recorded among its commands (the pause menu's fade out): colour * keep + add.
+float sUiKeep[3], sUiAdd[3];
+
 // The game's size (the commands' coordinates) and the picture's: Port::pictureScale times it. The vertices stay in game
 // pixels (uScreen maps them to the picture), so a larger picture shades the same frame with more pixels: the 3D models'
 // edges and the rotozoom layers' lines come out at its resolution, sprites and tiles as whole game pixels. sHalf is half
@@ -2806,6 +2817,18 @@ bool GpuRender::VitaInit()
     memset(sPictureMem.cpu, 0, (size_t)sPictureStride * kPictureMaxH * 4);
     if (!SetPictureSize(sPictureW, sPictureH, 1))
         return false;
+    {
+        const int32 stride = (kUiW + 31) & ~31;
+        sUiMem             = Gxm::Alloc(Gxm::POOL_CDRAM, (size_t)stride * kUiH * 4, SCE_GXM_MEMORY_ATTRIB_READ | SCE_GXM_MEMORY_ATTRIB_WRITE, "mania_ui");
+        if (sUiMem.cpu) {
+            memset(sUiMem.cpu, 0, (size_t)stride * kUiH * 4);
+            sceGxmColorSurfaceInit(&sUiSurface, SCE_GXM_COLOR_FORMAT_A8B8G8R8, SCE_GXM_COLOR_SURFACE_LINEAR, SCE_GXM_COLOR_SURFACE_SCALE_NONE,
+                                   SCE_GXM_OUTPUT_REGISTER_SIZE_32BIT, kUiW, kUiH, stride, sUiMem.cpu);
+            sceGxmTextureInitLinearStrided(&sUiTex, sUiMem.cpu, SCE_GXM_TEXTURE_FORMAT_U8U8U8U8_ABGR, kUiW, kUiH, stride * 4);
+            sUiReady = Gxm::RenderTarget(kUiW, kUiH) != NULL;
+        }
+        DEV_LOG("gpurender: UI layer %s", sUiReady ? "ready" : "not available");
+    }
 
     for (int32 c = 0; c < 2; ++c) {
         sTiles[c].block = Gxm::Alloc(Gxm::POOL_LPDDR, 1024 * 1024, SCE_GXM_MEMORY_ATTRIB_READ, "mania_tileset");
@@ -2838,6 +2861,13 @@ SceGxmTexture *GpuRender::VitaPicture() { return &sPictureTex; }
 
 void GpuRender::VitaPictureSize(int32 *w, int32 *h) { *w = sPictureW, *h = sPictureH; }
 
+SceGxmTexture *GpuRender::VitaUiPicture() { return sUiDrawn ? &sUiTex : NULL; }
+
+void GpuRender::VitaUiFade(float keep[3], float add[3])
+{
+    for (int32 k = 0; k < 3; ++k) keep[k] = sUiKeep[k], add[k] = sUiAdd[k];
+}
+
 void GpuRender::VitaReadPicture(uint16 *out, int32 pitch)
 {
     const uint32 *src = (const uint32 *)sPictureMem.cpu;
@@ -2846,6 +2876,90 @@ void GpuRender::VitaReadPicture(uint16 *out, int32 pitch)
             const uint32 c   = src[y * sScale * sPictureStride + x * sScale]; // (a larger picture: one pixel of each game pixel)
             out[y * pitch + x] = (uint16)(((c & 0xF8) << 8) | ((c >> 5) & 0x7E0) | ((c >> 19) & 0x1F));
         }
+}
+
+// The UI layer: the commands marked `ui`, in their order, on a 424x240 game (sGameW/H) cleared to transparent. The palette
+// and line-bank commands are followed through the whole stream (the stage's change them too). Masked and tint inks need
+// the picture under them: none of the UI layer's draws use them (a tint over the whole screen is the stage's: GpuFrame).
+void RenderUi(const GpuFrame::Stream &stream)
+{
+    if (!sUiReady)
+        return;
+    const int32 gameW = sGameW, gameH = sGameH, scale = sScale;
+    const float half = sHalf;
+    sGameW = kUiW, sGameH = kUiH, sScale = 1, sHalf = 0.5f;
+    Gxm::Target t;
+    t.color  = &sUiSurface;
+    t.depth  = Gxm::DepthSurface();
+    t.width  = kUiW;
+    t.height = kUiH;
+    Gxm::BeginScene(t);
+    SceGxmContext *ctx = Gxm::Context();
+    Gxm::SetViewport(0, 0, (float)kUiW, (float)kUiH);
+    sceGxmSetRegionClip(ctx, SCE_GXM_REGION_CLIP_OUTSIDE, 0, 0, kUiW - 1, kUiH - 1);
+    sceGxmSetCullMode(ctx, SCE_GXM_CULL_NONE);
+    sceGxmSetFrontDepthFunc(ctx, SCE_GXM_DEPTH_FUNC_ALWAYS);
+    sceGxmSetFrontDepthWriteEnable(ctx, SCE_GXM_DEPTH_WRITE_DISABLED);
+    sDepth = 0.5f, sSpanMode = 0, sInkMask = 0, sInkTint = false;
+    const int16 full[4]  = { 0, 0, (int16)kUiW, (int16)kUiH };
+    const uint8 clear[4] = { 0, 0, 0, 0 };
+    ColorRect(Gxm::BLEND_OPAQUE, 0, 0, (float)kUiW, (float)kUiH, full, clear);
+    static bool loggedInk;
+    for (int32 k = 0; k < 3; ++k) sUiKeep[k] = 1.0f, sUiAdd[k] = 0.0f;
+    for (unsigned i = 0; i < stream.count && !sOutOfMemory; ++i) {
+        const Cmd &c = stream.cmds[i];
+        if (c.type == CMD_FILL && c.kind == 1) {
+            // a screen fill of the UI classes (drawn on the stage by the main pass): dst * (1 - a) + colour * a
+            uint8 rgb[3];
+            Quantize((uint32)c.p[0], rgb);
+            for (int32 k = 0; k < 3; ++k) {
+                const int32 a  = c.p[1 + k] < 0 ? 0 : c.p[1 + k] > 255 ? 255 : c.p[1 + k];
+                const float af = a / 255.0f;
+                sUiKeep[k] *= 1.0f - af;
+                sUiAdd[k] = sUiAdd[k] * (1.0f - af) + rgb[k] / 255.0f * af;
+            }
+            continue;
+        }
+        if (c.type == CMD_LINEBUF || c.type == CMD_PALETTE) {
+            SceGxmTexture *tex = c.type == CMD_LINEBUF ? LineTexture(stream.arena + c.arena)
+                                                       : PaletteTexture((const uint16(*)[256])(stream.arena + c.arena));
+            if (!tex)
+                sOutOfMemory = true;
+            else if (c.type == CMD_LINEBUF)
+                sLineTex = tex, sLineData = stream.arena + c.arena;
+            else
+                sPalTex = tex, sPalData = (const uint16(*)[256])(stream.arena + c.arena);
+            continue;
+        }
+        if (!c.ui)
+            continue;
+        const int32 ink = CmdInk(c);
+        if (ink == INK_MASKED || ink == INK_UNMASKED || ink == INK_TINT) {
+            if (!loggedInk) {
+                loggedInk = true;
+                DEV_LOG("gpurender: UI layer: command type %d with ink %d not drawn", (int)c.type, (int)ink);
+            }
+            continue;
+        }
+        sInkMask = 0, sInkTint = false;
+        switch (c.type) {
+            case CMD_FILL: EmitFill(c); break;
+            case CMD_RECT: EmitRect(c); break;
+            case CMD_SPRITE: EmitSprite(c); break;
+            case CMD_ROTO: EmitRoto(c); break;
+            case CMD_DEFORMED: EmitDeformed(c, stream.arena); break;
+            case CMD_FACES: EmitFaces(c, stream.arena, false); break;
+            case CMD_BLENDED_FACES: EmitFaces(c, stream.arena, true); break;
+            case CMD_LINE: EmitLine(c); break;
+            case CMD_CIRCLE: EmitRing(c, c.p[0], c.p[1], 0, c.p[2], (uint32)c.p[3], c.p[4], c.p[5], c.p[6] != 0); break;
+            case CMD_CIRCLE_OUTLINE: EmitRing(c, c.p[0], c.p[1], c.p[2], c.p[3], (uint32)c.p[4], c.p[5], c.p[6], c.p[7] != 0); break;
+            default: break;
+        }
+    }
+    FlushBatch();
+    Gxm::EndScene();
+    sGameW = gameW, sGameH = gameH, sScale = scale, sHalf = half;
+    sUiDrawn = !sOutOfMemory;
 }
 
 bool GpuRender::Render(const GpuFrame::Stream &stream)
@@ -2918,6 +3032,11 @@ bool GpuRender::Render(const GpuFrame::Stream &stream)
         return false;
     }
 
+    SceGxmTexture *const startPal = sPalTex, *const startLines = sLineTex;
+    const uint16(*const startPalData)[256] = sPalData;
+    const uint8 *const startLineData       = sLineData;
+    bool hasUi                             = false;
+
     Gxm::Target target;
     target.color  = &sPictureSurface;
     target.depth  = Gxm::DepthSurface(); // the stencil of mask frames; cleared at every scene start
@@ -2941,7 +3060,7 @@ bool GpuRender::Render(const GpuFrame::Stream &stream)
     for (unsigned i = 0; i < stream.count && depthFrame; ++i) {
         const Cmd &c    = stream.cmds[i];
         const int32 ink = CmdInk(c);
-        if ((c.type == CMD_SCENE3D || ink == INK_MASKED || ink == INK_UNMASKED || ink == INK_TINT) && depthEnd == stream.count)
+        if (!c.ui && (c.type == CMD_SCENE3D || ink == INK_MASKED || ink == INK_UNMASKED || ink == INK_TINT) && depthEnd == stream.count)
             depthEnd = i;
         else if ((c.type == CMD_LINEBUF || c.type == CMD_PALETTE) && ++texCount > 256)
             depthFrame = false;
@@ -3021,6 +3140,11 @@ bool GpuRender::Render(const GpuFrame::Stream &stream)
     for (unsigned i = 0; i < stream.count && !sOutOfMemory; ++i) {
         const Cmd &c = stream.cmds[i];
         sInkMask     = 0;
+        sInkTint     = false; // (a fill sets no ink: after a tint draw it was drawn as one)
+        if (c.ui && c.type != CMD_LINEBUF && c.type != CMD_PALETTE) {
+            hasUi = true; // (RenderUi)
+            continue;
+        }
         if (VitaDev::cmdStats) {
             if (c.type == CMD_LAYER || c.type == CMD_SCENE3D)
                 VitaDev::Log("cmdstats: command %u type %d kind %d layer %d, roto opaque %d (%d transparent entries)", i, (int)c.type, (int)c.kind,
@@ -3113,6 +3237,11 @@ bool GpuRender::Render(const GpuFrame::Stream &stream)
     }
     FlushBatch();
     Gxm::EndScene();
+    sUiDrawn = false;
+    if (hasUi && !sOutOfMemory) {
+        sPalTex = startPal, sLineTex = startLines, sPalData = startPalData, sLineData = startLineData;
+        RenderUi(stream);
+    }
     if (VitaDev::cmdStats) {
         VitaDev::cmdStats = false;
         VitaDev::DumpLayers();
