@@ -25,7 +25,7 @@ enum { UI_NONE, UI_DRAW, UI_ALL };
 const struct {
     const char *name;
     int32 kind;
-} kUiClasses[] = { { "PauseMenu", UI_ALL }, { "UIButton", UI_ALL }, { "UIDialog", UI_ALL },
+} kUiClasses[] = { { "PauseMenu", UI_ALL }, { "UIControl", UI_ALL }, { "UIButton", UI_ALL }, { "UIDialog", UI_ALL },
                    { "TitleCard", UI_ALL }, { "GameOver", UI_ALL }, { "ActClear", UI_DRAW } };
 const int32 kUiClassCount = sizeof(kUiClasses) / sizeof(kUiClasses[0]);
 uint32 sUiHash[kUiClassCount][4];
@@ -67,6 +67,10 @@ struct UiView {
         const int32 kind = UiClassKind(classID);
         if (kind == UI_NONE || (kind == UI_DRAW && !draw))
             return;
+        Begin(draw);
+    }
+    void Begin(bool draw)
+    {
         ScreenInfo &s = screens[0];
         on            = true;
         position = s.position, size = s.size, center = s.center;
@@ -92,6 +96,7 @@ struct UiView {
     }
 };
 } // namespace
+
 #endif
 #if RETRO_PLATFORM == RETRO_VITA && RETRO_GPUFRAME
 #define UI_VIEW_UPDATE()        UiView uiView(sceneInfo.entity->classID, false)
