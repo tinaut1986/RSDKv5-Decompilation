@@ -18,6 +18,8 @@ const char *GpuFrame::dumpPath;
 bool GpuFrame::lineBufDirty = true;
 bool GpuFrame::active;
 bool GpuFrame::pending;
+bool GpuFrame::uiLayer;
+GpuFrame::UiMain GpuFrame::uiMain;
 unsigned GpuFrame::paletteVersion;
 unsigned GpuFrame::contentVersion;
 
@@ -87,6 +89,7 @@ Cmd *NewCmd(CmdType type, uint32 arenaBytes = 0)
     memset(c, 0, sizeof(*c));
     c->type    = type;
     c->group   = (uint8)sceneInfo.currentDrawGroup;
+    c->ui      = uiLayer;
     c->clip[0] = (int16)currentScreen->clipBound_X1;
     c->clip[1] = (int16)currentScreen->clipBound_Y1;
     c->clip[2] = (int16)currentScreen->clipBound_X2;
@@ -406,6 +409,14 @@ bool GpuFrame::RecFill(uint32 color, int32 aR, int32 aG, int32 aB)
     if (!c)
         return false;
     c->p[0] = (int32)color, c->p[1] = aR, c->p[2] = aG, c->p[3] = aB;
+    if (c->ui) {
+        // a fill is the whole screen's (the pause menu's fade out when leaving): the stage's, at its own size; kind 1:
+        // GpuRender fades the UI layer by it too
+        c->ui     = false;
+        c->kind   = 1;
+        c->pos[0] = uiMain.position.x, c->pos[1] = uiMain.position.y;
+        for (int32 i = 0; i < 4; ++i) c->clip[i] = (int16)uiMain.clip[i];
+    }
     return true;
 }
 
@@ -424,6 +435,13 @@ bool GpuFrame::RecRect(int32 x, int32 y, int32 w, int32 h, uint32 color, int32 a
     if (!c)
         return false;
     c->p[0] = x, c->p[1] = y, c->p[2] = w, c->p[3] = h, c->p[4] = (int32)color, c->p[5] = alpha, c->p[6] = ink, c->p[7] = sr;
+    if (c->ui && ink == INK_TINT && sr && x <= 0 && y <= 0 && x + w >= currentScreen->size.x && y + h >= currentScreen->size.y) {
+        // the pause menu's grey over the whole screen: the stage's, at its own size
+        c->ui = false;
+        c->p[0] = 0, c->p[1] = 0, c->p[2] = uiMain.size.x, c->p[3] = uiMain.size.y;
+        c->pos[0] = uiMain.position.x, c->pos[1] = uiMain.position.y;
+        for (int32 i = 0; i < 4; ++i) c->clip[i] = (int16)uiMain.clip[i];
+    }
     return true;
 }
 
@@ -452,7 +470,7 @@ static uint8 *FaceRecord(CmdType type, uint32 bytes, int32 alpha, int32 ink)
     if (!SyncLineBuffer())
         return NULL;
     Cmd *last = sCount ? &sCmds[sCount - 1] : NULL;
-    if (last && last->type == type && last->p[1] == alpha && last->p[2] == ink && last->arena + last->arenaSize == sArenaUsed
+    if (last && last->type == type && last->ui == uiLayer && last->p[1] == alpha && last->p[2] == ink && last->arena + last->arenaSize == sArenaUsed
         && last->clip[0] == currentScreen->clipBound_X1 && last->clip[1] == currentScreen->clipBound_Y1 && last->clip[2] == currentScreen->clipBound_X2
         && last->clip[3] == currentScreen->clipBound_Y2 && last->pos[0] == currentScreen->position.x && last->pos[1] == currentScreen->position.y) {
         if (sArenaUsed + bytes > ARENA_SIZE) {

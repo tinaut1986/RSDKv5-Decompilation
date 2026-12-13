@@ -3,8 +3,103 @@
 #include "RSDK/Dev/CTR/DevTools.hpp"
 #include "RSDK/Graphics/CTR/GpuFrame.hpp"
 #include "RSDK/Dev/CTR/GameInfo.h"
+#if RETRO_PLATFORM == RETRO_VITA
+#include "RSDK/Dev/Vita/VitaPort.hpp"
+#include "RSDK/Graphics/Vita/VitaDev.hpp"
+#endif
 
 using namespace RSDK;
+
+#if RETRO_PLATFORM == RETRO_VITA && RETRO_GPUFRAME
+// PIXEL PERFECT (OPTIONS > SCALING): a stage is drawn 960x544 (or 480x272), but the pause menu, its dialog, the title
+// card, the act's results and the game over were made for 424x240: they place themselves from the screen's size and
+// centre (PAUSED 96 lines above the centre, the buttons beside it) and came out small, PAUSED halfway down. They are drawn
+// here as on a 424x240 screen centred on the same spot of the stage, into the GPU's UI layer, which the display scales
+// over the stage as it scales the menus (GpuRender, VitaRenderDevice). The game reads screen 0 directly (ScreenInfo), so
+// screen 0 itself takes that size while they are made, update and draw.
+namespace
+{
+// UI_DRAW: only drawn on the 424x240 screen. ActClear's states also move the players by the screen's edges (they run off
+// it after the results): those keep the stage's screen; it reads the screen in its drawing only.
+enum { UI_NONE, UI_DRAW, UI_ALL };
+const struct {
+    const char *name;
+    int32 kind;
+} kUiClasses[] = { { "PauseMenu", UI_ALL }, { "UIButton", UI_ALL }, { "UIDialog", UI_ALL },
+                   { "TitleCard", UI_ALL }, { "GameOver", UI_ALL }, { "ActClear", UI_DRAW } };
+const int32 kUiClassCount = sizeof(kUiClasses) / sizeof(kUiClasses[0]);
+uint32 sUiHash[kUiClassCount][4];
+bool sUiHashed;
+
+// Whether the UI layer is used now: a stage at a PIXEL PERFECT size.
+bool UiViewOn() { return VitaDev::uiLayer && Port::stageView && (screens[0].size.x != 424 || screens[0].size.y != SCREEN_YSIZE); }
+
+int32 UiClassKind(uint16 classID)
+{
+    if (!sUiHashed) {
+        for (int32 i = 0; i < kUiClassCount; ++i) {
+            GEN_HASH_MD5(kUiClasses[i].name, sUiHash[i]);
+        }
+        sUiHashed = true;
+    }
+    if (!classID || classID >= sceneInfo.classCount)
+        return UI_NONE;
+    const uint32 *h = objectClassList[stageObjectIDs[classID]].hash;
+    for (int32 i = 0; i < kUiClassCount; ++i)
+        if (HASH_MATCH_MD5(sUiHash[i], h))
+            return kUiClasses[i].kind;
+    return UI_NONE;
+}
+
+// Screen 0 as a 424x240 screen with the same centre while an entity of a UI class is made, updates or draws (in a stage
+// those classes are only the ones above). All three: the pause menu places its buttons in its update, the title card its
+// pieces when it is made, from the screen's centre. Drawn, the commands go to the UI layer (only while they are recorded:
+// drawn at once by the software, they keep the stage's screen).
+struct UiView {
+    bool on = false;
+    Vector2 position, size, center;
+    int32 clip[4];
+
+    UiView(uint16 classID, bool draw)
+    {
+        if ((draw && !GpuFrame::active) || !UiViewOn())
+            return;
+        const int32 kind = UiClassKind(classID);
+        if (kind == UI_NONE || (kind == UI_DRAW && !draw))
+            return;
+        ScreenInfo &s = screens[0];
+        on            = true;
+        position = s.position, size = s.size, center = s.center;
+        clip[0] = s.clipBound_X1, clip[1] = s.clipBound_Y1, clip[2] = s.clipBound_X2, clip[3] = s.clipBound_Y2;
+        GpuFrame::uiMain.position = position;
+        GpuFrame::uiMain.size     = size;
+        for (int32 i = 0; i < 4; ++i) GpuFrame::uiMain.clip[i] = clip[i];
+        s.size.x = 424, s.size.y = SCREEN_YSIZE;
+        s.center.x = 212, s.center.y = SCREEN_YSIZE / 2;
+        s.position.x = position.x + center.x - s.center.x;
+        s.position.y = position.y + center.y - s.center.y;
+        s.clipBound_X1 = 0, s.clipBound_Y1 = 0, s.clipBound_X2 = s.size.x, s.clipBound_Y2 = s.size.y;
+        GpuFrame::uiLayer = draw;
+    }
+    ~UiView()
+    {
+        if (!on)
+            return;
+        ScreenInfo &s     = screens[0];
+        s.position        = position, s.size = size, s.center = center;
+        s.clipBound_X1 = clip[0], s.clipBound_Y1 = clip[1], s.clipBound_X2 = clip[2], s.clipBound_Y2 = clip[3];
+        GpuFrame::uiLayer = false;
+    }
+};
+} // namespace
+#endif
+#if RETRO_PLATFORM == RETRO_VITA && RETRO_GPUFRAME
+#define UI_VIEW_UPDATE()        UiView uiView(sceneInfo.entity->classID, false)
+#define UI_VIEW_CREATE(classID) UiView uiView(classID, false)
+#else
+#define UI_VIEW_UPDATE()        do {} while (0)
+#define UI_VIEW_CREATE(classID) do {} while (0)
+#endif
 
 // Vita (OPTIONS > SCALING, PIXEL PERFECT): a view wider than 424 sees farther, so the objects active within a radius (the
 // special stages' rings, spheres, boxes...) stay active out to the same share of the screen, not popping in mid-screen.
@@ -458,6 +553,7 @@ void RSDK::InitObjects()
         if (sceneInfo.entity->classID) {
             if (objectClassList[stageObjectIDs[sceneInfo.entity->classID]].create) {
                 sceneInfo.entity->interaction = true;
+                UI_VIEW_UPDATE();
                 objectClassList[stageObjectIDs[sceneInfo.entity->classID]].create(NULL);
             }
         }
@@ -591,7 +687,7 @@ void RSDK::ProcessObjects()
                 const u64 tObj = svcGetSystemTick();
 #endif
                 if (objectClassList[stageObjectIDs[sceneInfo.entity->classID]].update)
-                    objectClassList[stageObjectIDs[sceneInfo.entity->classID]].update();
+                    { UI_VIEW_UPDATE(); objectClassList[stageObjectIDs[sceneInfo.entity->classID]].update(); }
 #if RETRO_PLATFORM == RETRO_3DS && MANIA_DEV_TOOLS
                 DevTools::objTicks[stageObjectIDs[sceneInfo.entity->classID]] += (uint32)(svcGetSystemTick() - tObj);
 #endif
@@ -636,7 +732,7 @@ void RSDK::ProcessObjects()
 
         if (sceneInfo.entity->inRange) {
             if (objectClassList[stageObjectIDs[sceneInfo.entity->classID]].lateUpdate)
-                objectClassList[stageObjectIDs[sceneInfo.entity->classID]].lateUpdate();
+                { UI_VIEW_UPDATE(); objectClassList[stageObjectIDs[sceneInfo.entity->classID]].lateUpdate(); }
         }
 
         sceneInfo.entity->onScreen = 0;
@@ -674,7 +770,7 @@ void RSDK::ProcessPausedObjects()
         if (sceneInfo.entity->classID) {
             if (sceneInfo.entity->active == ACTIVE_ALWAYS || sceneInfo.entity->active == ACTIVE_PAUSED) {
                 if (objectClassList[stageObjectIDs[sceneInfo.entity->classID]].update)
-                    objectClassList[stageObjectIDs[sceneInfo.entity->classID]].update();
+                    { UI_VIEW_UPDATE(); objectClassList[stageObjectIDs[sceneInfo.entity->classID]].update(); }
 
                 if (sceneInfo.entity->drawGroup < DRAWGROUP_COUNT)
                     drawGroups[sceneInfo.entity->drawGroup].entries[drawGroups[sceneInfo.entity->drawGroup].entityCount++] = sceneInfo.entitySlot;
@@ -697,7 +793,7 @@ void RSDK::ProcessPausedObjects()
 
         if (sceneInfo.entity->active == ACTIVE_ALWAYS || sceneInfo.entity->active == ACTIVE_PAUSED) {
             if (objectClassList[stageObjectIDs[sceneInfo.entity->classID]].lateUpdate)
-                objectClassList[stageObjectIDs[sceneInfo.entity->classID]].lateUpdate();
+                { UI_VIEW_UPDATE(); objectClassList[stageObjectIDs[sceneInfo.entity->classID]].lateUpdate(); }
         }
 
         sceneInfo.entity->onScreen = 0;
@@ -817,7 +913,7 @@ void RSDK::ProcessFrozenObjects()
             if (sceneInfo.entity->inRange) {
                 if (sceneInfo.entity->active == ACTIVE_ALWAYS || sceneInfo.entity->active == ACTIVE_PAUSED) {
                     if (objectClassList[stageObjectIDs[sceneInfo.entity->classID]].update)
-                        objectClassList[stageObjectIDs[sceneInfo.entity->classID]].update();
+                        { UI_VIEW_UPDATE(); objectClassList[stageObjectIDs[sceneInfo.entity->classID]].update(); }
                 }
 
                 if (sceneInfo.entity->drawGroup < DRAWGROUP_COUNT)
@@ -844,7 +940,7 @@ void RSDK::ProcessFrozenObjects()
         if (sceneInfo.entity->inRange) {
             if (sceneInfo.entity->active == ACTIVE_ALWAYS || sceneInfo.entity->active == ACTIVE_PAUSED) {
                 if (objectClassList[stageObjectIDs[sceneInfo.entity->classID]].lateUpdate)
-                    objectClassList[stageObjectIDs[sceneInfo.entity->classID]].lateUpdate();
+                    { UI_VIEW_UPDATE(); objectClassList[stageObjectIDs[sceneInfo.entity->classID]].lateUpdate(); }
             }
 
             if (sceneInfo.entity->interaction) {
@@ -971,6 +1067,9 @@ void RSDK::ProcessObjectDrawLists()
 #endif
 #if RETRO_PLATFORM == RETRO_3DS && MANIA_DEV_TOOLS
                             const u64 tDraw = svcGetSystemTick();
+#endif
+#if RETRO_PLATFORM == RETRO_VITA && RETRO_GPUFRAME
+                            UiView uiView(sceneInfo.entity->classID, true);
 #endif
                             if (objectClassList[stageObjectIDs[sceneInfo.entity->classID]].draw)
                                 objectClassList[stageObjectIDs[sceneInfo.entity->classID]].draw();
@@ -1268,7 +1367,10 @@ void RSDK::ResetEntity(Entity *entity, uint16 classID, void *data)
             int32 superStore          = superLevels[inheritLevel];
             superLevels[inheritLevel] = 0;
 #endif
-            info->create(data);
+            {
+                UI_VIEW_CREATE(classID);
+                info->create(data);
+            }
 #if RETRO_USE_MOD_LOADER
             superLevels[inheritLevel] = superStore;
 #endif
@@ -1300,7 +1402,10 @@ void RSDK::ResetEntitySlot(uint16 slot, uint16 classID, void *data)
         int32 superStore          = superLevels[inheritLevel];
         superLevels[inheritLevel] = 0;
 #endif
-        object->create(data);
+        {
+            UI_VIEW_CREATE(classID);
+            object->create(data);
+        }
 #if RETRO_USE_MOD_LOADER
         superLevels[inheritLevel] = superStore;
 #endif
@@ -1357,7 +1462,10 @@ Entity *RSDK::CreateEntity(uint16 classID, void *data, int32 x, int32 y)
         int32 superStore          = superLevels[inheritLevel];
         superLevels[inheritLevel] = 0;
 #endif
-        object->create(data);
+        {
+            UI_VIEW_CREATE(classID);
+            object->create(data);
+        }
 #if RETRO_USE_MOD_LOADER
         superLevels[inheritLevel] = superStore;
 #endif
