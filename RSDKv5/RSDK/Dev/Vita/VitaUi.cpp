@@ -149,6 +149,18 @@ void ShearEnd() { sShear.on = false; }
 int32 sClipTop = 0, sClipBot = H; // the rows drawn on (THEME MAIN MENU's list: between the tabs and the info label)
 
 // `c` over the canvas pixel (straight alpha)
+// x / 255 for 0 <= x < 65536, and x / d as a multiply (the blend below ran four divisions a pixel: the CLASSIC theme's
+// translucent panels over its backdrop took 150 ms a redraw)
+inline int32 Div255(int32 x) { return (x + 1 + (x >> 8)) >> 8; }
+struct Recip {
+    uint32 v[256];
+    Recip()
+    {
+        v[0] = 0;
+        for (int32 i = 1; i < 256; ++i) v[i] = (65536 + i - 1) / i;
+    }
+};
+const Recip kRecip;
 inline void PlotRaw(int32 x, int32 y, uint32 c)
 {
     if ((unsigned)x >= W || y < sClipTop || y >= sClipBot)
@@ -161,8 +173,9 @@ inline void PlotRaw(int32 x, int32 y, uint32 c)
     }
     if (!sa)
         return;
-    const int da = A(d) * (255 - sa) / 255, oa = sa + da;
-    d            = Rgba((R(c) * sa + R(d) * da) / oa, (G(c) * sa + G(d) * da) / oa, (B(c) * sa + B(d) * da) / oa, oa);
+    const int da = Div255(A(d) * (255 - sa)), oa = sa + da;
+    const uint32 r = kRecip.v[oa];
+    d = Rgba(((R(c) * sa + R(d) * da) * r) >> 16, ((G(c) * sa + G(d) * da) * r) >> 16, ((B(c) * sa + B(d) * da) * r) >> 16, oa);
 }
 inline void Plot(int32 x, int32 y, uint32 c) { PlotRaw(x + (sShearLock ? sShearDx : ShearAt(y)), y, c); }
 
@@ -188,8 +201,31 @@ void Fill(int32 x, int32 y, int32 w, int32 h, uint32 c)
         }
         return;
     }
-    for (int32 j = 0; j < h; ++j)
-        for (int32 i = 0; i < w; ++i) PlotRaw(x + i, y + j, c);
+    // translucent: PlotRaw's blend with the colour's terms worked out once
+    const int32 sa = A(c);
+    if (!sa)
+        return;
+    // (what is under a panel is mostly the backdrop's two colours: the last pixel's result is kept)
+    const int32 cr = R(c) * sa, cg = G(c) * sa, cb = B(c) * sa;
+    uint32 lastIn = 0, lastOut = c;
+    for (int32 j = 0; j < h; ++j) {
+        uint32 *row = sCanvas + (y + j) * W + x;
+        for (int32 i = 0; i < w; ++i) {
+            const uint32 d = row[i];
+            if (d == lastIn) {
+                row[i] = lastOut;
+                continue;
+            }
+            uint32 out = c;
+            if (A(d)) {
+                const int32 da = Div255(A(d) * (255 - sa)), oa = sa + da;
+                const uint32 r = kRecip.v[oa];
+                out = Rgba(((cr + R(d) * da) * r) >> 16, ((cg + G(d) * da) * r) >> 16, ((cb + B(d) * da) * r) >> 16, oa);
+            }
+            lastIn = d, lastOut = out;
+            row[i] = out;
+        }
+    }
 }
 
 // A filled triangle (pixel centres inside the edges)
@@ -721,16 +757,32 @@ int32 WidePanel(int32 x, int32 y, int32 w, int32 h, uint32 edge, uint32 fill, ui
 // The navy of the game's menus over the whole canvas, with its diagonal stripes a shade lighter from top to bottom
 void Backdrop(int32 top, int32 bottom, int alpha)
 {
-    const uint32 bg = WithAlpha(kBg, alpha), stripe = WithAlpha(Mix(kBg, Hex(0x2A6CF0), 0.14f), alpha);
+    // drawn once for each (top, bottom, alpha) and copied after that
+    static uint32 *cache[2];
+    static int32 cacheKey[2] = { -1, -1 };
+    const int32 key = (top << 20) | (bottom << 8) | alpha, slot = cacheKey[0] == key ? 0 : cacheKey[1] == key ? 1 : -1;
     Mark(0, H);
+    if (slot >= 0 && cache[slot]) {
+        memcpy(sCanvas, cache[slot], (size_t)W * H * 4);
+        return;
+    }
+    const uint32 bg = WithAlpha(kBg, alpha), stripe = WithAlpha(Mix(kBg, Hex(0x2A6CF0), 0.14f), alpha);
     for (int32 y = 0; y < H; ++y) {
         uint32 *row = sCanvas + y * W;
         if (y < top || y >= bottom) {
             for (int32 x = 0; x < W; ++x) row[x] = bg;
             continue;
         }
-        const int32 k = (H * 132 - y) % 132; // the stripes rise to the right, 60 pixels wide, every 132
-        for (int32 x = 0; x < W; ++x) row[x] = (x + k) % 132 < 60 ? stripe : bg;
+        int32 k = (H * 132 - y) % 132; // the stripes rise to the right, 60 pixels wide, every 132
+        for (int32 x = 0; x < W; ++x, k = k == 131 ? 0 : k + 1) row[x] = k < 60 ? stripe : bg;
+    }
+    static int32 next;
+    if (!cache[next])
+        cache[next] = (uint32 *)malloc((size_t)W * H * 4);
+    if (cache[next]) {
+        memcpy(cache[next], sCanvas, (size_t)W * H * 4);
+        cacheKey[next] = key;
+        next ^= 1;
     }
 }
 
@@ -1126,6 +1178,48 @@ void ReadPad()
     }
 }
 bool Tapped() { return sTouchDown && !sTouchWas; }
+
+// The game's own touch input (its menus answer touches, as on the phones): the front screen's fingers, 0..1 over the
+// display, which the game's picture fills in every scaling. Not while SELECT's menu is open, nor until the finger that
+// closed it is lifted. A touch in the bottom left corner opens SELECT's menu (the top corners are the menus' BACK and
+// CONFIRM, and the top left one RSDK's dev menu when the engine has it on; the bottom left one holds only the lives).
+bool sGameTouchHeld;
+void GameTouch(bool menuOpen)
+{
+    SceTouchData touch;
+    memset(&touch, 0, sizeof(touch));
+    const bool down = sceTouchPeek(SCE_TOUCH_PORT_FRONT, &touch, 1) >= 0 && touch.reportNum > 0;
+    touchInfo.count = 0;
+    if (!down)
+        sGameTouchHeld = false;
+    if (menuOpen || sGameTouchHeld || !down)
+        return;
+    const int32 n = touch.reportNum < 0x10 ? touch.reportNum : 0x10;
+    for (int32 i = 0; i < n; ++i) {
+        float x = touch.report[i].x / 1920.0f, y = touch.report[i].y / 1088.0f;
+        touchInfo.x[touchInfo.count]    = x < 0 ? 0 : x > 1 ? 1 : x;
+        touchInfo.y[touchInfo.count]    = y < 0 ? 0 : y > 1 ? 1 : y;
+        touchInfo.down[touchInfo.count] = true;
+        ++touchInfo.count;
+    }
+}
+bool CornerTapped()
+{
+    return Tapped() && sTouchX * 424 <= 32 * W && (H - sTouchY) * 240 <= 32 * H;
+}
+
+// The game's menu sounds for SELECT's menu (UIWidgets' bleep and accept; the woosh going back), when the scene has them
+enum { SFX_NONE, SFX_BLEEP, SFX_ACCEPT, SFX_BACK };
+int32 sSound;
+void MenuSound(int32 kind)
+{
+    const char *const names[] = { "", "Global/MenuBleep.wav", "Global/MenuAccept.wav", "Global/MenuWoosh.wav" };
+    if (kind <= SFX_NONE || kind > SFX_BACK)
+        return;
+    const uint16 sfx = GetSfx(names[kind]);
+    if (sfx < SFX_COUNT)
+        PlaySfx(sfx, 0, 0xFF);
+}
 
 // What the last redraw put where (for the touch screen)
 struct Hit {
@@ -1678,7 +1772,8 @@ void RowText(int32 tab, int32 row, CellText *t)
 // Cross (or a tap on the chosen cell): the next value, or the action
 void ActivateRow(int32 tab, int32 row)
 {
-    row = OptRow(tab, row);
+    sSound = SFX_ACCEPT;
+    row    = OptRow(tab, row);
     switch (tab) {
         case TAB_OPTIONS:
             switch (row) {
@@ -1751,6 +1846,15 @@ void ActivateRow(int32 tab, int32 row)
     }
 }
 
+// Playing (a stage, a Special Stage, the bonus games, a cutscene): not the title, the menus, the credits
+bool InGame()
+{
+    for (int32 c = 0; c < sceneInfo.categoryCount; ++c)
+        if (sceneInfo.listPos >= sceneInfo.listCategory[c].sceneOffsetStart && sceneInfo.listPos <= sceneInfo.listCategory[c].sceneOffsetEnd)
+            return strcmp(sceneInfo.listCategory[c].name, "Presentation") != 0;
+    return false;
+}
+
 void OpenMenu()
 {
     sOpen         = true;
@@ -1761,9 +1865,12 @@ void OpenMenu()
     sPending      = PENDING_NONE;
     if (!TabShown(sTab))
         sTab = TAB_GAME;
+    // as the game's own pause: playing, everything stands still (the menu's own sounds still play); in the game's
+    // menus the music goes on and only the sound effects stop
+    const bool all = InGame();
     for (int32 c = 0; c < CHANNEL_COUNT; ++c) {
         sPausedChannel[c] = false;
-        if (channels[c].state != CHANNEL_IDLE && !(channels[c].state & CHANNEL_PAUSED)) {
+        if (all ? channels[c].state != CHANNEL_IDLE && !(channels[c].state & CHANNEL_PAUSED) : channels[c].state == CHANNEL_SFX) {
             PauseChannel(c);
             sPausedChannel[c] = true;
         }
@@ -1773,8 +1880,9 @@ void OpenMenu()
 
 void CloseMenu()
 {
-    sOpen  = false;
-    sDirty = true;
+    sOpen          = false;
+    sDirty         = true;
+    sGameTouchHeld = true; // the finger that closed it does not touch the game
     for (int32 c = 0; c < CHANNEL_COUNT; ++c)
         if (sPausedChannel[c])
             ResumeChannel(c);
@@ -3435,7 +3543,7 @@ void Redraw()
     ShearEnd();
     const SceInt64 redrawStart = NowUs();
     const int32 oldLo = sDrawnLo, oldHi = sDrawnHi;
-    if (oldLo < oldHi)
+    if (oldLo < oldHi && (sAsking || !sOpen)) // (the menu's backdrop covers the whole canvas in every theme)
         memset(sCanvas + oldLo * W, 0, (size_t)(oldHi - oldLo) * W * 4);
     sDrawnLo = H, sDrawnHi = 0;
     if (sAsking)
@@ -3748,8 +3856,12 @@ bool VitaUi::Frame()
             sToastAch = -1;
             sDirty    = true;
         }
-        if ((sPressed & SCE_CTRL_SELECT) && sceneInfo.state != ENGINESTATE_LOAD && videoSettings.screenCount != 0)
+        const bool open = (sPressed & SCE_CTRL_SELECT) || CornerTapped();
+        if (open && sceneInfo.state != ENGINESTATE_LOAD && videoSettings.screenCount != 0) {
             OpenMenu();
+            MenuSound(SFX_ACCEPT);
+        }
+        GameTouch(sOpen);
         return sOpen;
     }
 
@@ -3758,7 +3870,23 @@ bool VitaUi::Frame()
             CloseMenu();
         return true;
     }
+    const int32 tab = sTab, row = sRow[sTab], pick = sPick, pickRow = sPickRow, detail = sAchDetail;
+    sSound = SFX_NONE;
     MenuInput();
+    if (sOpen) {
+        int32 sound = sSound;
+        if (sound == SFX_ACCEPT && (sPressed & (SCE_CTRL_LEFT | SCE_CTRL_RIGHT)))
+            sound = SFX_BLEEP; // a value changed by left / right
+        if ((sClosing || sClosingTouch) && sPending == PENDING_NONE && sound != SFX_ACCEPT)
+            sound = SFX_BACK;
+        else if (sClosing || sClosingTouch || sPick > pick || (detail < 0 && sAchDetail >= 0))
+            sound = SFX_ACCEPT;
+        else if (sPick < pick || (detail >= 0 && sAchDetail < 0))
+            sound = SFX_BACK;
+        else if (!sound && (sTab != tab || sRow[sTab] != row || (sPick && sPickRow != pickRow)))
+            sound = SFX_BLEEP;
+        MenuSound(sound);
+    }
     // the HUD's blinking labels on the GAME tab; the clock and the battery elsewhere
     // THEME MAIN MENU: the pulsing colour (a step every two frames) and the bounces
     const bool pulse = MenuTheme() && (sPick || sTab != TAB_GAME);
