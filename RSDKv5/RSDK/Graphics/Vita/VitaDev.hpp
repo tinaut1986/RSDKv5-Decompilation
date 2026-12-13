@@ -75,6 +75,8 @@ extern bool freeze;
 // switch tallbg 0: backgrounds on a screen taller than 240 lines drawn as the game draws them (wrapped past their end),
 // without the zone fills of Scene.cpp (tallLayerFills); 1 (default) with them
 extern int32 tallBackgrounds;
+// `uilayer 0`: PIXEL PERFECT draws the pause menu at the stage's size, as before the UI layer (Object.cpp UiView)
+extern int32 uiLayer;
 
 void Log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 // Writes debug/layers.bin: palettes, tileset and every tile layer (layout, line scroll, scroll infos), for tools/vita/layers.py.

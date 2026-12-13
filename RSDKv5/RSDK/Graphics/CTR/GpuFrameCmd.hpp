@@ -39,6 +39,7 @@ struct Cmd {
     uint8 type;
     uint8 kind;    // layer type
     uint8 group;   // sceneInfo.currentDrawGroup when recorded (stereoscopic depth)
+    uint8 ui;      // Vita, PIXEL PERFECT: drawn on the UI layer (424x240, scaled over the stage; GpuFrame::uiLayer)
     int16 clip[4]; // clipBound_X1, Y1, X2, Y2 when the call was made
     int32 pos[2];  // currentScreen->position
     int32 p[15];   // parameters, per type
