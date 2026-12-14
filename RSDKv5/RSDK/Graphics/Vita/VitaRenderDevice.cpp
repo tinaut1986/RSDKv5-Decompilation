@@ -24,7 +24,8 @@ namespace
 {
 
 // The game's picture: as wide as the screen's aspect asks at 240 lines (960x544 -> 424x240), as the SDL2 device chose;
-// the pixel-perfect scalings make the stages larger (Port::GameSize: 960x544 shown 1:1, 480x272 shown 2x).
+// the pixel-perfect scalings with WIDE VIEW ON make the stages larger (Port::GameSize: 960x544 shown 1:1, 480x272 shown
+// 2x); with WIDE VIEW OFF the 424x240 picture is shown 1:1 or 2x in the middle (Port::PictureRect).
 const int32 kGameW = 424;
 const int32 kGameH = SCREEN_YSIZE;
 
@@ -199,12 +200,15 @@ void PresentTexture(SceGxmTexture *tex, int32 w, int32 h, bool sharp, float dim,
     if (!v)
         return;
     // the pixel-perfect scalings: the picture at 1x or 2x in the middle, black around it (the texture coordinates go past
-    // the picture there; the program paints them black)
+    // the picture there; the program paints them black). By the game's size, not the texture's (the pinball's is 2x).
     float u0 = 0.f, v0 = 0.f, u1 = 1.f, v1 = 1.f;
-    const int32 k = !sharp ? 0 : w * 1 == Gxm::DISPLAY_W && h * 1 == Gxm::DISPLAY_H ? 1 : w * 2 == Gxm::DISPLAY_W && h * 2 == Gxm::DISPLAY_H ? 2 : 0;
+    int32 px = 0, py = 0, pw = Gxm::DISPLAY_W, ph = Gxm::DISPLAY_H;
+    if (sharp)
+        Port::PictureRect(&px, &py, &pw, &ph);
+    const bool k = sharp && Port::WholeScale(screens[0].size.x, screens[0].size.y) != 0;
     if (k) {
-        const float dw = (float)(w * k), dh = (float)(h * k);
-        const float x0 = (float)((Gxm::DISPLAY_W - w * k) / 2), y0 = (float)((Gxm::DISPLAY_H - h * k) / 2);
+        const float dw = (float)pw, dh = (float)ph;
+        const float x0 = (float)px, y0 = (float)py;
         u0 = -x0 / dw, u1 = (Gxm::DISPLAY_W - x0) / dw;
         v0 = -y0 / dh, v1 = (Gxm::DISPLAY_H - y0) / dh;
     }
@@ -243,7 +247,10 @@ void PresentTexture(SceGxmTexture *tex, int32 w, int32 h, bool sharp, float dim,
         sceGxmDraw(ctx, SCE_GXM_PRIMITIVE_TRIANGLE_STRIP, SCE_GXM_INDEX_FORMAT_U16, idx, 4);
         return;
     }
-    if (k && sCopyReady) {
+    // the plain copy only where the picture covers the display: it has no black around (the shipped programs are
+    // compiled on the console, so WIDE VIEW OFF's border is the sharp-bilinear program's, at nearest)
+    const bool whole = k && pw == Gxm::DISPLAY_W && ph == Gxm::DISPLAY_H;
+    if (whole && sCopyReady) {
         sceGxmTextureSetMinFilter(tex, SCE_GXM_TEXTURE_FILTER_POINT);
         sceGxmTextureSetMagFilter(tex, SCE_GXM_TEXTURE_FILTER_POINT);
         sceGxmSetVertexProgram(ctx, sCopy.vertex);

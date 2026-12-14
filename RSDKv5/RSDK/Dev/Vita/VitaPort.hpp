@@ -14,15 +14,23 @@ namespace Port
 
 extern int fps;          // OPTIONS > SHOW FPS: 0 off, 1 top left, 2 top right, 3 bottom left, 4 bottom right
 extern int scale;        // OPTIONS > SCALING: 0 sharp (even pixels, soft edges), 1 smooth (bilinear), 2 pixel (nearest),
-                         // 3 pixel perfect (stages 960x544 at 1x), 4 pixel perfect x2 (stages 480x272 at 2x): a larger
-                         // view that fills the screen unscaled; the menus and other scenes stay 424x240, sharp
+                         // 3 pixel perfect (each game pixel one screen pixel), 4 pixel perfect x2 (each game pixel 2x2)
 enum { SCALE_PERFECT = 3, SCALE_PERFECT2 = 4, SCALE_COUNT = 5 };
+// OPTIONS > WIDE VIEW (issue #27; OFF by default, ON for settings saved before it with a pixel-perfect scaling).
+// ON: a stage sees more around: 960x544 at 1x and 480x272 at 2x with the pixel-perfect scalings, 640x362 scaled 1.5x
+// with the others; the menus and other scenes stay 424x240, filling the screen. OFF: every scene stays 424x240:
+// filling the screen, or with the pixel-perfect scalings at 1x or 2x (848x480) in the middle, black around it.
+extern bool wideView;
+// Whole screen pixels a game pixel takes for a picture of the game's w x h (1 or 2), or 0: the picture fills the screen.
+int32 WholeScale(int32 w, int32 h);
+// Where the game's picture is on the 960x544 display (screen 0's size, the scaling and the view).
+void PictureRect(int32 *x, int32 *y, int32 *w, int32 *h);
 extern bool frameSkip; // OPTIONS > FRAME SKIP: a pass the GPU makes late is not drawn, the game keeps its speed; off by default
 extern bool stageView; // the scene takes the PIXEL PERFECT view: a stage, a special stage or a stage cutscene (not the
                        // menus, Blue Spheres, Puyo Puyo, D.A. Garden, Try Again or the pinball: RenderDevice::SceneLoading)
 extern int32 pictureScale; // the GPU draws the scene's picture at this many times the game's size (2 on the pinball:
                            // its 3D table and models come out sharp; RenderDevice::SceneLoading), else 1
-// The game's picture for the scaling and the scene: 424x240 (fills the screen at 2.26x), 960x544 or 480x272.
+// The game's picture for the scaling, the view and the scene: 424x240, or 960x544 / 480x272 (WIDE VIEW, a stage).
 void GameSize(int32 *w, int32 *h);
 extern bool plus;        // OPTIONS > PLUS: Sonic Mania Plus content (Mighty, Ray, Encore); off by default, read at boot
 extern bool plusAsked;   // the one-time question (OfferPlus) was answered

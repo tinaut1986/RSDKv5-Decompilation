@@ -1180,8 +1180,8 @@ void ReadPad()
 bool Tapped() { return sTouchDown && !sTouchWas; }
 
 // The game's own touch input (its menus answer touches, as on the phones): the front screen's fingers, 0..1 over the
-// display, which the game's picture fills in every scaling. Not while SELECT's menu is open, nor until the finger that
-// closed it is lifted. A touch in the bottom left corner opens SELECT's menu (the top corners are the menus' BACK and
+// game's picture (the whole display but with WIDE VIEW OFF at a pixel-perfect scaling: Port::PictureRect). Not while
+// SELECT's menu is open, nor until the finger that closed it is lifted. A touch in the bottom left corner opens SELECT's menu (the top corners are the menus' BACK and
 // CONFIRM, and the top left one RSDK's dev menu when the engine has it on; the bottom left one holds only the lives).
 bool sGameTouchHeld;
 void GameTouch(bool menuOpen)
@@ -1194,9 +1194,11 @@ void GameTouch(bool menuOpen)
         sGameTouchHeld = false;
     if (menuOpen || sGameTouchHeld || !down)
         return;
+    int32 px, py, pw, ph;
+    Port::PictureRect(&px, &py, &pw, &ph);
     const int32 n = touch.reportNum < 0x10 ? touch.reportNum : 0x10;
     for (int32 i = 0; i < n; ++i) {
-        float x = touch.report[i].x / 1920.0f, y = touch.report[i].y / 1088.0f;
+        float x = (touch.report[i].x * 0.5f - px) / pw, y = (touch.report[i].y * 0.5f - py) / ph;
         touchInfo.x[touchInfo.count]    = x < 0 ? 0 : x > 1 ? 1 : x;
         touchInfo.y[touchInfo.count]    = y < 0 ? 0 : y > 1 ? 1 : y;
         touchInfo.down[touchInfo.count] = true;
@@ -1544,7 +1546,7 @@ void NextTab(int32 dir)
 int32 RowCount(int32 tab)
 {
     switch (tab) {
-        case TAB_OPTIONS: return 10;
+        case TAB_OPTIONS: return 11;
         case TAB_UPDATES: return 4;
         case TAB_ACH: return AchCount();
         case TAB_EXTRAS: return 4;
@@ -1566,6 +1568,7 @@ int32 ContentTop() { return Port::theme == Port::THEME_MANIA ? 112 : Port::theme
 
 const char *const kFpsName[5]   = { "OFF", "TOP LEFT", "TOP RIGHT", "BOTTOM LEFT", "BOTTOM RIGHT" };
 const char *const kScaleName[Port::SCALE_COUNT] = { "SHARP", "SMOOTH", "PIXEL", "PIXEL PERFECT", "PIXEL PERFECT X2" };
+bool PerfectScale() { return Port::scale == Port::SCALE_PERFECT || Port::scale == Port::SCALE_PERFECT2; }
 const char *const kThemeName[Port::THEME_COUNT] = { "CLASSIC", "MANIA", "PAUSE", "MAIN MENU" };
 const char *const kCharName[Port::CHAR_COUNT]   = { "DEFAULT", "SONIC", "TAILS", "KNUCKLES", "MIGHTY", "RAY" };
 // EXTRAS > CHARACTER's choices: Mighty and Ray with Plus only
@@ -1577,10 +1580,10 @@ struct CellText {
     int32 index, count; // the value's place among `count` (cross goes to the next); count 0: an action
 };
 
-// OPTIONS in groups: the picture (SCALING, FRAME SKIP, SHOW FPS), the game (PLUS, EXTRAS, CAMERA), the look (LOADING,
-// THEME, FONT), then INTRO VIDEO. kOptRow[place] is the option's case below (the settings are saved by name).
-const int32 kOptRow[10] = { 1, 6, 0, 3, 4, 2, 9, 7, 8, 5 };
-int32 OptRow(int32 tab, int32 row) { return tab == TAB_OPTIONS && row >= 0 && row < 10 ? kOptRow[row] : row; }
+// OPTIONS in groups: the picture (SCALING, WIDE VIEW, FRAME SKIP, SHOW FPS), the game (PLUS, EXTRAS, CAMERA), the look
+// (LOADING, THEME, FONT), then INTRO VIDEO. kOptRow[place] is the option's case below (the settings are saved by name).
+const int32 kOptRow[11] = { 1, 10, 6, 0, 3, 4, 2, 9, 7, 8, 5 };
+int32 OptRow(int32 tab, int32 row) { return tab == TAB_OPTIONS && row >= 0 && row < 11 ? kOptRow[row] : row; }
 
 void RowText(int32 tab, int32 row, CellText *t)
 {
@@ -1607,11 +1610,21 @@ void RowText(int32 tab, int32 row, CellText *t)
                     t->name = "SCALING";
                     snprintf(t->value, cap, "%s", kScaleName[Port::scale]);
                     t->index = Port::scale, t->count = Port::SCALE_COUNT;
-                    t->help  = Port::scale == 0   ? "Even pixels with soft edges: the 424x240 picture is 2.26 times larger."
+                    t->help  = Port::scale == 0   ? "Even pixels with soft edges: the picture scaled to fill the screen."
                                : Port::scale == 1 ? "Bilinear: the softest picture."
                                : Port::scale == 2 ? "Nearest pixel: hard edges, some pixels wider than others."
-                               : Port::scale == 3 ? "One game pixel a screen pixel: stages fill the screen at 960x544, far more around. Heavy: FRAME SKIP helps. Menus stay 424x240."
-                                                  : "Every game pixel 2x2: stages fill the screen at 480x272, a little more around. Menus stay 424x240.";
+                               : Port::scale == 3 ? (Port::wideView ? "One game pixel a screen pixel: stages fill the screen at 960x544, far more around. Heavy: FRAME SKIP helps. Menus stay 424x240."
+                                                                    : "One game pixel a screen pixel: the 424x240 picture small in the middle, black around it.")
+                               : Port::wideView ? "Every game pixel 2x2: stages fill the screen at 480x272, a little more around. Menus stay 424x240."
+                                                : "Every game pixel 2x2: the 424x240 picture at 848x480 in the middle, a black border around it.";
+                    break;
+                case 10:
+                    t->name = "WIDE VIEW";
+                    onOff(Port::wideView);
+                    t->help  = !PerfectScale() ? (Port::wideView ? "Stages show more around the player (640x362, 1.5 times larger). Menus stay 424x240."
+                                                                 : "The game's own 424x240 view, as on the original, filling the screen.")
+                               : Port::wideView ? "Stages grow to fill the screen at this scaling: you see more around the player."
+                                                : "The game's own 424x240 view at whole pixels, as on the original, with a black border.";
                     break;
                 case 2:
                     t->name = "CAMERA";
@@ -1786,6 +1799,7 @@ void ActivateRow(int32 tab, int32 row)
                 case 7: Port::theme = (Port::theme + 1) % Port::THEME_COUNT; break;
                 case 8: Port::gameFont = !Port::gameFont; break;
                 case 9: Port::loadIcon = !Port::loadIcon; break;
+                case 10: Port::wideView = !Port::wideView; break;
                 case 5:
                     if (sceneInfo.listData) {
                         sPending = PENDING_INTRO;
@@ -3468,15 +3482,18 @@ void DrawLoadIcon()
         return;
     // As big as the game's own ball in its menus, whatever the scaling: there the picture is always 424x240 (PIXEL
     // PERFECT draws stages at 960x544 or 480x272, where the ball would be a third or two thirds of that). One game
-    // pixel: W / gw by H / gh canvas pixels; each texel as its own block.
+    // pixel: pw / gw by ph / gh canvas pixels (the picture's place: the display, or WIDE VIEW OFF's box in the middle);
+    // each texel as its own block.
     const int32 gw = 424, gh = 240;
+    int32 px, py, pw, ph;
+    Port::PictureRect(&px, &py, &pw, &ph);
     for (int32 j = 0; j < a.h; ++j) {
-        const int32 ya = (gh - 24 + a.py + j) * H / gh, yb = (gh - 24 + a.py + j + 1) * H / gh;
+        const int32 ya = py + (gh - 24 + a.py + j) * ph / gh, yb = py + (gh - 24 + a.py + j + 1) * ph / gh;
         for (int32 i = 0; i < a.w; ++i) {
             const uint32 c = a.pix[j * a.w + i];
             if (!c)
                 continue;
-            const int32 xa = (gw - 24 + a.px + i) * W / gw, xb = (gw - 24 + a.px + i + 1) * W / gw;
+            const int32 xa = px + (gw - 24 + a.px + i) * pw / gw, xb = px + (gw - 24 + a.px + i + 1) * pw / gw;
             Fill(xa, ya, xb - xa, yb - ya, c);
         }
     }
