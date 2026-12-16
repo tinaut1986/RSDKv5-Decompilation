@@ -1,0 +1,2 @@
+- OPTIONS > WIDE VIEW: ON lets a stage see more of the level, as before. OFF keeps every scene at the game's own 424x240; with PIXEL PERFECT it is drawn at whole pixels in the middle of the screen (1x, or 848x480 with X2), with a black border around it.
+- The main menu's pictures (OPTIONS, TIME ATTACK and the others) no longer show a thin line of the background down their left edge.
