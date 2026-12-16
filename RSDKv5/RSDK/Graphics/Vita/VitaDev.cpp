@@ -111,6 +111,11 @@ void ReadSwitches()
             VitaDev::Log("switch scale %d", Port::scale);
             continue;
         }
+        if (!strcmp(name, "view")) {
+            Port::wideView = value != 0;
+            VitaDev::Log("switch view %d", value);
+            continue;
+        }
         if (!strcmp(name, "fps")) {
             Port::fps = value;
             VitaDev::Log("switch fps %d", value);

@@ -21,9 +21,30 @@ int32 Port::pictureScale = 1;
 bool Port::frameSkip    = false;
 void Port::GameSize(int32 *w, int32 *h)
 {
-    const bool perfect = stageView && (scale == SCALE_PERFECT || scale == SCALE_PERFECT2);
-    *w                 = !perfect ? 424 : scale == SCALE_PERFECT ? 960 : 480;
-    *h                 = !perfect ? 240 : scale == SCALE_PERFECT ? 544 : 272;
+    const bool wide = stageView && wideView;
+    // WIDE VIEW with SHARP, SMOOTH or PIXEL: 640x362, scaled 1.5x to fill the screen (more around than 424x240, less
+    // small than PIXEL PERFECT's 960x544)
+    *w = !wide ? 424 : scale == SCALE_PERFECT ? 960 : scale == SCALE_PERFECT2 ? 480 : 640;
+    *h = !wide ? 240 : scale == SCALE_PERFECT ? 544 : scale == SCALE_PERFECT2 ? 272 : 362;
+}
+bool Port::wideView = false;
+int32 Port::WholeScale(int32 w, int32 h)
+{
+    if (scale != SCALE_PERFECT && scale != SCALE_PERFECT2)
+        return 0;
+    // WIDE VIEW: only a stage, which took the screen's size at that scale; off: every scene's 424x240
+    if (wideView && !stageView)
+        return 0;
+    const int32 k = scale == SCALE_PERFECT ? 1 : 2;
+    return w * k <= 960 && h * k <= 544 ? k : 0;
+}
+void Port::PictureRect(int32 *x, int32 *y, int32 *w, int32 *h)
+{
+    const int32 k = videoSettings.screenCount ? WholeScale(screens[0].size.x, screens[0].size.y) : 0;
+    *w = k ? screens[0].size.x * k : 960;
+    *h = k ? screens[0].size.y * k : 544;
+    *x = (960 - *w) / 2;
+    *y = (544 - *h) / 2;
 }
 bool Port::plus        = false;
 bool Port::plusAsked   = false;
@@ -49,11 +70,14 @@ void Port::Load()
     if (f) {
         char key[24];
         int v;
+        bool viewRead = false;
         while (fscanf(f, " %23[^=]=%d", key, &v) == 2) {
             if (!strcmp(key, "fps"))
                 fps = v < 0 || v > 4 ? 0 : v;
             else if (!strcmp(key, "scale"))
                 scale = v < 0 || v >= SCALE_COUNT ? 0 : v;
+            else if (!strcmp(key, "view"))
+                wideView = v != 0, viewRead = true;
             else if (!strcmp(key, "frameskip"))
                 frameSkip = v != 0;
             else if (!strcmp(key, "autoupdate"))
@@ -84,6 +108,9 @@ void Port::Load()
                 loadIcon = v != 0;
         }
         fclose(f);
+        // settings from before OPTIONS > WIDE VIEW: the pixel-perfect scalings keep their wide stages, the rest the 424x240 view
+        if (!viewRead)
+            wideView = scale == SCALE_PERFECT || scale == SCALE_PERFECT2;
     }
     SetExtras(extras);
 }
@@ -98,7 +125,7 @@ void Port::Save()
         return;
     fprintf(f, "fps=%d\nscale=%d\nplus=%d\nplusasked=%d\nextras=%d\nimmortal=%d\nairjump=%d\ncamera=%d\nframeskip=%d\nautoupdate=%d\nbetas=%d\ntheme=%d\nfont=%d\n", fps, scale, (int)plus, (int)plusAsked,
             (int)extras, (int)(extras && immortal), (int)(extras && airJump), (int)cameraAhead, (int)frameSkip, (int)autoUpdate, (int)betas, theme, (int)gameFont);
-    fprintf(f, "trophynote=%d\ncharacter=%d\nloading=%d\n", (int)trophyNote, extras ? character : 0, (int)loadIcon);
+    fprintf(f, "trophynote=%d\ncharacter=%d\nloading=%d\nview=%d\n", (int)trophyNote, extras ? character : 0, (int)loadIcon, (int)wideView);
     fclose(f);
 }
 

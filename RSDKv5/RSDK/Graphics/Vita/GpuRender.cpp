@@ -1216,7 +1216,13 @@ void EmitSprite(const Cmd &c)
     SheetTex *s   = p[9] == 0 ? TileSheet(sx, sy, w, h, off) : Sheet(p[9]);
     if (!s)
         return;
-    const float a0[2]     = { (float)((dir & FLIP_X) ? sx + w - 1 : sx) + off[0], (float)((dir & FLIP_Y) ? sy + h - 1 : sy) + off[1] };
+    // Box puts the first picture pixel's centre on the texel's edge (u = sx exactly), and the GPU's interpolation can
+    // land a hair under it: the shader's 1/128 margin was not always enough, so the first column or row read the texel
+    // before the source rectangle and was discarded (issue #27: a line of the background or of the main menu's lime
+    // mask down the left of its pictures, which start at x = 0). Moving the start half a picture pixel on puts every
+    // centre in the middle of its share of the texel; a flipped axis reads its texel from the far side.
+    const float inX = (dir & FLIP_X) ? 1.0f - sHalf : sHalf, inY = (dir & FLIP_Y) ? 1.0f - sHalf : sHalf;
+    const float a0[2]     = { (float)((dir & FLIP_X) ? sx + w - 1 : sx) + off[0] + inX, (float)((dir & FLIP_Y) ? sy + h - 1 : sy) + off[1] + inY };
     const float dx[2]     = { (dir & FLIP_X) ? -1.0f : 1.0f, 0 };
     const float dy[2]     = { 0, (dir & FLIP_Y) ? -1.0f : 1.0f };
     const float bounds[4] = { sx + off[0], sy + off[1], sx + w + off[0], sy + h + off[1] };

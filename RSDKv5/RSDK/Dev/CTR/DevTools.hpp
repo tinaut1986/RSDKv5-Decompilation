@@ -94,9 +94,9 @@ void ShotFromFile();
 void Mark();             // writes a mark into log.txt and the perf CSV
 // The switches survive between sessions, in the port's file with the player's options (Port::Save,
 // port-settings.ini), written on every change and read at start. DRAW LISTS is not saved: off it leaves a blank
-// picture, which is a poor thing to wake up to. SaveSwitches writes them into that file (a FILE*).
+// picture, which is a poor thing to wake up to. SaveSwitches appends them to that file's text.
 void SaveSettings();
-void SaveSwitches(void *file);
+void SaveSwitches(char *out, unsigned cap);
 // Draw order of the last frame, run-length coded ("L2 S37 L1 S5 R1"): L tile layer, S sprite, R rotozoom/deform,
 // F face, 3 3D scene, P shape. Fed by the stage scopes; SITE ORDER prints it.
 void OrderBegin();
