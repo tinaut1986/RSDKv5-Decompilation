@@ -7,7 +7,9 @@
 
 #if RETRO_PLATFORM == RETRO_VITA
 
+#include <psp2/apputil.h>
 #include <psp2/io/stat.h>
+#include <psp2/system_param.h>
 #include <stdio.h>
 #include <string.h>
 #include <strings.h>
@@ -59,6 +61,26 @@ bool Port::betas       = PORT_IS_BETA != 0;
 int Port::theme        = Port::THEME_CLASSIC;
 bool Port::gameFont    = false;
 bool Port::loadIcon    = false;
+int Port::acceptButton = Port::ACCEPT_AUTO;
+
+bool Port::SystemCircleAccepts()
+{
+    static int circle = -1;
+    if (circle < 0) {
+        SceAppUtilInitParam init;
+        SceAppUtilBootParam boot;
+        memset(&init, 0, sizeof(init));
+        memset(&boot, 0, sizeof(boot));
+        sceAppUtilInit(&init, &boot); // an error when something already did it: the read below works either way
+        int v = SCE_SYSTEM_PARAM_ENTER_BUTTON_CROSS;
+        if (sceAppUtilSystemParamGetInt(SCE_SYSTEM_PARAM_ID_ENTER_BUTTON, &v) < 0)
+            v = SCE_SYSTEM_PARAM_ENTER_BUTTON_CROSS;
+        circle = v == SCE_SYSTEM_PARAM_ENTER_BUTTON_CIRCLE;
+    }
+    return circle != 0;
+}
+bool Port::CircleAccepts() { return acceptButton == ACCEPT_AUTO ? SystemCircleAccepts() : acceptButton == ACCEPT_CIRCLE; }
+void Port::ApplyAccept() { engine.confirmFlip = CircleAccepts(); }
 
 static void SettingsPath(char *out, size_t size) { snprintf(out, size, "%sport-settings.ini", BASE_PATH); }
 
@@ -106,6 +128,8 @@ void Port::Load()
                 gameFont = v != 0;
             else if (!strcmp(key, "loading"))
                 loadIcon = v != 0;
+            else if (!strcmp(key, "accept"))
+                acceptButton = v < 0 || v >= ACCEPT_COUNT ? ACCEPT_AUTO : v;
         }
         fclose(f);
         // settings from before OPTIONS > WIDE VIEW: the pixel-perfect scalings keep their wide stages, the rest the 424x240 view
@@ -113,6 +137,7 @@ void Port::Load()
             wideView = scale == SCALE_PERFECT || scale == SCALE_PERFECT2;
     }
     SetExtras(extras);
+    ApplyAccept();
 }
 
 void Port::Save()
@@ -125,7 +150,8 @@ void Port::Save()
         return;
     fprintf(f, "fps=%d\nscale=%d\nplus=%d\nplusasked=%d\nextras=%d\nimmortal=%d\nairjump=%d\ncamera=%d\nframeskip=%d\nautoupdate=%d\nbetas=%d\ntheme=%d\nfont=%d\n", fps, scale, (int)plus, (int)plusAsked,
             (int)extras, (int)(extras && immortal), (int)(extras && airJump), (int)cameraAhead, (int)frameSkip, (int)autoUpdate, (int)betas, theme, (int)gameFont);
-    fprintf(f, "trophynote=%d\ncharacter=%d\nloading=%d\nview=%d\n", (int)trophyNote, extras ? character : 0, (int)loadIcon, (int)wideView);
+    fprintf(f, "trophynote=%d\ncharacter=%d\nloading=%d\nview=%d\naccept=%d\n", (int)trophyNote, extras ? character : 0, (int)loadIcon, (int)wideView,
+            acceptButton);
     fclose(f);
 }
 

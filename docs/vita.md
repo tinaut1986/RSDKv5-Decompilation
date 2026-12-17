@@ -334,3 +334,5 @@ frame skip off and read the last `perf:` line after ~10 s.
 - Comparing a 512x512 tile map every frame to notice changes cost ~6 ms on the console: the engine now notes the rows
   it writes (`LayoutRowsChanged` in `Scene.hpp`; the game never writes the maps itself).
 - A fresh install has no `debug/` folder: the dev log creates it.
+
+OPTIONS > ACCEPT BUTTON (asked on r/VitaPiracy): AUTO (the default) reads the console's SCE_SYSTEM_PARAM_ID_ENTER_BUTTON, CROSS and CIRCLE force one. `Port::ApplyAccept` hands it to the game as `engine.confirmFlip` (the API's SYSTEM_CONFIRM_FLIP, as the 3DS uses for A/B): UIControl swaps confirm and back and UIButtonPrompt / HUD swap the cross and circle icons. The SELECT menu swaps the two bits in `ReadPad` (its code keeps SCE_CTRL_CROSS = accept) and draws BTN_OK / BTN_BACK swapped; the option's values are the game's own icons inline in the text (TXT_CROSS / TXT_CIRCLE).

@@ -56,6 +56,14 @@ extern bool gameFont; // OPTIONS > FONT: the game's own letters (UI/SmallFont.bi
 // OPTIONS > LOADING: false BAR (the box with what is loading and a progress bar), true ICON (only the game's own spinning
 // ball, UI/WaitSpinner.bin, in the picture's bottom right corner where UIWaitSpinner draws it)
 extern bool loadIcon;
+// OPTIONS > ACCEPT BUTTON: the face button that confirms in the game's menus and in the SELECT menu (the other one goes
+// back). AUTO follows the console's own (SCE_SYSTEM_PARAM_ID_ENTER_BUTTON: circle on Japanese and Asian consoles).
+// The game gets it as the engine's confirm flip (engine.confirmFlip): its menus' input and its button prompts.
+enum { ACCEPT_AUTO, ACCEPT_CROSS, ACCEPT_CIRCLE, ACCEPT_COUNT };
+extern int acceptButton;
+bool SystemCircleAccepts(); // the console's own setting
+bool CircleAccepts();       // the option resolved
+void ApplyAccept();         // hands it to the game (Load and the option do it)
 
 void Load(); // before the engine starts
 void Save();

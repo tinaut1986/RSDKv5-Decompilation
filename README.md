@@ -92,7 +92,8 @@ The bottom screen's themes (CLASSIC, OPTIONS, PAUSE, MAIN MENU) and the notice o
   * ACHIEVEMENTS.
   * OPTIONS: an FPS counter, the scaling, the camera, Sonic Mania Plus, the EXTRAS tab, the intro video, FRAME SKIP,
     the theme, the font, and the loading screen (LOADING: a box with a progress bar, or only the game's own spinning
-    ball in the bottom right corner, as the original).
+    ball in the bottom right corner, as the original), and the accept button (AUTO follows the console's own; cross or
+    circle swaps accept and back in the game's menus and this one).
   * UPDATES: version, update, betas, check at start, and the notes of what is new.
   * EXTRAS (when turned on): immortal, air jump (hold triangle), the character (Mania Mode: Sonic, Tails, Knuckles, and
     Mighty and Ray with Plus; it changes at once in a stage) and a stage select.
