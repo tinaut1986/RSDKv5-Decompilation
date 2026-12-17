@@ -37,7 +37,7 @@ using namespace RSDK;
 // game's four colours, the game's own HUD art (TIME / RINGS / SCORE labels and digits, the ring, the lives' heads, the
 // item boxes' icons) and the save select's emeralds, copied out of the game's sprite sheets at boot. The text is the
 // console's own font (ScePvf, antialiased, at the display's resolution), the buttons are drawn as the console's
-// (cross, circle, the d-pad, L / R), the options are a grid of cells as on the 3DS, and the front touch screen works.
+// (cross, circle, the d-pad, L / R; accept and back as OPTIONS > ACCEPT BUTTON says), the options are a grid of cells as on the 3DS, and the front touch screen works.
 
 namespace
 {
@@ -503,14 +503,22 @@ GameRef GameGlyphOf(int font, char c)
 // A space 4 pixels wide at every size (the capitals' own are wider than their letters)
 int32 GameAdv(const GameRef &r) { return r.g->pix && !r.space ? (r.g->w + r.gap) * r.s : 4 * r.s; }
 
+// TXT_CROSS / TXT_CIRCLE in a text: that face button's icon in its place (OPTIONS > ACCEPT BUTTON's values), the game's
+// own when its art was copied (DrawInlineBtn, below)
+#define TXT_CROSS  "\x01"
+#define TXT_CIRCLE "\x02"
+enum { INLINE_BTN_W = 26 };
+inline bool InlineBtn(char c) { return c == 1 || c == 2; }
+void DrawInlineBtn(char c, int32 x, int32 cy);
+
 int32 TextW(const char *s, int font = F_BODY, int32 n = -1)
 {
     int32 w = 0;
     if (GameText()) {
-        for (int32 i = 0; s[i] && (n < 0 || i < n); ++i) w += GameAdv(GameGlyphOf(font, s[i]));
+        for (int32 i = 0; s[i] && (n < 0 || i < n); ++i) w += InlineBtn(s[i]) ? INLINE_BTN_W : GameAdv(GameGlyphOf(font, s[i]));
         return w;
     }
-    for (int32 i = 0; s[i] && (n < 0 || i < n); ++i) w += GlyphOf(font, s[i]).adv;
+    for (int32 i = 0; s[i] && (n < 0 || i < n); ++i) w += InlineBtn(s[i]) ? INLINE_BTN_W : GlyphOf(font, s[i]).adv;
     return w;
 }
 
@@ -574,6 +582,11 @@ int32 Text(int32 x, int32 cy, const char *s, uint32 c, int font = F_BODY, int al
         Mark(cy - 30, 60);
         int32 at = x;
         for (const char *p = buf; *p; ++p) {
+            if (InlineBtn(*p)) {
+                DrawInlineBtn(*p, at, cy);
+                at += INLINE_BTN_W;
+                continue;
+            }
             const GameRef r = GameGlyphOf(font, *p);
             if (!r.space)
                 GameGlyphAt(at, cy, r, c);
@@ -587,6 +600,10 @@ int32 Text(int32 x, int32 cy, const char *s, uint32 c, int font = F_BODY, int al
     if (shadow) {
         int32 at = x;
         for (const char *p = buf; *p; ++p) {
+            if (InlineBtn(*p)) {
+                at += INLINE_BTN_W;
+                continue;
+            }
             const Glyph &g = GlyphOf(font, *p);
             GlyphAt(at + sh, baseline + sh, g, Rgba(0, 0, 0, 160));
             at += g.adv;
@@ -594,6 +611,11 @@ int32 Text(int32 x, int32 cy, const char *s, uint32 c, int font = F_BODY, int al
     }
     int32 at = x;
     for (const char *p = buf; *p; ++p) {
+        if (InlineBtn(*p)) {
+            DrawInlineBtn(*p, at, cy);
+            at += INLINE_BTN_W;
+            continue;
+        }
         const Glyph &g = GlyphOf(font, *p);
         GlyphAt(at, baseline, g, c);
         at += g.adv;
@@ -798,7 +820,8 @@ void Bitmap(const char *const *rows, int32 n, int32 cx, int32 cy, uint32 col, in
 
 // ---- the console's buttons
 
-enum Btn { BTN_CROSS, BTN_CIRCLE, BTN_TRIANGLE, BTN_SQUARE, BTN_UPDOWN, BTN_LEFTRIGHT, BTN_DPAD, BTN_L, BTN_R, BTN_SELECT, BTN_START };
+// BTN_OK / BTN_BACK: the accept and back buttons, drawn as cross and circle, or swapped (OPTIONS > ACCEPT BUTTON)
+enum Btn { BTN_OK, BTN_BACK, BTN_TRIANGLE, BTN_SQUARE, BTN_UPDOWN, BTN_LEFTRIGHT, BTN_DPAD, BTN_L, BTN_R, BTN_SELECT, BTN_START };
 enum { BTN_R_PX = 11 }; // a face button's radius
 
 int32 BtnW(Btn b)
@@ -815,27 +838,29 @@ int32 BtnW(Btn b)
 bool DrawGameButton(int i, int32 cx, int32 cy); // the game's own PlayStation button (below, with the game's art)
 
 // The button `b` with its left edge at x, centred on cy; returns its width.
-int32 DrawBtn(int32 x, int32 cy, Btn b)
+int32 DrawBtn(int32 x, int32 cy, Btn b, bool literal = false)
 {
+    if (!literal && Port::CircleAccepts() && (b == BTN_OK || b == BTN_BACK))
+        b = b == BTN_OK ? BTN_BACK : BTN_OK; // the shape below: BTN_OK's is the cross
     ShearElem shear(cy);
     const float r = BTN_R_PX, cx = x + r + 0.5f, fy = (float)cy;
     const uint32 disc = Rgba(28, 30, 40), rim = Rgba(150, 156, 172);
     switch (b) {
-        case BTN_CROSS:
-        case BTN_CIRCLE:
+        case BTN_OK:
+        case BTN_BACK:
         case BTN_TRIANGLE:
         case BTN_SQUARE: {
-            if (Styled() && DrawGameButton(b == BTN_CROSS ? 0 : b == BTN_CIRCLE ? 1 : b == BTN_SQUARE ? 2 : 3, (int32)cx, cy))
+            if (Styled() && DrawGameButton(b == BTN_OK ? 0 : b == BTN_BACK ? 1 : b == BTN_SQUARE ? 2 : 3, (int32)cx, cy))
                 return BtnW(b);
             Ring(cx, fy, r, 0, rim);
             Ring(cx, fy, r - 1.5f, 0, disc);
             const float k = r * 0.42f, t = r * 0.2f;
-            if (b == BTN_CROSS) {
+            if (b == BTN_OK) {
                 const uint32 c = Rgba(124, 178, 232);
                 Line(cx - k, fy - k, cx + k, fy + k, t, c);
                 Line(cx - k, fy + k, cx + k, fy - k, t, c);
             }
-            else if (b == BTN_CIRCLE)
+            else if (b == BTN_BACK)
                 Ring(cx, fy, r * 0.52f, r * 0.33f, Rgba(255, 102, 102));
             else if (b == BTN_TRIANGLE) {
                 const uint32 c = Rgba(64, 224, 160);
@@ -1084,6 +1109,14 @@ bool DrawGameButton(int i, int32 cx, int32 cy)
     return true;
 }
 
+// A text's TXT_CROSS / TXT_CIRCLE: the game's own icon (its colours, whatever the theme), else the drawn one
+void DrawInlineBtn(char c, int32 x, int32 cy)
+{
+    const int32 cx = x + INLINE_BTN_W / 2;
+    if (!DrawGameButton(c == 1 ? 0 : 1, cx, cy))
+        DrawBtn(cx - BTN_R_PX, cy, c == 1 ? BTN_OK : BTN_BACK, true);
+}
+
 // HUD_DrawNumbersBase10:the digits from the right, 8 px apart, the last one at (x, y); digits 0: as many as needed
 void DrawNumber(int value, int digits, int32 x, int32 y, int32 s)
 {
@@ -1107,7 +1140,14 @@ bool Flash() { return (NowUs() / (1000000 * 8 / 60)) & 1; } // the HUD's 8-frame
 
 // ---------------------------------------------------------------- input
 
+// ReadPad swaps cross and circle with ACCEPT BUTTON CIRCLE: in this menu SCE_CTRL_CROSS stands for the accept
+// button and SCE_CTRL_CIRCLE for the back one, whichever the player chose.
 uint32 sHeld, sPressed;
+uint32 SwapOkBack(uint32 b)
+{
+    const uint32 x = SCE_CTRL_CROSS | SCE_CTRL_CIRCLE;
+    return (b & x) == SCE_CTRL_CROSS || (b & x) == SCE_CTRL_CIRCLE ? b ^ x : b;
+}
 int32 sRepeatFrames;
 bool sTouchDown, sTouchWas;
 int32 sTouchX, sTouchY; // canvas pixels
@@ -1156,7 +1196,7 @@ void ReadPad()
 #if !PORT_IS_RELEASE
     pad.buttons |= DebugKeys();
 #endif
-    const uint32 b      = pad.buttons;
+    const uint32 b      = Port::CircleAccepts() ? SwapOkBack(pad.buttons) : pad.buttons;
     sStickRY            = pad.ry;
     sPressed            = b & ~sHeld;
     sHeld               = b;
@@ -1546,7 +1586,7 @@ void NextTab(int32 dir)
 int32 RowCount(int32 tab)
 {
     switch (tab) {
-        case TAB_OPTIONS: return 11;
+        case TAB_OPTIONS: return 12;
         case TAB_UPDATES: return 4;
         case TAB_ACH: return AchCount();
         case TAB_EXTRAS: return 4;
@@ -1581,9 +1621,10 @@ struct CellText {
 };
 
 // OPTIONS in groups: the picture (SCALING, WIDE VIEW, FRAME SKIP, SHOW FPS), the game (PLUS, EXTRAS, CAMERA), the look
-// (LOADING, THEME, FONT), then INTRO VIDEO. kOptRow[place] is the option's case below (the settings are saved by name).
-const int32 kOptRow[11] = { 1, 10, 6, 0, 3, 4, 2, 9, 7, 8, 5 };
-int32 OptRow(int32 tab, int32 row) { return tab == TAB_OPTIONS && row >= 0 && row < 11 ? kOptRow[row] : row; }
+// (LOADING, THEME, FONT), the controls (ACCEPT BUTTON), then INTRO VIDEO. kOptRow[place] is the option's case below
+// (the settings are saved by name).
+const int32 kOptRow[12] = { 1, 10, 6, 0, 3, 4, 2, 9, 7, 8, 11, 5 };
+int32 OptRow(int32 tab, int32 row) { return tab == TAB_OPTIONS && row >= 0 && row < 12 ? kOptRow[row] : row; }
 
 void RowText(int32 tab, int32 row, CellText *t)
 {
@@ -1676,6 +1717,18 @@ void RowText(int32 tab, int32 row, CellText *t)
                     t->help  = Port::loadIcon ? "Only the game's own spinning ball in the bottom right corner while it loads, as the original."
                                               : "A box with what is loading and a progress bar.";
                     break;
+                case 11:
+                    t->name = "ACCEPT BUTTON";
+                    if (Port::acceptButton == Port::ACCEPT_AUTO)
+                        snprintf(t->value, cap, "AUTO (%s)", Port::SystemCircleAccepts() ? TXT_CIRCLE : TXT_CROSS);
+                    else
+                        snprintf(t->value, cap, "%s", Port::acceptButton == Port::ACCEPT_CIRCLE ? TXT_CIRCLE : TXT_CROSS);
+                    t->index = Port::acceptButton, t->count = Port::ACCEPT_COUNT;
+                    t->help  = Port::acceptButton == Port::ACCEPT_AUTO
+                                   ? "Accept and back in the menus as the console's own: circle accepts on Japanese consoles, cross on the rest."
+                                   : Port::acceptButton == Port::ACCEPT_CIRCLE ? "Circle accepts and cross goes back, in the game's menus and this one."
+                                                                               : "Cross accepts and circle goes back, in the game's menus and this one.";
+                    break;
             }
             break;
         case TAB_EXTRAS:
@@ -1712,7 +1765,7 @@ void RowText(int32 tab, int32 row, CellText *t)
                     t->name  = "VERSION";
                     t->count = 0;
                     snprintf(t->value, cap, "%s", PORT_VERSION_LABEL);
-                    t->help = "This build. Cross looks for a newer one on GitHub (needs Wi-Fi).";
+                    t->help = "This build. The accept button looks for a newer one on GitHub (needs Wi-Fi).";
                     break;
                 case 1:
                     t->name = "UPDATE";
@@ -1724,11 +1777,11 @@ void RowText(int32 tab, int32 row, CellText *t)
                         case UPDATE_EMPTY: snprintf(t->value, cap, "NONE PUBLISHED"); break;
                         case UPDATE_AVAILABLE:
                             snprintf(t->value, cap, "%s", s.version);
-                            t->help = "A newer build: cross downloads and installs it, then the game starts again.";
+                            t->help = "A newer build: the accept button downloads and installs it, then the game starts again.";
                             break;
                         case UPDATE_DOWNLOADING:
                             snprintf(t->value, cap, "DOWNLOADING %u%%", s.progress);
-                            t->help = "Cross cancels the download.";
+                            t->help = "The accept button cancels the download.";
                             break;
                         case UPDATE_VERIFYING: snprintf(t->value, cap, "VERIFYING"); break;
                         case UPDATE_INSTALLING: snprintf(t->value, cap, "INSTALLING %u%%", s.progress); break;
@@ -1800,6 +1853,14 @@ void ActivateRow(int32 tab, int32 row)
                 case 8: Port::gameFont = !Port::gameFont; break;
                 case 9: Port::loadIcon = !Port::loadIcon; break;
                 case 10: Port::wideView = !Port::wideView; break;
+                case 11: {
+                    const bool was      = Port::CircleAccepts();
+                    Port::acceptButton = (Port::acceptButton + 1) % Port::ACCEPT_COUNT;
+                    Port::ApplyAccept();
+                    if (Port::CircleAccepts() != was) // the button still held is the new one's name now: not a press
+                        sHeld = SwapOkBack(sHeld);
+                    break;
+                }
                 case 5:
                     if (sceneInfo.listData) {
                         sPending = PENDING_INTRO;
@@ -2273,7 +2334,7 @@ void DrawAchDetail()
             snprintf(status, sizeof(status), "%s%s%s", a.achieved ? "UNLOCKED" : "LOCKED", line[0] ? "  " : "", line);
             const int32 ly = by + bh - PAD - LAST_H / 2;
             Text(tx, ly, status, a.achieved ? kGreen : kDim, F_BOLD);
-            const Hint h[] = { { BTN_CIRCLE, BTN_CIRCLE, "CLOSE" } };
+            const Hint h[] = { { BTN_BACK, BTN_BACK, "CLOSE" } };
             Hints(bx + bw - 20 - HintsW(h, 1) / 2, ly, h, 1, kText);
             ShearEnd();
             AddHit(0, 0, W, H, HIT_CLOSE);
@@ -2288,7 +2349,7 @@ void DrawAchDetail()
         char status[64];
         snprintf(status, sizeof(status), "%s%s%s", a.achieved ? "UNLOCKED" : "LOCKED", line[0] ? "  " : "", line);
         Text(W / 2, by + bh - 74, status, a.achieved ? kGreen : kDim, F_BOLD, CENTER);
-        const Hint h[] = { { BTN_CIRCLE, BTN_CIRCLE, "CLOSE" } };
+        const Hint h[] = { { BTN_BACK, BTN_BACK, "CLOSE" } };
         Hints(W / 2, by + bh - 34, h, 1, kText);
         AddHit(0, 0, W, H, HIT_CLOSE);
     }
@@ -2336,7 +2397,7 @@ void DrawGrid(int32 tab, int32 y0, bool infoBox)
             }
         }
         if (on && t.count == 0)
-            DrawBtn(x + cw - 24 - 2 * BTN_R_PX, y + mid + 14, BTN_CROSS);
+            DrawBtn(x + cw - 24 - 2 * BTN_R_PX, y + mid + 14, BTN_OK);
         if (on)
             chosen = t;
         AddHit(x, y, cw, ch, HIT_ROW + r);
@@ -2599,10 +2660,10 @@ const char *ShownName() { return sPick == 1 ? "STAGES" : sPick == 2 ? sceneInfo.
 // The hints of the tab shown (withTab: with L / R)
 const Hint *MenuHints(int32 *n, bool withTab)
 {
-    static const Hint kPick[] = { { BTN_DPAD, BTN_DPAD, "CHOOSE" }, { BTN_CROSS, BTN_CROSS, "GO" }, { BTN_CIRCLE, BTN_CIRCLE, "BACK" } };
-    static const Hint kGame[] = { { BTN_L, BTN_R, "TAB" }, { BTN_CIRCLE, BTN_CIRCLE, "RESUME" } };
-    static const Hint kAch[]  = { { BTN_L, BTN_R, "TAB" }, { BTN_DPAD, BTN_DPAD, "CHOOSE" }, { BTN_CROSS, BTN_CROSS, "OPEN" }, { BTN_CIRCLE, BTN_CIRCLE, "RESUME" } };
-    static const Hint kRest[] = { { BTN_L, BTN_R, "TAB" }, { BTN_DPAD, BTN_DPAD, "CHOOSE" }, { BTN_CROSS, BTN_CROSS, "CHANGE" }, { BTN_CIRCLE, BTN_CIRCLE, "RESUME" } };
+    static const Hint kPick[] = { { BTN_DPAD, BTN_DPAD, "CHOOSE" }, { BTN_OK, BTN_OK, "GO" }, { BTN_BACK, BTN_BACK, "BACK" } };
+    static const Hint kGame[] = { { BTN_L, BTN_R, "TAB" }, { BTN_BACK, BTN_BACK, "RESUME" } };
+    static const Hint kAch[]  = { { BTN_L, BTN_R, "TAB" }, { BTN_DPAD, BTN_DPAD, "CHOOSE" }, { BTN_OK, BTN_OK, "OPEN" }, { BTN_BACK, BTN_BACK, "RESUME" } };
+    static const Hint kRest[] = { { BTN_L, BTN_R, "TAB" }, { BTN_DPAD, BTN_DPAD, "CHOOSE" }, { BTN_OK, BTN_OK, "CHANGE" }, { BTN_BACK, BTN_BACK, "RESUME" } };
     const Hint *h = sPick ? kPick : sTab == TAB_GAME ? kGame : sTab == TAB_ACH ? kAch : kRest;
     *n            = sPick ? 3 : sTab == TAB_GAME ? 2 : 4;
     if (!withTab && h[0].b == BTN_L)
@@ -2705,12 +2766,12 @@ void DrawManiaHeader()
 
     int32 n;
     const Hint *h = MenuHints(&n, false);
-    if (menu) { // BACK (circle) at the left, CONFIRM (cross) at the right
+    if (menu) { // BACK at the left, CONFIRM at the right
         for (int32 i = 0; i < n; ++i) {
-            if (h[i].b == BTN_CIRCLE)
-                MenuPrompt(M, 34, BTN_CIRCLE, h[i].label);
-            else if (h[i].b == BTN_CROSS)
-                MenuPrompt(W - M - MenuPromptW(BTN_CROSS, h[i].label), 34, BTN_CROSS, h[i].label);
+            if (h[i].b == BTN_BACK)
+                MenuPrompt(M, 34, BTN_BACK, h[i].label);
+            else if (h[i].b == BTN_OK)
+                MenuPrompt(W - M - MenuPromptW(BTN_OK, h[i].label), 34, BTN_OK, h[i].label);
         }
     }
     else
@@ -2943,14 +3004,14 @@ int32 DrawListRows(int32 src, int32 &sel, int32 &scroll, int32 maxBottom = H)
             const uint32 col  = on || it.mark > 0 ? kAccent : Mix(kAccent, kBg, 0.25f);
             Text(vcx, cy, it.value, col, valueFont, CENTER, vroom);
             if (on && it.count == 0)
-                DrawBtn(vcx + vw / 2 + 8, cy, BTN_CROSS);
+                DrawBtn(vcx + vw / 2 + 8, cy, BTN_OK);
             else if (on && it.count >= 2 && sArt[ART_ARROW].pix && sArt[ART_ARROW + 1].pix) {
                 DrawArtCentred(ART_ARROW, vcx - vw / 2 - 14, cy, mania ? 2 : 1);
                 DrawArtCentred(ART_ARROW + 1, vcx + vw / 2 + 14, cy, mania ? 2 : 1);
             }
         }
         else if (on && it.count == 0)
-            DrawBtn(mania ? x + w * 3 / 4 - BTN_R_PX : right - 22 - BTN_R_PX, cy, BTN_CROSS);
+            DrawBtn(mania ? x + w * 3 / 4 - BTN_R_PX : right - 22 - BTN_R_PX, cy, BTN_OK);
         AddHit(bx, by, w, L.rowH, HIT_ROW + r);
     }
     // more above or below: the game's arrows
@@ -3063,14 +3124,14 @@ void DrawDiagList(int32 src, int32 &sel, int32 clipBottom)
             const int32 vcx   = right - col / 2;
             Text(vcx, cy, it.value, on || it.mark > 0 ? kAccent : Mix(kAccent, kBg, 0.25f), F_HEAD, CENTER, vroom);
             if (on && it.count == 0)
-                DrawBtn(vcx + vw / 2 + 8, cy, BTN_CROSS);
+                DrawBtn(vcx + vw / 2 + 8, cy, BTN_OK);
             else if (on && it.count >= 2 && sArt[ART_ARROW].pix && sArt[ART_ARROW + 1].pix) {
                 DrawArtCentred(ART_ARROW, vcx - vw / 2 - 14, cy, 2);
                 DrawArtCentred(ART_ARROW + 1, vcx + vw / 2 + 14, cy, 2);
             }
         }
         else if (on && it.count == 0)
-            DrawBtn(right - 22 - BTN_R_PX, cy, BTN_CROSS);
+            DrawBtn(right - 22 - BTN_R_PX, cy, BTN_OK);
         const int32 hy = by < clipTop ? clipTop : by, hb = by + DG_H > clipBottom ? clipBottom : by + DG_H;
         if (hb > hy)
             AddHit(bx, hy, DG_W, hb - hy, HIT_ROW + r);
@@ -3403,7 +3464,7 @@ void DrawAsk()
             SlantBox(x + ShearAt(btnY + btnH / 2), btnY, btnW, btnH, on || (sAskChoice < 0 && !b) ? kPulse : Hex(0xF0F0F0), on ? 6 : 4);
         else
             Cell(x, btnY, btnW, btnH, b ? 1 : 0, on);
-        const Hint h[] = { { b ? BTN_CIRCLE : BTN_CROSS, b ? BTN_CIRCLE : BTN_CROSS, b ? sAskNo : sAskYes } };
+        const Hint h[] = { { b ? BTN_BACK : BTN_OK, b ? BTN_BACK : BTN_OK, b ? sAskNo : sAskYes } };
         Hints(x + btnW / 2, btnY + btnH / 2, h, 1, kText);
         AddHit(x, btnY, btnW, btnH, b ? HIT_NO : HIT_YES);
     }
