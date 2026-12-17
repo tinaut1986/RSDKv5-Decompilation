@@ -1,0 +1,1 @@
+- Changing tabs or options on the bottom screen no longer freezes the game now and then: the options are saved to the SD card in the background.
