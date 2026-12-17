@@ -1,0 +1,2 @@
+- OPTIONS > ACCEPT BUTTON: choose which button accepts in the menus. AUTO follows the console's own setting (circle on Japanese consoles, cross on the rest); cross or circle can be picked by hand.
+- The game's menus, their button icons and the SELECT menu all follow it: the other button goes back.
