@@ -85,7 +85,11 @@ void RenderDevice::FlipScreen()
   u16 *dst = (uint16*) gfxGetFramebuffer(GFX_TOP, GFX_LEFT, 0, 0);
 
   if (!CheckForFrameSkip()) {
-    if (!drawnByGpu)
+    // A pass that drew nothing (a scene load was asked for: the draw lists are not run) leaves the screen as it is. The
+    // software frame buffer still holds the last frame the CPU drew, maybe minutes old, and presented here it stayed
+    // up for the whole load (issue #33).
+    const bool keep = !drawnByGpu && GpuFrame::NothingDrawn();
+    if (!drawnByGpu && !keep)
       BottomUi::DrawTopOverlaySoft(screens[0].frameBuffer, screens[0].pitch); // OPTIONS > SHOW FPS
     switch (videoSettings.screenCount) {
       default:
@@ -110,7 +114,7 @@ void RenderDevice::FlipScreen()
       }
       case 1:
         VideoFrame::Release(); // nothing to do unless a video or an image was just up
-        if (drawnByGpu) {
+        if (drawnByGpu || keep) {
           // already on screen
         }
         else if (DEV_SW_GPUPRESENT && (C3DPresent::Ready() || C3DPresent::Init()))

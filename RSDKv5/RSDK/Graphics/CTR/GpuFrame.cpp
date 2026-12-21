@@ -40,6 +40,7 @@ GpuFrame::Stats sStats;
 int16 sEndClip[4];
 bool sRecorded;         // this frame's draw lists were recorded (Begin got going)
 const char *sHazardWhy; // the first hazard of this frame
+bool sNothing;           // the last presented pass drew nothing
 const char *sLastWhy;   // why the last presented frame was not drawn by the GPU
 // Palette changes while recording: the palette before the first one (what the frame started with), and whether
 // the stream still needs a snapshot of the current one before its next command.
@@ -362,14 +363,17 @@ bool GpuFrame::Present()
         DumpCommands();
     }
     const bool gpuMode = DEV_SW_GPUPRESENT && DEV_SW_GPURENDER;
+    sNothing           = false;
     if (!gpuMode)
         sLastWhy = "CPU MODE";
     else if (sHazardWhy)
         sLastWhy = sHazardWhy; // part of the frame was drawn by the CPU already
     else if (!sRecorded)
         sLastWhy = "NOT RECORDED";
-    else if (!pending)
+    else if (!pending) {
         sLastWhy = "EMPTY FRAME";
+        sNothing = true;
+    }
     else {
         const Stream stream = { sCmds, sCount, sArena, sPalBase ? (const uint16(*)[256])sBasePal : NULL };
         if (GpuRender::Render(stream)) {
@@ -388,6 +392,7 @@ bool GpuFrame::Present()
 }
 
 const char *GpuFrame::LastWhy() { return sLastWhy; }
+bool GpuFrame::NothingDrawn() { return sNothing; }
 
 void GpuFrame::InvalidateContent() { ++contentVersion; }
 

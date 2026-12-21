@@ -47,6 +47,9 @@ bool Present();
 // Why the frame Present just handled was not drawn by the GPU ("CPU MODE", "PALETTE", "FACE"...); NULL when it
 // was. A static string.
 const char *LastWhy();
+// The pass Present just handled drew nothing (the one that asks for a scene load, and the load's own): the screen keeps
+// its picture, the software frame buffer's is an older one.
+bool NothingDrawn();
 // SITE CMDS: the next frame's command list is written to `path` before it is executed (one line per command).
 extern volatile bool dumpRequest;
 extern const char *dumpPath;
