@@ -4478,6 +4478,9 @@ void BottomUi::DrawInTopFrame()
     // a frame of its own waits for the GPU to finish the top picture, which the four redraws a second can afford and
     // sixty could not.
     // And the RINGS box while there are none, at each turn of its label's blink.
+    // Not over the screen turned off, nor over its wipe (issue #31: the two boxes went on flashing on the black).
+    if (Port::bottomOff || sWipe.active)
+        return;
     if (!sReady || !(sTimeBox.shown || sRingsBox.shown) || Port::tab != TAB_GAME || UpdatePromptShown())
         return;
     float p;
