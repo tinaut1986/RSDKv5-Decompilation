@@ -85,7 +85,8 @@ target_compile_definitions(SonicMania PRIVATE
     SCREEN_XMAX=2176
     PORT_TALL_SCREEN=1
 )
-target_compile_options(SonicMania PRIVATE -O3 -fsigned-char -Wno-everything)
+# -fno-short-enums: the game's enums as ints, as in the original (makefiles/3DS.cfg, issue #34)
+target_compile_options(SonicMania PRIVATE -O3 -fsigned-char -fno-short-enums -Wno-everything)
 
 add_executable(RetroEngine ${RETRO_FILES})
 target_include_directories(RetroEngine PRIVATE ${MANIA_DIR} "$ENV{VITASDK}/arm-vita-eabi/include/SDL2" ${VITA_GENERATED})
