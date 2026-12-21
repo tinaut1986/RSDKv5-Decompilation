@@ -435,7 +435,7 @@ void Port::SetGpuMode(bool on)
 
 bool Port::HideHud(uint16 classID)
 {
-    if (hud == 0 || (hud == 1 && tab != 0)) // tab 0: GAME, which shows what the HUD shows
+    if (hud == 0 || (hud == 1 && (tab != 0 || bottomOff))) // tab 0: GAME, which shows what the HUD shows (unless turned off)
         return false;
     // The HUD's stage class ID, looked up again when the stage's class list changes.
     static uint32 hudHash[4];
