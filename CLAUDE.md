@@ -122,6 +122,8 @@ tools/site.sh TIMES                         # one short line: frame, upd, draw, 
 tools/site.sh "RUNREC 1800" | RUNSTOP | "RUNPLAY [N] [F]" | RUN  # record keys from a full load of the current scene
                                             # (N passes, then frozen), save debug/run.bin, replay it (F: freeze at the end);
                                             # RUN: the result (real drawn fps). Saved runs and tools/runs/play.sh: tools/runs/
+tools/site.sh "GOTO StarPost 0 3"           # the 4th star post (dx 0): touch it, die, and the stage starts from there
+tools/site.sh "EVAR 552 108"                # 8 int32 of the entity in slot 552 from byte 108 (a class's own fields start at 88)
 tools/site.sh "SET ufonofall 1"             # debug: the Special Stage's holes are ground (blind test routes); not saved
 tools/site.sh VIDSHOT                       # the video's shown picture -> debug/shot-video.raw, and how much is lit; "SET y2r 0": CPU conversion (not saved)
 tools/site.sh MODELCHECK                    # 3D models' VRAM against what was uploaded -> debug/models.txt (damage, VRAM blocks)
