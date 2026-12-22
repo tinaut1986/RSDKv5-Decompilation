@@ -223,6 +223,20 @@ static void CameraAhead(void)
     }
 }
 
+#if MANIA_USE_PLUS
+// Special Stages: Plus left a debug key in, UFO_HUD_Update raises the speed level when Y (the 3DS's X, the Vita's
+// triangle) is pressed. It works here only with the game's own Debug Mode on;
+// otherwise the press is hidden from that Update, its only reader.
+static void Port_UFO_HUD_Update(void)
+{
+    const bool32 press = ControllerInfo->keyY.press;
+    if (!(globals->medalMods & MEDAL_DEBUGMODE))
+        ControllerInfo->keyY.press = false;
+    UFO_HUD_Update();
+    ControllerInfo->keyY.press = press;
+}
+#endif
+
 #if PORT_TALL_SCREEN
 void PortGame_TallScreen(void); // Dev/Vita/TallScreen.c
 #endif
@@ -230,6 +244,10 @@ void PortGame_TallScreen(void); // Dev/Vita/TallScreen.c
 void PortGame_Tick(void)
 {
     CameraAhead();
+#if MANIA_USE_PLUS
+    if (UFO_HUD && UFO_HUD->classID)
+        Port_SetUpdate(UFO_HUD->classID, Port_UFO_HUD_Update);
+#endif
 #if PORT_TALL_SCREEN
     PortGame_TallScreen(); // the scanline callbacks for screens taller than 240 lines
 #endif
