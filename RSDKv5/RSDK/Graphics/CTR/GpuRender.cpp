@@ -62,7 +62,8 @@ inline int16 Quarter(float p) { return (int16)(p >= 0 ? p * 4.0f + 0.5f : p * 4.
 // TEX_BIG0..: the line strip of a rotozoom layer too big for one texture (Strip), texel coordinates in 1/16 texel.
 // TEX_FLOOR0..4: the Special Stage floor windows in bank 0 (FloorWin), 1/16 texel, faded to the fog colour per line.
 enum Tex { TEX_TILE, TEX_SPRITE, TEX_SOFT, TEX_3D, TEX_TILE_FINE, TEX_FLOOR0, TEX_FLOOR1, TEX_FLOOR2, TEX_FLOOR3, TEX_FLOOR4, TEX_ROTO0, TEX_ROTO1, TEX_ROTOMASK0, TEX_ROTOMASK1,
-           TEX_BIG0 }; // TEX_BIG0 + slot: a big rotozoom layer's line strip (Strip)
+           TEX_BIG0, TEX_BIG1, // TEX_BIG0 + slot: a big rotozoom layer's line strip (Strip)
+           TEX_WAVE0 };        // TEX_WAVE0 + slot: a layer drawn straight, whose lines are then moved one by one (Wave)
 
 // Software layers: a layer kind the GPU cannot draw (rotozoom, vscroll, a layer split by the water line) is drawn by
 // the engine's own function into screens[1] (unused on the 3DS), keyed with a colour no palette produces in practice,
@@ -90,6 +91,7 @@ struct Batch {
     uint8 disjoint;        // its quads never overlap (one a screen line): a masked ink draws them in one go
     uint8 fade;            // faded to the floor's fog colour by the vertex alpha's complement (as TEX_FLOOR*)
     uint8 proj;            // drawn with the rotozoom planes' program (sRotoProg): w and disparity in the vertex colour
+    uint8 wave;            // Wave slot + 1: tile quads drawn into that slot's texture before the frame (0: on the screen)
 };
 
 // Scissor rectangles (screen pixels x0, y0, x1, y1) of this frame: a rotated sprite or a 3D scene under a clip smaller
@@ -3904,6 +3906,157 @@ bool EmitLayerRotozoom(const Cmd &c, TileLayer *layer, const ScanlineInfo *sl)
     return true;
 }
 
+// ---------------------------------------------------------------- layers waved line by line
+
+// A layer whose lines are moved a few pixels each by its deformation table (Lava Reef 1 in Encore Mode waves its two
+// playfield layers and its two backgrounds): every one or two lines have an x of their own, so as tile runs a layer took
+// up to 4500 quads and the four of them went over MAX_QUADS, the whole frame to the CPU (issue #35). Here the layer is
+// drawn straight into a texture of its own, screen line y in row y, as many tile runs as an unwaved layer has, and each
+// band of lines with the same x is then one quad of that texture, moved by whole pixels. The textures are drawn before
+// the frame (DrawWaves), once for both eyes.
+enum { WAVE_SLOTS = 4, WAVE_W = 512, WAVE_H = 256,
+       WAVE_SPAN = 8,         // how far from the first line's x a run's lines may be (the texture has that much on each side)
+       WAVE_MIN_QUADS = 1500 }; // layers that take fewer as tile runs stay so
+struct Wave {
+    C3D_Tex tex;
+    C3D_RenderTarget *target; // NULL: not made
+    const TileLayer *layer;   // drawn into it this frame (NULL: free)
+    int yEnd;                 // and down to this line (a layer cut at the water line comes once per run)
+};
+Wave sWaves[WAVE_SLOTS];
+bool sWaveFailed; // no VRAM for one: not tried again until the next scene
+unsigned sWaveLayers; // SITE REFUSED: layers drawn this way in the last frame
+
+void FreeWaves()
+{
+    for (Wave &w : sWaves)
+        if (w.target) {
+            C3D_RenderTargetDelete(w.target);
+            C3D_TexDelete(&w.tex);
+        }
+    memset(sWaves, 0, sizeof(sWaves));
+    sWaveFailed = false;
+}
+
+Wave *WaveSlot(const TileLayer *layer, int y1, int y2)
+{
+    Wave *w = NULL;
+    for (Wave &t : sWaves)
+        if (t.layer == layer && t.yEnd <= y1)
+            w = &t;
+    for (unsigned i = 0; i < WAVE_SLOTS && !w; ++i)
+        if (!sWaves[i].layer)
+            w = &sWaves[i];
+    if (!w)
+        return NULL;
+    if (!w->target) {
+        if (sWaveFailed || vramSpaceFree() < WAVE_W * WAVE_H * 2 + VramReserve() || !C3D_TexInitVRAM(&w->tex, WAVE_W, WAVE_H, GPU_RGBA5551)) {
+            sWaveFailed = true;
+            return NULL;
+        }
+        w->target = C3D_RenderTargetCreateFromTex(&w->tex, GPU_TEXFACE_2D, 0, -1);
+        if (!w->target) {
+            C3D_TexDelete(&w->tex);
+            sWaveFailed = true;
+            return NULL;
+        }
+        C3D_TexSetFilter(&w->tex, GPU_NEAREST, GPU_NEAREST);
+        C3D_TexSetWrap(&w->tex, GPU_CLAMP_TO_EDGE, GPU_CLAMP_TO_EDGE);
+    }
+    w->layer = layer;
+    w->yEnd  = y2;
+    return w;
+}
+
+// The layer's lines [y1, y2), all in one palette bank, by way of a Wave. *handled false: not worth it or no room, the
+// caller draws tile runs. `bandDepth`: the stereo depth of a layer row.
+template <typename Depth> bool EmitWave(TileLayer *layer, const ScanlineInfo *sl, unsigned bank, int y1, int y2, bool bands, Depth bandDepth, bool *handled)
+{
+    *handled = false;
+    if (sUfoScene || y1 < 0 || y2 > SCREEN_YSIZE || (GpuRender::depthMode & 2048)) // 2048 (debug): the tile runs as before
+        return true;
+    // The runs: lines of one tile row, one after the other, of one depth, whose x stays near the first one's.
+    struct Run {
+        int16 y, n;
+        int32 x;
+        int16 row;
+        int8 depth;
+    };
+    static Run runs[SCREEN_YSIZE];
+    static int8 shift[SCREEN_YSIZE]; // each line's x from its run's
+    const int width = TILE_SIZE * layer->xsize, pitch = screens[0].pitch;
+    unsigned count = 0, pieces = 0; // pieces: the tile runs the layer takes without this
+    int maxMargin  = 0, prevX = 0, prevRow = 0;
+    const int8 keepDepth = sDepth;
+    for (int y = y1; y < y2; ++y) {
+        int x = FROM_FIXED(sl[y - y1].position.x);
+        x     = x >= width ? x - width : x < 0 ? x + width : x;
+        const int row    = FROM_FIXED(sl[y - y1].position.y);
+        const int8 depth = bands ? bandDepth(row) : keepDepth;
+        Run *r           = count ? &runs[count - 1] : NULL;
+        const bool next  = r && row == prevRow + 1 && (row & 15) && depth == r->depth;
+        pieces += !next || x != prevX;
+        if (!next || x - r->x > WAVE_SPAN || r->x - x > WAVE_SPAN) {
+            r      = &runs[count++];
+            *r     = { (int16)y, 0, x, (int16)row, depth };
+            sDepth = depth;
+            const int margin = EdgeMargin();
+            maxMargin        = margin > maxMargin ? margin : maxMargin;
+        }
+        ++r->n;
+        shift[y] = (int8)(x - r->x);
+        prevX = x, prevRow = row;
+    }
+    sDepth = keepDepth;
+    const unsigned columns = (unsigned)pitch / TILE_SIZE + 1;
+    const int off          = maxMargin + WAVE_SPAN; // the texture column of screen column 0
+    if (pieces * columns < WAVE_MIN_QUADS || count * columns + pieces > pieces * columns / 2 || pitch + 2 * off > WAVE_W || sBatchCount >= MAX_BATCHES)
+        return true;
+    Wave *w = WaveSlot(layer, y1, y2);
+    if (!w)
+        return true;
+    *handled = true;
+    ++sWaveLayers;
+    const unsigned slot = (unsigned)(w - sWaves);
+
+    // The straight layer: one batch of tile quads for the texture (AddTileQuad goes on with the last batch when it
+    // matches: no depth, no scissor).
+    const uint8 keepScissor = sScissor;
+    sDepth = 0, sScissor = 0;
+    sBatches[sBatchCount]      = { TEX_TILE, BLEND_NORMAL, sQuadCount, 0, 0, 0, 0 };
+    sBatches[sBatchCount].wave = (uint8)(slot + 1);
+    ++sBatchCount;
+    bool ok = true;
+    for (unsigned k = 0; k < count && ok; ++k)
+        ok = EmitTileRun(layer, bank, runs[k].row >> 4, runs[k].row & 15, runs[k].y, runs[k].n, 0, pitch + 2 * off, runs[k].x - off);
+    sScissor = keepScissor;
+
+    // Its lines on the screen
+    for (unsigned k = 0; k < count && ok; ++k) {
+        const Run &r = runs[k];
+        sDepth       = r.depth;
+        if (bands) {
+            sLayerNear = sDepth < sLayerNear ? sDepth : sLayerNear;
+            sLayerFar  = sDepth > sLayerFar ? sDepth : sLayerFar;
+        }
+        const int margin = EdgeMargin();
+        for (int y = r.y; y < r.y + r.n;) {
+            int end = y + 1;
+            while (end < r.y + r.n && shift[end] == shift[y])
+                ++end;
+            const float u = (float)(off + shift[y]);
+            if (!AddQuad((uint8)(TEX_WAVE0 + slot), BLEND_NORMAL, (float)-margin, (float)y, (float)(pitch + margin), (float)end, u - margin, (float)y,
+                         u + pitch + margin, (float)end, WAVE_W, WAVE_H, 255, 255, 255, 255))
+                ok = Refuse(GpuRender::REASON_QUAD_LIMIT);
+            if (!ok)
+                break;
+            y = end;
+        }
+    }
+    sDepth = keepDepth;
+    return ok;
+}
+
 bool EmitLayerHScroll(const Cmd &c, TileLayer *layer, const ScanlineInfo *sl)
 {
     const int y1 = c.clip[1], y2 = c.clip[3];
@@ -3922,6 +4075,11 @@ bool EmitLayerHScroll(const Cmd &c, TileLayer *layer, const ScanlineInfo *sl)
             return sDepth;
         return ParallaxDepth(layer->scrollInfo[layer->lineScroll[yPix]].parallaxFactor);
     };
+    bool waved;
+    if (!EmitWave(layer, sl, bank, y1, y2, bands, bandDepth, &waved))
+        return false;
+    if (waved)
+        return true;
     int line        = y1;
     while (line < y2) {
         // A band: consecutive lines with the same x whose layer row advances by one pixel each.
@@ -4034,7 +4192,7 @@ unsigned GpuRender::gpuSkip    = 0;
 const char *GpuRender::RotoTexWhy()
 {
     static char buf[240];
-    int n = snprintf(buf, sizeof(buf), "%s, floor %s, big %s", sRotoTexWhy, sFloorWhy, sBigWhy);
+    int n = snprintf(buf, sizeof(buf), "%s, floor %s, big %s, waved layers %u", sRotoTexWhy, sFloorWhy, sBigWhy, sWaveLayers);
     for (const Strip &st : sStrips)
         if (st.layer && n < (int)sizeof(buf))
             n += snprintf(buf + n, sizeof(buf) - n, " | strip L%d rows %u conv %u us copy %u us", (int)(st.layer - tileLayers), st.rowsUp, st.convUs, st.copyUs);
@@ -4128,6 +4286,9 @@ void GpuRender::CheckModels(void *file)
     for (unsigned i = 0; i < STRIP_SLOTS; ++i)
         if (sStrips[i].alloc)
             add("strip", (int)i, sStrips[i].tex.data, sStrips[i].tex.size);
+    for (unsigned i = 0; i < WAVE_SLOTS; ++i)
+        if (sWaves[i].target)
+            add("wave", (int)i, sWaves[i].tex.data, sWaves[i].tex.size);
     if (sGrabReady)
         add("grab", 0, sGrabTex.data, sGrabTex.size);
     fprintf(f, "vram free %u KB, models' share %u KB\n", (unsigned)(vramSpaceFree() >> 10), (unsigned)(sModelVram >> 10));
@@ -4375,6 +4536,39 @@ static void UfoDepths(const Stream &stream)
     }
 }
 
+// Inside the frame, before the first eye: the waved layers' tiles into their textures.
+static void DrawWaves()
+{
+    if (!sWaveLayers)
+        return;
+    C3D_Mtx proj;
+    Mtx_Ortho(&proj, 0.0f, (float)WAVE_W, (float)WAVE_H, 0.0f, 0.0f, 1.0f, true); // row 0 at the top, as the sampling has it
+    for (unsigned slot = 0; slot < WAVE_SLOTS; ++slot) {
+        if (!sWaves[slot].layer)
+            continue;
+        C3D_RenderTargetClear(sWaves[slot].target, C3D_CLEAR_COLOR, 0, 0);
+        C3D_FrameDrawOn(sWaves[slot].target);
+        C3D_SetScissor(GPU_SCISSOR_DISABLE, 0, 0, 0, 0);
+        C3D_CullFace(GPU_CULL_NONE);
+        C3D_BindProgram(&sProgram);
+        C3D_SetAttrInfo(&sAttr);
+        BufInfo_Init(&sBufInfo);
+        BufInfo_Add(&sBufInfo, sVbo[sCur], sizeof(Vtx), 2, 0x10);
+        C3D_SetBufInfo(&sBufInfo);
+        ResetTexEnv();
+        C3D_DepthTest(false, GPU_ALWAYS, GPU_WRITE_COLOR);
+        C3D_StencilTest(false, GPU_ALWAYS, 0, 0xFF, 0xFF);
+        C3D_AlphaTest(true, GPU_GREATER, 0); // the texel as it is, or nothing
+        C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_ONE, GPU_ZERO, GPU_ONE, GPU_ZERO);
+        C3D_FVUnifMtx4x4(GPU_VERTEX_SHADER, sProjLoc, &proj);
+        C3D_FVUnifSet(GPU_VERTEX_SHADER, sUvLoc, 1.0f / TILE_ATLAS_W, -1.0f / TILE_ATLAS_H, 0.0f, 0.0f);
+        C3D_TexBind(0, &sTileTex);
+        for (unsigned b = 0; b < sBatchCount; ++b)
+            if (sBatches[b].wave == slot + 1 && sBatches[b].count)
+                C3D_DrawElements(GPU_TRIANGLES, (int)(sBatches[b].count * 6), C3D_UNSIGNED_SHORT, sIdx + sBatches[b].first * 6);
+    }
+}
+
 bool GpuRender::Render(const Stream &stream)
 {
     const u64 tStart = svcGetSystemTick();
@@ -4392,6 +4586,7 @@ bool GpuRender::Render(const Stream &stream)
             FreeRotoTex(sRotoTex[i]);
         for (Strip &st : sStrips)
             FreeStrip(st);
+        FreeWaves();
         sRotoTexFailed = NULL;
         FreeFloor();
         FreeModels();
@@ -4467,6 +4662,9 @@ bool GpuRender::Render(const Stream &stream)
     sFail.reason  = REASON_OK;
     sSprFull      = false;
     sSoftJobCount = sSoftRows = 0;
+    sWaveLayers   = 0;
+    for (Wave &w : sWaves)
+        w.layer = NULL;
     sDraw3DCount  = 0;
     sStats.softLayers = 0;
     sStats.faces      = 0;
@@ -4701,6 +4899,7 @@ bool GpuRender::Render(const Stream &stream)
         u32 *cb, csz;
         GPUCMD_GetBuffer(&cb, &csz, &cmdEye0Start);
     }
+    DrawWaves();
     C3D_RenderTarget *const eyeTarget[2] = { target, sStereo ? (C3D_RenderTarget *)C3DPresent::TargetRight() : NULL };
     C3DPresent::SetStereo(sStereo);
     for (int eye = 0; eye < (sStereo ? 2 : 1); ++eye) {
@@ -4749,6 +4948,8 @@ bool GpuRender::Render(const Stream &stream)
     C3D_SetScissor(GPU_SCISSOR_DISABLE, 0, 0, 0, 0);
     for (unsigned b = 0; b < sBatchCount; ++b) {
         const Batch &bt = sBatches[b];
+        if (bt.wave) // drawn into its texture already (DrawWaves)
+            continue;
         if (in3D && bt.tex != TEX_3D) {
             bind2D(); // the 2D state again, textures and blending set anew
             curBlend = curTex = -1;
@@ -4858,7 +5059,12 @@ bool GpuRender::Render(const Stream &stream)
             C3D_FVUnifSet(GPU_VERTEX_SHADER, sUvLoc, 1.0f / (l.texW * 16.0f), -1.0f / (l.texW * 16.0f), 0.0f, 0.0f);
             curTex = bt.tex;
         }
-        if (bt.tex >= TEX_BIG0 && curTex != bt.tex) {
+        if (bt.tex >= TEX_WAVE0 && curTex != bt.tex) {
+            C3D_TexBind(0, &sWaves[bt.tex - TEX_WAVE0].tex);
+            C3D_FVUnifSet(GPU_VERTEX_SHADER, sUvLoc, 1.0f / WAVE_W, -1.0f / WAVE_H, 0.0f, 0.0f);
+            curTex = bt.tex;
+        }
+        if (bt.tex >= TEX_BIG0 && bt.tex < TEX_WAVE0 && curTex != bt.tex) {
             C3D_TexBind(0, (C3D_Tex *)&sStrips[bt.tex - TEX_BIG0].tex);
             C3D_FVUnifSet(GPU_VERTEX_SHADER, sUvLoc, 1.0f / (STRIP_W * 16.0f), -1.0f / (STRIP_H * 16.0f), 0.0f, 0.0f);
             curTex = bt.tex;
