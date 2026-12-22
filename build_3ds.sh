@@ -74,7 +74,7 @@ export DEFINES="-DRETRO_USE_MOD_LOADER=0 -DMANIA_DEV_TOOLS=${DEV_TOOLS:-1} -I./$
 # make does not rebuild objects when only a -D changes, and some of them (SCREEN_XMAX) change the layout of
 # structures the engine and the game logic share: a stamp of the defines wipes the objects when they differ.
 STAMP="bin/.defines"
-STAMPED="$DEFINES rev2" # the engine revision passed to make below counts too
+STAMPED="$DEFINES rev2 int-enums" # the engine revision passed to make below and makefiles/3DS.cfg's enum size count too
 if [ "$(cat "$STAMP" 2>/dev/null)" != "$STAMPED" ]; then
   rm -rf bin
   mkdir -p bin
