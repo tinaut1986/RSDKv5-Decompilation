@@ -556,6 +556,21 @@ without FORCE 3D, sampled 15 s after the load, `tools/site.sh STATE`):
 - Side effect: after a split, `cmdEyeKB` and the right-eye overflow guard count only the commands after it (an
   underestimate on pause frames, which are light).
 
+## Layers waved line by line (perf/deformed-layers, 2026-12-22, #35)
+
+- Lava Reef 1 in Encore Mode (`LRZ1Setup_StageLoad`) gives its two playfield layers and its two backgrounds a
+  deformation table, so nearly every line has an x of its own. As tile runs: ~4500 quads a background, ~2000 a playfield
+  layer, over `MAX_QUADS`: every frame went to the CPU (`QUAD LIMIT`). Mania Mode's Lava Reef 1 has no table (~1500 quads),
+  nor have Encore's acts 2 and 3. The scene sweeps before this looked at loads and memory, not at the renderer's fallback.
+- `EmitWave`: such a layer is drawn straight into a 512x256 VRAM texture (`Wave`, 256 KB, up to 4, made when first needed,
+  freed with the scene) before the frame (`DrawWaves`, once for both eyes), then each band of lines with one x is a quad
+  of it moved by whole pixels. Used from 1500 quads as tile runs, when it at least halves them, for lines within 8 pixels
+  of their run's first one; no VRAM or slot: tile runs as before. Hydrocity 2 under water takes it too.
+- Azahar: ~2100 quads for the whole frame, the picture identical to the software's (0 pixels of 3 frozen frames).
+- Old 2DS, frame skip off, running right: 27-29 fps -> 56-60 (frame 36 ms -> 17-18), the picture identical there too. The
+  other 26 Encore scenes, three samples each near their start: 55-60 fps, no CPU frame.
+- Debug: `SITE REFUSED` says `waved layers N`; `SITE SET depthmode 2048` draws them as tile runs again.
+
 ## DrawDeformedSprite on the GPU (feat/gpu-deformed-sprite, 2026-10-23, #11)
 
 - UFO_Plasma (Special Stages 7 and 1+; also OOZ's smog) draws its sky with `DrawDeformedSprite(..., INK_MASKED)`:
