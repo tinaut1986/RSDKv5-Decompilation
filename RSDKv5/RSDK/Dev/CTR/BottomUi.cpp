@@ -4415,8 +4415,13 @@ static int OverlayLines(char lines[3][16], u32 colors[3], int *bx, int *by, int 
     if (!Port::fps)
         return 0;
     const float fps = Port::Fps();
-    snprintf(lines[0], 16, "%.0f FPS", fps);
-    colors[0] = fps >= 59 ? 0x6EDC82 : fps >= 50 ? 0xF0C850 : 0xF06464;
+    // With FRAMES skipping pictures, two numbers: the pictures drawn and the speed the game runs at
+    if (Port::frameSkip || Port::lock30)
+        snprintf(lines[0], 16, "%.0f/%.0f FPS", fps, Port::GameFps());
+    else
+        snprintf(lines[0], 16, "%.0f FPS", fps);
+    const float full = Port::lock30 ? 30 : 60; // FRAMES > 30 FPS: every other picture is all there is
+    colors[0] = fps >= full - 1 ? 0x6EDC82 : fps >= full * 5 / 6 ? 0xF0C850 : 0xF06464;
 #if MANIA_DEV_TOOLS // logic and render times (ms)
     DevTools::Stats st;
     DevTools::GetStats(&st);

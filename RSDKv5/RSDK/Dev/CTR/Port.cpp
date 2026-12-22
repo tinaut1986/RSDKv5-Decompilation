@@ -518,13 +518,14 @@ bool Port::WifiConnected()
 // ---------------------------------------------------------------- frame counter, restart
 
 static u64 sSecondStart;
-static unsigned sFrames;
-static float sFps;
+static unsigned sFrames, sPasses;
+static float sFps, sGameFps;
 
 enum { RELAUNCH_MS = 10000 };
 static u64 sRelaunchAt; // osGetTime() the countdown ends at (0: none)
 
 float Port::Fps() { return sFps; }
+float Port::GameFps() { return sGameFps; }
 
 void Port::RequestRelaunch() { sRelaunchAt = osGetTime() + RELAUNCH_MS; }
 
@@ -544,10 +545,14 @@ bool Port::FrameEnd()
     const u64 now = svcGetSystemTick();
     if (!sSecondStart)
         sSecondStart = now;
-    ++sFrames;
+    ++sPasses;
+    if (!RenderDevice::CheckForFrameSkip()) // the pictures drawn and the logic passes, apart (issue #36)
+        ++sFrames;
     if (now - sSecondStart >= SYSCLOCK_ARM11) {
-        sFps         = (float)(sFrames * (double)SYSCLOCK_ARM11 / (double)(now - sSecondStart));
-        sFrames      = 0;
+        const double perSecond = (double)SYSCLOCK_ARM11 / (double)(now - sSecondStart);
+        sFps         = (float)(sFrames * perSecond);
+        sGameFps     = (float)(sPasses * perSecond);
+        sFrames = sPasses = 0;
         sSecondStart = now;
     }
 #if !MANIA_DEV_TOOLS

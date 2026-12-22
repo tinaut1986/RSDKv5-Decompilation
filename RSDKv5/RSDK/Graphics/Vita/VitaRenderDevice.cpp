@@ -592,6 +592,7 @@ void RenderDevice::FlipScreen()
         GpuFrame::Present();
         ApplyGameSize();
         ++sSkipped;
+        VitaUi::FrameShown(false);
         return;
     }
     const bool shot      = VitaDev::Poll();

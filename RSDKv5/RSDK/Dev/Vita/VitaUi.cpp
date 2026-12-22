@@ -1568,7 +1568,8 @@ const char *sAskTitle, *const *sAskLines, *sAskYes, *sAskNo;
 int32 sAskLineCount, sAskChoice;
 
 char sPerfLine[256] = "-";
-int32 sFps, sFpsFrames;
+int32 sFps, sFpsFrames;         // the pictures drawn
+int32 sGameFps, sGameFpsPasses; // the logic passes: the speed the game runs at
 SceInt64 sFpsSince;
 
 // EXTRAS when turned on; DEBUG in the beta and local builds only (the 3DS's release builds have no DEBUG tab either).
@@ -3565,7 +3566,10 @@ void DrawFps()
     if (!Port::fps)
         return;
     char line[16];
-    snprintf(line, sizeof(line), "%d FPS", sFps);
+    if (Port::frameSkip) // two numbers: the pictures drawn and the speed the game runs at
+        snprintf(line, sizeof(line), "%d/%d FPS", sFps, sGameFps);
+    else
+        snprintf(line, sizeof(line), "%d FPS", sFps);
     const int32 w = TextW(line, F_BOLD) + 20, h = 28;
     const int32 x = (Port::fps == 1 || Port::fps == 3) ? 8 : W - w - 8, y = Port::fps <= 2 ? 8 : H - h - 8;
     Fill(x, y, w, h, Rgba(0, 0, 0, 150));
@@ -3973,18 +3977,23 @@ bool VitaUi::Frame()
     return true;
 }
 
-void VitaUi::FrameShown()
+void VitaUi::FrameShown(bool drawn)
 {
     const SceInt64 now = NowUs();
     if (!sFpsSince)
         sFpsSince = now;
-    ++sFpsFrames;
+    ++sGameFpsPasses;
+    if (drawn)
+        ++sFpsFrames;
     if (now - sFpsSince >= 1000000) {
-        const int32 fps = (int32)(sFpsFrames * 1000000.0 / (double)(now - sFpsSince) + 0.5);
-        if (fps != sFps && Port::fps)
+        const double perSecond = 1000000.0 / (double)(now - sFpsSince);
+        const int32 fps        = (int32)(sFpsFrames * perSecond + 0.5);
+        const int32 gameFps    = (int32)(sGameFpsPasses * perSecond + 0.5);
+        if ((fps != sFps || (Port::frameSkip && gameFps != sGameFps)) && Port::fps)
             sDirty = true;
         sFps       = fps;
-        sFpsFrames = 0;
+        sGameFps   = gameFps;
+        sFpsFrames = sGameFpsPasses = 0;
         sFpsSince  = now;
     }
 }

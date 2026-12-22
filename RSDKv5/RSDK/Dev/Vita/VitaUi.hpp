@@ -24,8 +24,8 @@ void LoadArtAtBoot();
 bool Frame();
 bool Paused();
 
-// From FlipScreen: a frame was shown (the FPS counter), and the 5-second perf line (the DEBUG tab shows it).
-void FrameShown();
+// From FlipScreen: a pass ended, its picture shown or skipped by FRAME SKIP (the FPS counter), and the 5-second perf line (the DEBUG tab shows it).
+void FrameShown(bool drawn = true);
 void SetPerfLine(const char *line);
 
 // The canvas as a texture to lay over the display (brought up to date here), or NULL when nothing is on it. Called
