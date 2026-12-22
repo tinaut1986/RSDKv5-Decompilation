@@ -10,6 +10,7 @@
 
 #include <psp2/io/stat.h>
 #include <psp2/kernel/processmgr.h>
+#include <psp2/kernel/threadmgr.h>
 #include <psp2/power.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -30,6 +31,8 @@ bool VitaDev::showOverlay = true;
 bool VitaDev::drawLayers  = true;
 bool VitaDev::drawSprites = true;
 bool VitaDev::layerSpans  = true;
+bool VitaDev::layerWaves  = true;
+volatile int32 VitaDev::heldKeys = 0;
 bool VitaDev::layerDepth  = true;
 bool VitaDev::flatRoto    = true;
 bool VitaDev::flatVert    = true;
@@ -187,6 +190,7 @@ void ReadSwitches()
                    : !strcmp(name, "layers") ? &VitaDev::drawLayers
                    : !strcmp(name, "sprites") ? &VitaDev::drawSprites
                    : !strcmp(name, "layerspans") ? &VitaDev::layerSpans
+                   : !strcmp(name, "layerwaves") ? &VitaDev::layerWaves
                    : !strcmp(name, "layerdepth") ? &VitaDev::layerDepth
                    : !strcmp(name, "flatroto") ? &VitaDev::flatRoto
                    : !strcmp(name, "flatvert") ? &VitaDev::flatVert
@@ -368,23 +372,66 @@ static void KeepAwake()
 #endif
 }
 
+// Whether any of the files that Poll reads is there, looked for from a thread of its own: opening them all in the main
+// loop, four times a second, cost up to a refresh each time (Encore's Lava Reef 1 in the wide view: 58 fps, 59.9 without).
+static volatile bool sFilesSeen;
+
+static int WatchFiles(SceSize, void *)
+{
+    static const char *const names[] = { "gpu.txt", "scene.txt", "ach.txt", "char.txt", "spawn.txt", "cmds.req", "shot.req" };
+    char path[0x100], name[0x40];
+    while (true) {
+        SceIoStat stat;
+        for (const char *n : names) {
+            snprintf(name, sizeof(name), "debug/%s", n);
+            DataPath(path, sizeof(path), name);
+            if (sceIoGetstat(path, &stat) >= 0)
+                sFilesSeen = true;
+        }
+        int32 keys = 0;
+        DataPath(path, sizeof(path), "debug/input.txt");
+        if (FILE *f = fopen(path, "r")) {
+            if (fscanf(f, "%x", (unsigned *)&keys) != 1)
+                keys = 0;
+            fclose(f);
+        }
+        VitaDev::heldKeys = keys;
+        sceKernelDelayThread(250 * 1000);
+    }
+    return 0;
+}
+
 bool VitaDev::Poll()
 {
     static int32 poll = 0;
     if (++poll < 30)
         return false;
     poll = 0;
+    static bool watching;
+    if (!watching) {
+        watching            = true;
+        const SceUID thread = sceKernelCreateThread("mania_debugfiles", WatchFiles, 0x10000100 + 20, 0x4000, 0, SCE_KERNEL_CPU_MASK_USER_1 | SCE_KERNEL_CPU_MASK_USER_2, NULL);
+        if (thread >= 0)
+            sceKernelStartThread(thread, 0, NULL);
+    }
+    struct Timed {
+        unsigned long long start = NowUs();
+        ~Timed() { stageUs[STAGE_POLL] += NowUs() - start; }
+    } timed;
     KeepAwake();
-    ReadSwitches();
-    ReadSceneJump();
-    ReadAchievement();
-    ReadCharacter();
-    ReadSpawn();
     if (sUfoTime && InUfo()) {
         UfoSetupStatics *u = UfoSetup();
         if (u && u->rings < 50)
             u->rings = 50;
     }
+    if (!sFilesSeen)
+        return false;
+    sFilesSeen = false;
+    ReadSwitches();
+    ReadSceneJump();
+    ReadAchievement();
+    ReadCharacter();
+    ReadSpawn();
     char path[0x100];
     // debug/cmds.req: the next recorded frame's command list to debug/cmds.txt
     DataPath(path, sizeof(path), "debug/cmds.req");
