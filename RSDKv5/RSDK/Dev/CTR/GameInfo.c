@@ -237,6 +237,35 @@ static void Port_UFO_HUD_Update(void)
 }
 #endif
 
+#if MANIA_USE_PLUS
+// The main menu's Options without VIDEO: the port says it is a PC, so that button opened the PC's settings (window size,
+// vsync...), none of which does anything here, screen filters included (issues #37 and #38). The other four buttons
+// move up one place each, into two rows of two. Done once a menu load, when the menu has set its buttons up.
+static void RemoveVideoOptions(void)
+{
+    if (!OptionsMenu || !OptionsMenu->classID || !OptionsMenu->optionsControl)
+        return;
+    EntityUIControl *control = OptionsMenu->optionsControl;
+    if (control->classID != UIControl->classID || control->buttonCount != 5)
+        return;
+    EntityUIButton *video = control->buttons[0];
+    if (!video || video->actionCB != OptionsMenu_VideoMenuButton_ActionCB)
+        return;
+    Vector2 place = video->position;
+    for (int32 i = 1; i < 5; ++i) {
+        EntityUIButton *button = control->buttons[i];
+        const Vector2 next     = button->position;
+        button->position       = place;
+        place                  = next;
+        control->buttons[i - 1] = button;
+    }
+    // buttons[4] stays as DATA too, past the count: OptionsMenu_MenuSetupCB turns DATA on and off through it
+    control->buttonCount = 4;
+    control->rowCount    = 2;
+    RSDK.ResetEntity(video, TYPE_BLANK, NULL);
+}
+#endif
+
 #if PORT_TALL_SCREEN
 void PortGame_TallScreen(void); // Dev/Vita/TallScreen.c
 #endif
@@ -247,6 +276,7 @@ void PortGame_Tick(void)
 #if MANIA_USE_PLUS
     if (UFO_HUD && UFO_HUD->classID)
         Port_SetUpdate(UFO_HUD->classID, Port_UFO_HUD_Update);
+    RemoveVideoOptions();
 #endif
 #if PORT_TALL_SCREEN
     PortGame_TallScreen(); // the scanline callbacks for screens taller than 240 lines
