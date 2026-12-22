@@ -91,6 +91,9 @@ the owner's console with less overhead.
 - The debug files (`debug/*.txt`, `*.req`) are looked for by a thread (`WatchFiles`): the main loop opened them all two to
   four times a second, in the released builds too, and lost a refresh now and then for it (wide view, standing: 59.7 ->
   59.9; Green Hill 2 Encore, moving: 48-57 -> 58-59, single runs).
+- BASIC layers (2026-12-22, issue #30): each tile row takes its x from its first line on screen, and rows wrap at the
+  layer's height, as the software and the 3DS do. The whole layer used the top line's x: Press Garden 1's far background
+  (three bands with their own speed) jumped sideways as the camera went up or down.
 - Tile quads (`LayerSpans`, 2026-12-08): the HSCROLL and BASIC layers' non-empty tiles are drawn as a quad each whose
   source coordinate is already the tile's pixel in the tileset (`kTileF`: the tileset, the line's bank and the
   palette; the layer program also read the layout and worked out the wrap and the place in the tile). Only for tile
