@@ -181,6 +181,29 @@ const char *const kFlatOldF = "half4 main(float2 vUv : TEXCOORD0, half4 vColor :
                               "    if (idx < 0.5f / 255.0f)\n"
                               "        discard;\n" PALETTE_LOOKUP "}\n";
 
+// A waved layer (EmitWave): the layer's flat window at the screen's pixel moved by its line's shift (`shift`, a texel a
+// line). One box for many lines: a box a line, 544 of them a layer, is what costs the GPU (see kDeformF).
+const char *const kWaveV = "void main(float3 aPos, float2 aUv, float4 aBounds, float4 aColor, uniform float4 uScreen, uniform float4 uWinV,\n"
+                           "          out float4 oPos : POSITION, out float2 oWin : TEXCOORD0, out float4 oScale : TEXCOORD1,\n"
+                           "          out half4 oColor : TEXCOORD2, out float2 oLine : TEXCOORD3)\n"
+                           "{\n"
+                           "    oPos    = float4(aPos.x * uScreen.x + uScreen.z, aPos.y * uScreen.y + uScreen.w, aPos.z, 1.0f);\n"
+                           "    oWin    = aUv * uWinV.xy;\n"
+                           "    oScale  = float4(255.0f * uWinV.x, aBounds.yzw);\n"
+                           "    oColor  = (half4)aColor;\n"
+                           "    oLine   = float2(aPos.y * (1.0f / 1024.0f), 0.5f);\n"
+                           "}\n";
+#define WAVE_SOURCE                                                                                                                                  \
+    "half4 main(float2 vWin : TEXCOORD0, float4 vScale : TEXCOORD1, half4 vColor : TEXCOORD2, float2 vLine : TEXCOORD3,\n"                        \
+    "            uniform sampler2D win : TEXUNIT0, uniform sampler2D pal : TEXUNIT1, uniform sampler2D lines : TEXUNIT2,\n"                     \
+    "            uniform sampler2D shift : TEXUNIT3) : COLOR\n"                                                                                  \
+    "{\n"                                                                                                                                          \
+    "    float idx = tex2D(win, float2(vWin.x + tex2D(shift, vLine).x * vScale.x, vWin.y)).x;\n"                                                  \
+    "    float bank = tex2D(lines, vLine).x;\n"
+const char *const kWaveF = WAVE_SOURCE "    if (idx < 0.5f / 255.0f)\n"
+                                       "        discard;\n" FLAT_PALETTE;
+const char *const kWaveOpaqueF = WAVE_SOURCE FLAT_PALETTE;
+
 const char *const kTileVF       = TILE_SOURCE "    if (idx < 0.5f / 255.0f)\n"
                                               "        discard;\n" FLAT_PALETTE;
 const char *const kTileOpaqueVF = TILE_SOURCE FLAT_PALETTE;
@@ -245,15 +268,16 @@ const char *const kPictureTintF = "half4 main(float2 vUv : TEXCOORD0, uniform sa
                                   "    return half4(o.rgb, 1.0f);\n"
                                   "}\n";
 
-Gxm::Program sFlatOld, sTileV, sTileOpaqueV;
+Gxm::Program sFlatOld, sTileV, sTileOpaqueV, sWaveProg, sWaveOpaqueProg;
 Gxm::Program sSheet, sLayer, sColor, sPictureCmp, sLayerOpaque, sPictureTint, sTile, sTileOpaqueProg, sFlatProg, sFlatOpaqueProg, sDeformProg, sDeformSolidProg;
 struct Params {
     const SceGxmProgramParameter *screen, *a, *b, *mask, *vert; // (vert: a vertex uniform, set from the batch's uniA)
-} sFlatOldP, sTileVP, sTileOpaqueVP, sSheetP, sLayerP, sColorP, sPictureCmpP, sLayerOpaqueP, sPictureTintP, sTileP, sTileOpaqueProgP, sFlatProgP, sFlatOpaqueProgP, sDeformProgP, sDeformSolidProgP;
+} sWaveProgP, sWaveOpaqueProgP, sFlatOldP, sTileVP, sTileOpaqueVP, sSheetP, sLayerP, sColorP, sPictureCmpP, sLayerOpaqueP, sPictureTintP, sTileP, sTileOpaqueProgP, sFlatProgP, sFlatOpaqueProgP, sDeformProgP, sDeformSolidProgP;
 bool sDeformReady; // the deformed sprites' program compiled (else they draw as a box a line)
 bool sDeformSolidReady; // and the one without transparent pixels
 bool sFlatOpaqueReady; // its variant without discard (opaque rotozoom layers in a depth frame's first pass)
 bool sFlatReady; // the flat window program compiled (else rotozoom layers draw with the layer program)
+bool sWaveReady; // the waved layers' programs compiled (else they draw as the other layers)
 bool sTileVReady; // the tile programs with vertex-made coordinates (kTileV)
 bool sTileReady; // both tile programs compiled (else the layers draw as layer boxes)
 bool sTintReady;      // the tint program compiled (else tint frames go to the software renderer)
@@ -276,6 +300,8 @@ const Params &ParamsOf(const Gxm::Program *program)
            : program == &sTileOpaqueProg ? sTileOpaqueProgP
            : program == &sFlatProg       ? sFlatProgP
            : program == &sFlatOld        ? sFlatOldP
+           : program == &sWaveProg       ? sWaveProgP
+           : program == &sWaveOpaqueProg ? sWaveOpaqueProgP
            : program == &sTileV          ? sTileVP
            : program == &sTileOpaqueV    ? sTileOpaqueVP
            : program == &sFlatOpaqueProg ? sFlatOpaqueProgP
@@ -539,9 +565,11 @@ struct FlatWin {
     FlatCopy c[2];
     int32 cur        = 0;
     uint32 lastFrame = 0;
+    bool blankEmpty  = false; // an empty map entry is transparent (EmitWave); else tile 0xFFF, as the software's rotozoom
 };
 FlatWin sFlat[kFlatSlots];
 uint32 sFlatFrame;
+bool sWaveFailed; // no memory for a waved layer's window (EmitWave): not tried again until the next scene
 
 void FlatTilesChanged(const uint32 *dirty)
 {
@@ -636,7 +664,10 @@ SceGxmTexture *FlatAt(FlatWin &w, const TileLayer *layer, int32 otx, int32 oty)
                 const uint8 *src = &tilesetPixels[(e & 0xFFF) * TILE_DATASIZE];
                 const int32 px   = (tx * TILE_SIZE) & (w.tw - 1);
                 uint8 *out       = base + ((py >> 5) * (w.tw >> 5) + (px >> 5)) * 1024 + (py & 31) * 32 + (px & 31);
-                for (int32 y = 0; y < TILE_SIZE; ++y) memcpy(out + y * 32, src + y * TILE_SIZE, TILE_SIZE);
+                if (e == 0xFFFF && w.blankEmpty)
+                    for (int32 y = 0; y < TILE_SIZE; ++y) memset(out + y * 32, 0, TILE_SIZE);
+                else
+                    for (int32 y = 0; y < TILE_SIZE; ++y) memcpy(out + y * 32, src + y * TILE_SIZE, TILE_SIZE);
             }
         }
         c->valid = true, c->otx = otx, c->oty = oty;
@@ -757,6 +788,7 @@ void DropContent()
     }
     for (int32 c = 0; c < 2; ++c) memset(sTiles[c].dirty, 0xFF, sizeof(sTiles[c].dirty));
     for (FlatWin &w : sFlat) FreeFlat(w);
+    sWaveFailed = false;
     memset(sOpaqueDirty, 0xFF, sizeof(sOpaqueDirty));
     // a scene load fills the maps without noting it: copy them whole
     for (int32 i = 0; i < LAYER_COUNT; ++i) {
@@ -1403,7 +1435,10 @@ const uint8 kOpaque[4] = { 255, 255, 255, 255 };
 void LayerSpans(const Batch &b, const TileLayer *layer, int32 wrapW, int32 wrapH, int32 x0, int32 y0, int32 x1, int32 y1, int32 sx, int32 sy)
 {
     const float one[2] = { 1, 0 }, down[2] = { 0, 1 };
-    const float a0[2]  = { (float)sx, (float)sy };
+    // The layer program floors the source, whose value at a pixel's centre is a whole number: half a pixel more puts it in
+    // the middle of the texel. A box one line high (a layer waved line by line) is too thin for the GPU to interpolate
+    // it better than the program's 1/128, and such lines read one texel to the left.
+    const float a0[2]  = { (float)sx + sHalf, (float)sy + sHalf };
     if (!VitaDev::layerSpans) { // (never in a depth frame)
         const int16 clip[4] = { (int16)x0, (int16)y0, (int16)x1, (int16)y1 };
         Box(b, (float)x0, (float)y0, (float)x1, (float)y1, clip, (float)x0, (float)y0, a0, one, down, kNoBounds, kOpaque);
@@ -1812,6 +1847,10 @@ void EmitRotoRuns(const Cmd &c, TileLayer *layer, LayoutTex *l, unsigned n, floa
     SceGxmTexture *winTex = NULL;
     int32 otx = 0, oty = 0;
     if (win) {
+        if (win->blankEmpty) { // (it was a waved layer's)
+            win->blankEmpty = false;
+            win->c[0].valid = win->c[1].valid = false;
+        }
         const bool whole = win->tw == mapW && win->th == mapH;
         if (whole) {
             for (unsigned i = 0; i < n; ++i) sRotoRuns[i].flat = true;
@@ -1930,6 +1969,142 @@ void EmitRotoRuns(const Cmd &c, TileLayer *layer, LayoutTex *l, unsigned n, floa
 }
 
 // One quad for each run of lines (columns) that continue one another; scanline positions are 16.16.
+// ---------------------------------------------------------------- waved layers
+
+// A HSCROLL layer whose lines have each their own x (Lava Reef 1 in Encore Mode: LRZ1Setup deforms its four layers) went
+// line by line through LayerSpans: a walk over the tiles and boxes of the layer program for every line. Instead it is read
+// from its flat window (FlatWin, the rotozoom layers'), one box for all the lines that follow one another in the layer,
+// each line's x in a texture (kWaveF).
+const int32 kWaveMinPieces = 48; // bands of lines of one x and tile row: a layer with fewer is drawn as the others
+const int32 kWaveStep      = 8;  // tiles the picture goes from the window's middle before the window moves: often and
+                                 // little, as each move writes the tiles that enter
+unsigned sWaveLayers; // drawn this way in the last frame
+
+inline int32 WaveX(const ScanlineInfo &s, int32 layerW)
+{
+    const int32 x = FROM_FIXED(s.position.x);
+    return x >= layerW ? x - layerW : x < 0 ? x + layerW : x;
+}
+
+// False: not such a layer (or no memory), LayerSpans draws it. In a depth frame the boxes whose tiles are all opaque go in
+// the first pass, without discard, and the others in the frame's order.
+bool EmitWave(const Cmd &c, const TileLayer *layer, const ScanlineInfo *scan)
+{
+    const int32 y1 = c.clip[1], y2 = c.clip[3];
+    if (!sWaveReady || !VitaDev::layerWaves || !VitaDev::layerSpans || sWaveFailed || y1 < 0 || y2 > sGameH || y1 >= y2)
+        return false;
+    const int32 layerW = TILE_SIZE * layer->xsize, cols = 1 << layer->widthShift, rows = 1 << layer->heightShift;
+    const int32 mapW = cols * TILE_SIZE, mapH = rows * TILE_SIZE;
+
+    int32 pieces = 0, lowX = 1 << 30, highX = 0, prevX = 0, prevRow = 0;
+    for (int32 y = y1; y < y2; ++y) {
+        const int32 x = WaveX(scan[y - y1], layerW), row = WrapTo(FROM_FIXED(scan[y - y1].position.y), mapH);
+        pieces += y == y1 || x != prevX || row != prevRow + 1 || !(row & (TILE_SIZE - 1));
+        lowX = x < lowX ? x : lowX, highX = x > highX ? x : highX;
+        prevX = x, prevRow = row;
+    }
+    // worth it: more than twice the bands that the tile rows alone make
+    if (pieces < kWaveMinPieces || pieces < 2 * ((y2 - y1) / TILE_SIZE + 1))
+        return false;
+    // the window holds the lines: the map whole, or the part around them (not across the layer's edge)
+    const bool wholeW = mapW <= kFlatMax && layerW == mapW, wholeH = mapH <= kFlatMax;
+    const int32 firstRow = WrapTo(FROM_FIXED(scan[0].position.y), mapH), lines = y2 - y1;
+    if (!wholeW && (highX + sGameW > layerW || highX + sGameW - lowX > kFlatMax - 2 * (kWaveStep + 1) * TILE_SIZE))
+        return false;
+    if (!wholeH)
+        for (int32 y = y1; y < y2; ++y)
+            if (FROM_FIXED(scan[y - y1].position.y) != FROM_FIXED(scan[0].position.y) + (y - y1))
+                return false;
+
+    // a window of its own or one that nobody used lately: taking another layer's every frame would write both every frame
+    bool slot = false;
+    for (const FlatWin &w : sFlat)
+        slot = slot || w.layer < 0 || w.layer == (int32)(layer - tileLayers) || w.lastFrame + 2 < sFlatFrame;
+    if (!slot)
+        return false;
+
+    uint8 *shift            = (uint8 *)Gxm::FrameAlloc(kLinesW, 128);
+    SceGxmTexture *shiftTex = (SceGxmTexture *)Gxm::FrameAlloc(sizeof(SceGxmTexture));
+    FlatWin *win            = shift && shiftTex ? Flat(layer) : NULL;
+    if (!win) {
+        sWaveFailed = true;
+        DEV_LOG("gpurender: no memory for a waved layer");
+        return false;
+    }
+    if (!win->blankEmpty) { // (it was a rotozoom layer's)
+        win->blankEmpty = true;
+        win->c[0].valid = win->c[1].valid = false;
+    }
+    const FlatCopy &cur = win->c[win->cur];
+    auto origin         = [](bool whole, bool valid, int32 now, int32 middle, int32 size, int32 count) {
+        if (whole)
+            return 0;
+        const int32 want = WrapTo(middle / TILE_SIZE - size / TILE_SIZE / 2, count);
+        const int32 off  = RingDelta(now - want, count);
+        return valid && off <= kWaveStep && off >= -kWaveStep ? now : want;
+    };
+    const int32 otx = origin(mapW <= kFlatMax, cur.valid, cur.otx, (lowX + highX + sGameW) / 2, win->tw, cols);
+    const int32 oty = origin(wholeH, cur.valid, cur.oty, firstRow + lines / 2, win->th, rows);
+
+    Batch b;
+    memset(&b, 0, sizeof(b));
+    b.program = sSpanMode == 1 ? &sWaveOpaqueProg : &sWaveProg;
+    b.blend   = Gxm::BLEND_OPAQUE;
+    b.tex[0]  = FlatAt(*win, layer, otx, oty);
+    b.tex[1]  = sPalTex;
+    b.tex[2]  = sLineTex;
+    b.tex[3]  = shiftTex;
+    b.uniA[0] = 1.0f / win->tw;
+    b.uniA[1] = 1.0f / win->th;
+    InitIndexTexture(shiftTex, shift, SCE_GXM_TEXTURE_FORMAT_U8_111R, kLinesW, 1, kLinesW);
+
+    const float one[2] = { 1, 0 }, down[2] = { 0, 1 };
+    const int16 full[4] = { 0, 0, (int16)sGameW, (int16)sGameH };
+    int32 boxY = -1, boxBase = 0, boxRow = 0; // the open box: its first line, the x its shifts add to, its first row
+    auto close = [&](int32 end) {
+        if (boxY < 0)
+            return;
+        const float at[2] = { (float)(boxBase & (win->tw - 1)) + sHalf, (float)(boxRow & (win->th - 1)) + sHalf }; // (the middle of the texels)
+        Box(b, 0, (float)boxY, (float)sGameW, (float)end, full, 0, (float)boxY, at, one, down, kNoBounds, kOpaque);
+        boxY = -1;
+    };
+    // bands of lines in one tile row, following one another, their x within the shifts' range of the first one's
+    for (int32 y = y1; y < y2;) {
+        const int32 row = WrapTo(FROM_FIXED(scan[y - y1].position.y), mapH), first = WaveX(scan[y - y1], layerW);
+        int32 end = y, low = first, high = first;
+        while (end < y2 && (end == y || (row + end - y) & (TILE_SIZE - 1))) {
+            const int32 x = WaveX(scan[end - y1], layerW);
+            if (WrapTo(FROM_FIXED(scan[end - y1].position.y), mapH) != row + end - y || x - first > 100 || first - x > 100)
+                break;
+            low = x < low ? x : low, high = x > high ? x : high;
+            ++end;
+        }
+        // its tiles: none, all opaque, or some of each
+        bool empty = true, opaque = true;
+        const uint16 *tiles = layer->layout + row / TILE_SIZE * cols;
+        for (int32 t = low / TILE_SIZE; t <= (high + sGameW - 1) / TILE_SIZE; ++t) {
+            const uint16 e = tiles[t % layer->xsize];
+            if (e == 0xFFFF)
+                opaque = false;
+            else
+                empty = false, opaque = opaque && sTileOpaque[e & 0x3FF];
+        }
+        if (empty || (sSpanMode && opaque != (sSpanMode == 1)))
+            close(y);
+        else {
+            if (boxY >= 0 && (boxRow + y - boxY != row || low < boxBase || high > boxBase + 255))
+                close(y);
+            if (boxY < 0)
+                boxY = y, boxBase = first - 128, boxRow = row;
+            for (int32 l = y; l < end; ++l) shift[l] = (uint8)(WaveX(scan[l - y1], layerW) - boxBase);
+        }
+        y = end;
+    }
+    close(y2);
+    sWaveLayers += sSpanMode != 1;
+    return true;
+}
+
 void EmitLayer(const Cmd &c, const uint8 *arena)
 {
     TileLayer *layer = (TileLayer *)(uintptr_t)c.p[0];
@@ -1947,6 +2122,8 @@ void EmitLayer(const Cmd &c, const uint8 *arena)
 
     switch (c.kind) {
         case LAYER_HSCROLL: {
+            if (EmitWave(c, layer, scan))
+                break;
             // every line from screen x 0 to the pitch (the clip's x is not looked at); x wraps by the layer's width
             const Batch b = LayerBatch(l, sLineTex, (float)layerW, texH, true);
             int32 y       = c.clip[1];
@@ -2773,6 +2950,12 @@ bool GpuRender::VitaInit()
     sTileReady = ProgramFor("tile", sTile, sTileP, kTileF) && ProgramFor("tileopaque", sTileOpaqueProg, sTileOpaqueProgP, kTileOpaqueF);
     sTileVReady = sTileReady && ProgramFor("tilev", sTileV, sTileVP, kTileVF, kTileV)
                   && ProgramFor("tileopaquev", sTileOpaqueV, sTileOpaqueVP, kTileOpaqueVF, kTileV);
+    if (ProgramFor("wave", sWaveProg, sWaveProgP, kWaveF, kWaveV)
+        && ProgramFor("waveopaque", sWaveOpaqueProg, sWaveOpaqueProgP, kWaveOpaqueF, kWaveV)) {
+        sWaveProgP.vert       = Gxm::VertexParam(sWaveProg, "uWinV");
+        sWaveOpaqueProgP.vert = Gxm::VertexParam(sWaveOpaqueProg, "uWinV");
+        sWaveReady            = sWaveProgP.vert && sWaveOpaqueProgP.vert;
+    }
     DEV_LOG("gpurender: tile quads %s", sTileReady ? "ready" : "off (no program)");
     // the rotozoom layers' flat windows: optional too
     if (ProgramFor("flat", sFlatProg, sFlatProgP, kFlatF, kFlatV)) {
@@ -3043,6 +3226,7 @@ bool GpuRender::Render(const GpuFrame::Stream &stream)
     const uint8 *const startLineData       = sLineData;
     bool hasUi                             = false;
 
+    sWaveLayers = 0;
     Gxm::Target target;
     target.color  = &sPictureSurface;
     target.depth  = Gxm::DepthSurface(); // the stencil of mask frames; cleared at every scene start
@@ -3264,9 +3448,9 @@ bool GpuRender::Render(const GpuFrame::Stream &stream)
         for (unsigned k = 0; k < CMD_TYPES_MAX; ++k)
             n += snprintf(t + n, sizeof(t) - n, " %u", byType[k]);
         VitaDev::Log("cmdstats: %u commands, by type%s; ink %u %u %u %u %u %u %u %u; layer kinds %u %u %u %u; stencils %u, tint breaks %u, "
-                     "quads %u, batches %u, depth frame %d up to %u",
+                     "quads %u, batches %u, depth frame %d up to %u, waved layers %u",
                      stream.count, t, byInk[0], byInk[1], byInk[2], byInk[3], byInk[4], byInk[5], byInk[6], byInk[7], byKind[0], byKind[1],
-                     byKind[2], byKind[3], sStencilCount - stencilsBefore, sTintBreakCount - tintBefore, sVertUsed / 4, sStats.batches, (int)depthFrame, depthEnd);
+                     byKind[2], byKind[3], sStencilCount - stencilsBefore, sTintBreakCount - tintBefore, sVertUsed / 4, sStats.batches, (int)depthFrame, depthEnd, sWaveLayers);
     }
     sDepth       = 0.5f;
     sSpanMode    = 0;
