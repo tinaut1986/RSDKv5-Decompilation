@@ -2225,13 +2225,21 @@ void EmitLayer(const Cmd &c, const uint8 *arena)
         }
 
         case LAYER_BASIC: {
-            // the clip's box from the first line's position, in bank 0
+            // the clip's box in bank 0, each tile row at the x of its first line on screen, as the software: Press
+            // Garden 1's far background has bands of their own speed, and it all moved at the top line's (#30)
             if (c.clip[0] >= c.clip[2] || c.clip[1] >= c.clip[3])
                 break;
-            const Batch b         = LayerBatch(l, &sConstLineTex[0], (float)layerW, texH, true);
-            const ScanlineInfo &s = scan[0];
-            LayerSpans(b, layer, layerW, (int32)texH, c.clip[0], c.clip[1], c.clip[2], c.clip[3], FROM_FIXED(s.position.x) + c.clip[0],
-                       FROM_FIXED(s.position.y));
+            const Batch b    = LayerBatch(l, &sConstLineTex[0], (float)layerW, (float)layerH, true);
+            const int32 srcY = FROM_FIXED(scan[0].position.y);
+            for (int32 y = c.clip[1]; y < c.clip[3];) {
+                const int32 x = FROM_FIXED(scan[y - c.clip[1]].position.x);
+                int32 end     = y;
+                do end += TILE_SIZE - ((srcY + end - c.clip[1]) & (TILE_SIZE - 1));
+                while (end < c.clip[3] && FROM_FIXED(scan[end - c.clip[1]].position.x) == x);
+                end = end > c.clip[3] ? c.clip[3] : end;
+                LayerSpans(b, layer, layerW, layerH, c.clip[0], y, c.clip[2], end, x + c.clip[0], srcY + y - c.clip[1]);
+                y = end;
+            }
             break;
         }
         default: break;
