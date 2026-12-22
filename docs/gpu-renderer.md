@@ -567,6 +567,8 @@ without FORCE 3D, sampled 15 s after the load, `tools/site.sh STATE`):
   of it moved by whole pixels. Used from 1500 quads as tile runs, when it at least halves them, for lines within 8 pixels
   of their run's first one; no VRAM or slot: tile runs as before. Hydrocity 2 under water takes it too.
 - Azahar: ~2100 quads for the whole frame, the picture identical to the software's (0 pixels of 3 frozen frames).
+- Old 2DS, frame skip off, running right: 27-29 fps -> 56-60 (frame 36 ms -> 17-18), the picture identical there too. The
+  other 26 Encore scenes, three samples each near their start: 55-60 fps, no CPU frame.
 - Debug: `SITE REFUSED` says `waved layers N`; `SITE SET depthmode 2048` draws them as tile runs again.
 
 ## DrawDeformedSprite on the GPU (feat/gpu-deformed-sprite, 2026-10-23, #11)
