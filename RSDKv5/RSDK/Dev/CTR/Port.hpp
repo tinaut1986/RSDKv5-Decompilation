@@ -79,8 +79,10 @@ bool DataHasPlus();
 bool GpuMode();
 void SetGpuMode(bool on);
 
-// Frames shown in the last second.
+// Pictures drawn in the last second (the passes FRAMES skips are not counted).
 float Fps();
+// Logic passes in the last second: the speed the game runs at (60 = full).
+float GameFps();
 // True when entities of this (stage) class must not be drawn: the game's HUD under TOP HUD hidden / auto.
 bool HideHud(uint16 classID);
 
