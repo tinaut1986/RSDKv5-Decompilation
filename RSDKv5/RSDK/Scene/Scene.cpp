@@ -296,6 +296,271 @@ void RSDK::LoadSceneFolder()
     }
 #endif
 }
+#if RETRO_PLATFORM == RETRO_VITA
+// WIDE VIEW and PIXEL PERFECT show 272, 362 or 544 lines, and the map of the Angel Island intro is 256 pixels high: the
+// rows missing at the top were the ground (or the sea) again. They are made here when the scene loads, from the map's own
+// pieces; nothing is read from anywhere else. A layer's rows wrap at its height, so row -1 is the last one of a taller map.
+// - the tree wall: its rows repeat every 7, as the game's own taller wall does (the Encore intro, AIZ/Scene2)
+// - the jungle's roof: ivy, made as the map's own is: pairs of leaf tiles that repeat every 3 rows, dark hollows, and
+//   its own fringe, edge and corner tiles where it ends (over the dark roof, and hanging over the wall's sides). The
+//   roof's leafy edge goes on up to the left, over the beach
+// - the sky: the clouds again, further apart, moved and mirrored; the distant jungle: its own trees (seen through leaves)
+// The backgrounds do not follow the camera up: ProcessParallax places them at the bottom of the screen (TallIntroShift).
+// In the map itself only the dark top of its ivy changes (rows 0-2: the new ivy goes on into it), and only while the
+// screen is taller than 240 lines: the 424x240 picture is the game's (TallIntro_Join).
+enum { AIZ_BG1, AIZ_BG2, AIZ_BG3, AIZ_BG4, AIZ_FGLOW, AIZ_FGHIGH };
+#define AIZ_ROWS  (20)   // rows made above the map (320 pixels: 544 - 240 and a bit)
+#define AIZ_BEACH (1024) // Background 2's lower half (the beach), copied here to have empty rows above it
+#define AIZ_IVY_X0 (580) // the columns TallIntro_Join changes
+#define AIZ_IVY_X1 (666)
+static bool32 aizTall = false;
+
+static void TallIntro_Grow(TileLayer *layer, int32 heightShift)
+{
+    const uint32 count = 1U << (layer->widthShift + layer->heightShift), size = sizeof(uint16) << (layer->widthShift + heightShift);
+    uint16 *old        = (uint16 *)malloc(count * sizeof(uint16));
+    if (!old)
+        return;
+    memcpy(old, layer->layout, count * sizeof(uint16));
+    RemoveStorageEntry((void **)&layer->layout);
+    AllocateStorage((void **)&layer->layout, size, DATASET_STG, true);
+    if (layer->layout) {
+        memset(layer->layout, 0xFF, size);
+        memcpy(layer->layout, old, count * sizeof(uint16));
+        layer->ysize       = 1 << heightShift;
+        layer->heightShift = heightShift;
+    }
+    free(old);
+}
+
+// A tile of the layer without its collision, mirrored or not; row < 0: the rows above the map
+static uint16 TallIntro_Get(const TileLayer *layer, int32 x, int32 row, bool32 mirror)
+{
+    const uint16 tile = layer->layout[x + ((row & (layer->ysize - 1)) << layer->widthShift)];
+    return tile == (uint16)-1 ? tile : (tile & 0xFFF) ^ (mirror ? 0x400 : 0);
+}
+static void TallIntro_Set(TileLayer *layer, int32 x, int32 row, uint16 tile)
+{
+    layer->layout[x + ((row & (layer->ysize - 1)) << layer->widthShift)] = tile;
+}
+// The row's 16 lines scroll sideways as those of another row
+static void TallIntro_Lines(TileLayer *layer, int32 row, int32 srcRow)
+{
+    memcpy(&layer->lineScroll[(row & (layer->ysize - 1)) * TILE_SIZE], &layer->lineScroll[srcRow * TILE_SIZE], TILE_SIZE);
+}
+
+static uint32 TallIntro_Hash(int32 a, int32 b)
+{
+    uint32 h = (uint32)a * 0x9E3779B1u + (uint32)b * 0x85EBCA77u;
+    h ^= h >> 15;
+    h *= 0x2C1B3C6Du;
+    return h ^ (h >> 12);
+}
+
+// One tile of ivy
+static uint16 TallIntro_Ivy(const TileLayer *high, int32 x, int32 row)
+{
+    const int32 y = row + 60;
+    // a hollow of the map's ivy (586-591, rows 3-7), here and there
+    const int32 hx = x + TallIntro_Hash(y / 6, 9) % 5 * 2;
+    const uint32 h = TallIntro_Hash(hx / 10, y / 6);
+    if (h % 7 < 5) {
+        const int32 i = hx % 10 - (int32)((h >> 4) % 3) * 2, j = y % 6 - (int32)((h >> 8) % 2);
+        if (i >= 0 && i < 6 && j >= 0 && j < 5) {
+            const bool32 mirror = (h >> 12) & 1;
+            return TallIntro_Get(high, 586 + (mirror ? 5 - i : i), 3 + j, mirror);
+        }
+    }
+    static const uint16 leaves[3][2] = { { 0x139, 0x13A }, { 0x143, 0x144 }, { 0x137, 0x138 } };
+    const uint16 *leaf = leaves[(y + ((x >> 1) & 1) + TallIntro_Hash(x >> 1, 3) % 2) % 3];
+    const bool32 mirror = (x / 18 + TallIntro_Hash(x / 18, 7)) & 1;
+    return mirror ? leaf[1 - (x & 1)] ^ 0x400 : leaf[x & 1];
+}
+
+// The roof over the columns [x0, x1), from `base` rows above the map up: the dark, the ivy's fringe, the ivy
+static void TallIntro_Roof(TileLayer *high, int32 x0, int32 x1, int32 base)
+{
+    static const int16 ivy[][2] = { { 582, 602 }, { 630, 669 }, { 704, 709 }, { 768, 773 } }; // the map's ivy reaches its top
+    for (int32 x = x0; x < x1; ++x) {
+        int32 dark = 1 + TallIntro_Hash(x >> 2, 11) % 3 + TallIntro_Hash(x >> 1, 5) % 2;
+        for (int32 i = 0; base == 1 && i < 4; ++i) {
+            const int32 away = x < ivy[i][0] ? ivy[i][0] - x : x >= ivy[i][1] ? x - ivy[i][1] + 1 : 0;
+            dark             = MIN(dark, (away + 1) / 2 - 2); // a step every two columns; < 0: the ivy from the first row on
+        }
+        for (int32 up = base; up <= AIZ_ROWS; ++up) {
+            const int32 k = up - base;
+            uint16 tile   = 0xC0F;
+            if (k == dark)
+                tile = TallIntro_Get(high, 582 + x % 20, 1, false) ^ 0x800;
+            else if (k > dark)
+                tile = TallIntro_Ivy(high, x, -up);
+            TallIntro_Set(high, x, -up, tile);
+        }
+    }
+}
+
+// Ivy over a side of the wall, from column x to dir, wider or narrower every row
+static void TallIntro_Hang(TileLayer *high, int32 x, int32 dir, int32 seed)
+{
+    static const uint16 edges[3] = { 0x147, 0x141, 0x146 }, under[2] = { 0x550, 0x142 }, over[2] = { 0xD50, 0x942 };
+    static const int8 steps[5]   = { 0, 2, 2, -2, 0 };
+    int32 width[AIZ_ROWS + 2] = { 0 };
+    for (int32 up = 1; up < AIZ_ROWS + 2; ++up)
+        width[up] = CLAMP(width[up - 1] + steps[TallIntro_Hash(up, seed) % 5], up < 3 ? 0 : 2, 6);
+    for (int32 up = 1; up <= AIZ_ROWS; ++up) {
+        const int32 w = width[up];
+        for (int32 i = 0; i <= w; ++i) {
+            uint16 tile;
+            if (i >= w - 1 && w > width[up - 1])
+                tile = under[i - (w - 1)] ^ (dir < 0 ? 0x400 : 0);
+            else if (i >= w - 1 && w > width[up + 1])
+                tile = over[i - (w - 1)] ^ (dir < 0 ? 0x400 : 0);
+            else if (i == w)
+                tile = edges[(60 - up) % 3] ^ (dir < 0 ? 0x400 : 0);
+            else
+                tile = TallIntro_Ivy(high, x + dir * i, -up);
+            TallIntro_Set(high, x + dir * i, -up, tile);
+        }
+    }
+}
+
+// The map's ivy has a dark top (rows 0-2). On a taller screen the new ivy goes on through it; on 240 lines it is as it was.
+static uint16 aizTop[3][AIZ_IVY_X1 - AIZ_IVY_X0], aizJoin[3][AIZ_IVY_X1 - AIZ_IVY_X0];
+static int32 aizJoined = -1;
+static void TallIntro_Join(bool32 tall)
+{
+    if (aizJoined == tall)
+        return;
+    aizJoined       = tall;
+    TileLayer *high = &tileLayers[AIZ_FGHIGH];
+    for (int32 r = 0; r < 3; ++r)
+        memcpy(&high->layout[AIZ_IVY_X0 + (r << high->widthShift)], tall ? aizJoin[r] : aizTop[r], sizeof(aizTop[r]));
+    LayoutRowsChanged(AIZ_FGHIGH, 0, 3);
+}
+
+static void TallIntro_Make()
+{
+    aizTall   = false;
+    aizJoined = -1;
+    const SceneListEntry *entry = &sceneInfo.listData[sceneInfo.listPos];
+    if (strcmp(entry->folder, "AIZ") || strcmp(entry->id, "1"))
+        return;
+    static const uint16 sizes[][2] = { { 80, 16 }, { 384, 32 }, { 384, 16 }, { 768, 16 }, { 832, 16 }, { 832, 16 } };
+    for (int32 l = AIZ_BG1; l <= AIZ_FGHIGH; ++l) {
+        if (tileLayers[l].xsize != sizes[l][0] || tileLayers[l].ysize != sizes[l][1])
+            return; // a modded map: as it is
+    }
+    for (int32 l = AIZ_BG1; l <= AIZ_FGHIGH; ++l) {
+        TallIntro_Grow(&tileLayers[l], l == AIZ_BG2 ? 7 : 6);
+        if (tileLayers[l].ysize != (l == AIZ_BG2 ? 128 : 64))
+            return;
+    }
+
+    // the sky: three bands of clouds (rows 0-2) over plain sky
+    TileLayer *sky         = &tileLayers[AIZ_BG1];
+    static const struct { int8 row, shift, mirror; } clouds[] = { { -7, 31, 1 }, { -12, 58, 0 }, { -17, 17, 1 } };
+    for (int32 up = 1; up <= AIZ_ROWS; ++up) {
+        for (int32 x = 0; x < sky->xsize; ++x) TallIntro_Set(sky, x, -up, TallIntro_Get(sky, 60, 0, false));
+        TallIntro_Lines(sky, -up, 0);
+    }
+    for (int32 b = 0; b < 3; ++b) {
+        for (int32 r = 0; r < 3; ++r) {
+            for (int32 x = 0; x < sky->xsize; ++x) {
+                const int32 src = clouds[b].mirror ? clouds[b].shift - x + sky->xsize : clouds[b].shift + x;
+                TallIntro_Set(sky, x, clouds[b].row + r, TallIntro_Get(sky, src % sky->xsize, r, clouds[b].mirror));
+            }
+            TallIntro_Lines(sky, clouds[b].row + r, r);
+        }
+    }
+
+    // the sea and the beach: nothing above them but the sky
+    TileLayer *sea = &tileLayers[AIZ_BG2];
+    for (int32 r = 0; r < 16; ++r) {
+        for (int32 x = 0; x < sea->xsize; ++x) TallIntro_Set(sea, x, AIZ_BEACH / TILE_SIZE + r, sea->layout[x + ((16 + r) << sea->widthShift)]);
+        TallIntro_Lines(sea, AIZ_BEACH / TILE_SIZE + r, 16 + r);
+    }
+    for (int32 up = 1; up <= AIZ_ROWS; ++up) {
+        TallIntro_Lines(sea, -up, 0);
+        TallIntro_Lines(sea, AIZ_BEACH / TILE_SIZE - up, 16);
+        TallIntro_Lines(&tileLayers[AIZ_BG3], -up, 0);
+    }
+
+    // the distant jungle: its rows 4-9, up and down again
+    TileLayer *trees = &tileLayers[AIZ_BG4];
+    for (int32 up = 1; up <= AIZ_ROWS; ++up) {
+        const int32 r = (up - 1) % 12, src = r < 6 ? 9 - r : r - 2;
+        for (int32 x = 0; x < trees->xsize; ++x) TallIntro_Set(trees, x, -up, TallIntro_Get(trees, x, src, false));
+        TallIntro_Lines(trees, -up, src);
+    }
+
+    TileLayer *low = &tileLayers[AIZ_FGLOW], *high = &tileLayers[AIZ_FGHIGH];
+    // each: the roof from x1 to the wall, the wall to x3
+    static const uint16 parts[][3] = { { 503, 669, 704 }, { 704, 733, 768 }, { 768, 797, 832 } };
+    for (int32 up = 1; up <= AIZ_ROWS; ++up) {
+        TallIntro_Lines(low, -up, 0);
+        TallIntro_Lines(high, -up, 0);
+        for (int32 p = 0; p < 3; ++p) {
+            const int32 src = 6 - (up - 1) % 7;
+            for (int32 x = parts[p][1]; x < parts[p][2]; ++x) {
+                TallIntro_Set(low, x, -up, TallIntro_Get(low, x, src, false));
+                TallIntro_Set(high, x, -up, TallIntro_Get(high, x, src, false));
+            }
+        }
+    }
+    for (int32 p = 0; p < 3; ++p) TallIntro_Roof(high, parts[p][0], parts[p][1], 1);
+    // where the sky shows at the map's top row, the roof ends in leaves (those of the arch at 540)
+    for (int32 p = 1; p < 3; ++p) {
+        for (int32 x = parts[p][0]; x < parts[p][1]; ++x) {
+            if (TallIntro_Get(low, x, 0, false) == (uint16)-1 && TallIntro_Get(high, x, 0, false) == (uint16)-1)
+                TallIntro_Set(high, x, -1, TallIntro_Get(high, 540 + (x - parts[p][0]) % 9, 0, false));
+        }
+    }
+    // the roof's left end: its edge (503-510, rows 0-2) again and again, two rows up and eight tiles to the left
+    for (int32 s = 1; s <= AIZ_ROWS / 2; ++s) {
+        for (int32 c = 0; c < 8; ++c) {
+            for (int32 r = 0; r < 3; ++r) {
+                if (r - 2 * s < 0)
+                    TallIntro_Set(high, 503 - 8 * s + c, r - 2 * s, TallIntro_Get(high, 503 + c, r, false));
+            }
+        }
+        TallIntro_Roof(high, 503 - 8 * s, 511 - 8 * s, 2 * s + 1);
+    }
+    // the wall's sides, from the roof's last column on
+    TallIntro_Hang(high, 668, 1, 1);
+    TallIntro_Hang(high, 704, -1, 2);
+    TallIntro_Hang(high, 732, 1, 3);
+    TallIntro_Hang(high, 768, -1, 4);
+    TallIntro_Hang(high, 796, 1, 5);
+
+    for (int32 r = 0; r < 3; ++r) {
+        for (int32 i = 0; i < AIZ_IVY_X1 - AIZ_IVY_X0; ++i) {
+            const int32 x     = AIZ_IVY_X0 + i;
+            const uint16 tile = high->layout[x + (r << high->widthShift)], shape = tile & 0x3FF;
+            const bool32 ivy  = (x >= 582 && x < 602) || x >= 630;
+            const bool32 side = (x >= 580 && x < 604) || x >= 628; // one step down to the dark
+            aizTop[r][i]      = tile;
+            aizJoin[r][i]     = ivy && (r < 2 || (shape >= 0x12B && shape <= 0x12E)) ? TallIntro_Ivy(high, x, r) | (tile & 0xF000) : tile;
+            if (side && !ivy && r == 0)
+                aizJoin[r][i] = (TallIntro_Get(high, 582 + x % 20, 1, false) ^ 0x800) | (tile & 0xF000);
+        }
+    }
+    aizTall = true;
+}
+
+// The Angel Island intro's backgrounds stay still while the camera goes up: from the bottom of the screen, not the top.
+static int32 TallIntroShift(const TileLayer *layer, int32 scrollPos)
+{
+    const int32 l = (int32)(layer - tileLayers);
+    if (!aizTall || l < AIZ_BG1 || l > AIZ_BG4)
+        return scrollPos;
+    TallIntro_Join(currentScreen->size.y > SCREEN_YSIZE);
+    if (l == AIZ_BG2 && scrollPos >= 256 && scrollPos < 512) // AIZSetup shows the beach with scrollPos 256
+        scrollPos += AIZ_BEACH - 256;
+    const int32 height = TILE_SIZE * layer->ysize;
+    return (scrollPos + SCREEN_YSIZE - currentScreen->size.y + height) % height;
+}
+#endif
+
 void RSDK::LoadSceneAssets()
 {
 #if RETRO_PLATFORM == RETRO_ANDROID
@@ -469,6 +734,9 @@ void RSDK::LoadSceneAssets()
 #endif
             tileLayout = NULL;
         }
+#if RETRO_PLATFORM == RETRO_VITA
+        TallIntro_Make();
+#endif
 
         // Objects
         uint8 objectCount = ReadInt8(&info);
@@ -1149,6 +1417,9 @@ void RSDK::ProcessParallax(TileLayer *layer)
                 FROM_FIXED((int32)((layer->scrollPos + (layer->parallaxFactor * currentScreen->position.y << 8)) & 0xFFFF0000)) % pixelHeight;
             if (scrollPos < 0)
                 scrollPos += pixelHeight;
+#if RETRO_PLATFORM == RETRO_VITA
+            scrollPos = TallIntroShift(layer, scrollPos);
+#endif
 
             uint8 *lineScrollPtr = &layer->lineScroll[scrollPos];
 

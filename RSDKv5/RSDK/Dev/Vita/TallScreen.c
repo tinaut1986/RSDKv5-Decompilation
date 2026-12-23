@@ -233,8 +233,29 @@ static void Wide_AIZTornadoPath_Update(void)
     ScreenInfo->size.x = width;
 }
 
+// The claw's chain (here and in the Green Hill cutscene after it) has a fixed number of links, and its end showed: on
+// a taller screen it goes on up to the top.
+static void Tall_AIZKingClaw_Draw(void)
+{
+    RSDK_THIS(AIZKingClaw);
+    RSDKScreenInfo *screen = &ScreenInfo[SceneInfo->currentScreenID];
+    if (screen->size.y > 240 && SceneInfo->currentDrawGroup != Zone->objectDrawGroup[0]) {
+        const int32 moveX = RSDK.Sin256(self->angle) << 12, moveY = RSDK.Cos256(self->angle) << 12;
+        const int32 top   = (screen->position.y - 16) << 16;
+        Vector2 link      = self->position;
+        for (int32 i = 0; i < 64 && moveY > 0 && link.y > top; ++i) {
+            link.x -= moveX;
+            link.y -= moveY;
+            RSDK.DrawSprite(&self->chainAnimator, &link, false);
+        }
+    }
+    AIZKingClaw_Draw();
+}
+
 static void FixAIZIntro(void)
 {
+    if (AIZKingClaw && AIZKingClaw->classID)
+        Port_SetDraw(AIZKingClaw->classID, Tall_AIZKingClaw_Draw);
     if (AIZTornadoPath && AIZTornadoPath->classID)
         Port_SetUpdate(AIZTornadoPath->classID, Wide_AIZTornadoPath_Update);
     if (!AIZSetup || !AIZSetup->classID || !CutsceneSeq || !CutsceneSeq->classID)
