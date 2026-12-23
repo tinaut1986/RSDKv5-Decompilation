@@ -36,12 +36,17 @@ LABEL="${MANIA3DS_VERSION_LABEL:-}"
 V="${MANIA3DS_BUILD_VERSION:-0.0.0}"
 NUM=$(echo "$V" | grep -oE '^[0-9]+\.[0-9]+\.[0-9]+' || echo 0.0.0)
 MAJOR=$(echo "$NUM" | cut -d. -f1) MINOR=$(echo "$NUM" | cut -d. -f2) MICRO=$(echo "$NUM" | cut -d. -f3)
+# The title's micro version has 4 bits: it follows the version up to 15 and stays there (v0.5.16, v0.5.17... are title
+# 0.5.15) until the minor goes up. The same title version installs over the old one, and the updater compares the
+# build's own version, not this one.
+[ "$MICRO" -gt 15 ] && MICRO=15
 
 # make SMDH
 "$BANNERTOOL" makesmdh -s "$APP_NAME" -l "$APP_NAME${LABEL:+ v$LABEL}" -p "$APP_AUTH" -i ./48x48.png -o out/icon.icn
 
 # build CIA
 "$MAKEROM" -f cia -o out/SonicMania.cia -DAPP_ENCRYPTED=false -elf "$1" -rsf ./SonicMania.rsf -exefslogo -target t -icon out/icon.icn -banner out/banner.bnr \
-    -major "$MAJOR" -minor "$MINOR" -micro "$MICRO"
+    -major "$MAJOR" -minor "$MINOR" -micro "$MICRO" || exit 1
+[ -s out/SonicMania.cia ] || { echo "build_cia.sh: makerom made no CIA" >&2; exit 1; }
 
 echo "Built .cia"
