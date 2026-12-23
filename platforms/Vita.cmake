@@ -136,6 +136,7 @@ target_link_libraries(RetroEngine
     SceAudio_stub
     SceAudioIn_stub
     SceSysmodule_stub
+    SceVshBridge_stub_weak # the console's model (PadArt.cpp)
     SceGxm_stub
     SceShaccCg_stub_weak
     SceCommonDialog_stub
