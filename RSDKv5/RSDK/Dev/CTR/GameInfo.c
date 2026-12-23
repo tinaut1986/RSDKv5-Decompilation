@@ -1,6 +1,7 @@
 // Compiled with the game (GAME_SOURCES in the Makefile): reads the run in progress for the bottom screen.
 #include "Game.h"
 #include "GameInfo.h"
+#include "PadArt.h"
 
 void PortGame_GetInfo(PortGameInfo *out)
 {
@@ -266,6 +267,76 @@ static void RemoveVideoOptions(void)
 }
 #endif
 
+// Options > Controls shows the console in the player's hands (issue #39), not a Switch (3DS) or a PS4 pad (Vita). The
+// picture's frame points at our drawing (PadArt.cpp), and the five labels move so that the end of each one's pointer lies
+// on its button, as in the game's own pads. Done once a menu load, told by the frame's size (every load reads the frames
+// again), and at a language change: a long text ends beside the console instead of over it.
+static void PadArtScreen(void)
+{
+    if (!UIPicture || !UIPicture->classID || !UIButtonLabel || !UIButtonLabel->classID || !UIWidgets || !UIWidgets->classID || !OptionsMenu
+        || !OptionsMenu->classID)
+        return;
+    // By UIButtonLabel's type (look up, jump, move, jump, crouch), from the middle of the menu's screen: the place of the
+    // pointer, and how many lines its slanted end loses (the 3DS's D-pad is small and close to the panel's bottom).
+#if PAD_ART_VITA
+    EntityUIControl *control        = OptionsMenu->controlsControl_PS4;
+    const int32 frameID             = 0;
+    const int32 pictureX            = 22;
+    const int32 textEnd             = -79;
+    static const int16 places[5][3] = { { -149, -2, 0 }, { 145, 1, 0 }, { -129, 16, 0 }, { 143, 28, 0 }, { -172, 35, 0 } };
+#else
+    EntityUIControl *control        = OptionsMenu->controlsControl_NX;
+    const int32 frameID             = 2;
+    const int32 pictureX            = 24;
+    const int32 textEnd             = -37;
+    static const int16 places[5][3] = { { -102, 47, 0 }, { 102, 40, 0 }, { -81, 64, 2 }, { 101, 66, 0 }, { -122, 79, 4 } };
+#endif
+    static const int16 pivots[5] = { -14, -31, -9, -37, -10 }; // the pointers' own, in UI/ButtonLabel.bin
+    static uint16 textFrames;
+    SpriteFrame *frame = RSDK.GetFrame(UIPicture->aniFrames, 1, frameID);
+    if (!control || control->classID != UIControl->classID || !frame)
+        return;
+    const bool32 loaded = frame->width != PAD_ART_W || frame->height != PAD_ART_H;
+    if (!loaded && textFrames == UIWidgets->textFrames)
+        return;
+    textFrames = UIWidgets->textFrames;
+    if (loaded) {
+        frame->sprX   = PAD_ART_X;
+        frame->sprY   = PAD_ART_Y;
+        frame->width  = PAD_ART_W;
+        frame->height = PAD_ART_H;
+        frame->pivotX = -(PAD_ART_W / 2);
+        frame->pivotY = -(PAD_ART_H / 2);
+        foreach_all(UIPicture, picture)
+        {
+            if (picture->listID == 1 && picture->frameID == frameID && UIControl_ContainsPos(control, &picture->position))
+                picture->position.x = control->startPos.x + TO_FIXED(pictureX);
+        }
+    }
+    foreach_all(UIButtonLabel, label)
+    {
+        if (label->type >= 5 || !UIControl_ContainsPos(control, &label->position))
+            continue;
+        const int16 *place      = places[label->type];
+        SpriteFrame *pointer    = RSDK.GetFrame(UIButtonLabel->aniFrames, 0, label->type);
+        const SpriteFrame *text = RSDK.GetFrame(textFrames, label->listID, label->frameID);
+        if (!pointer || !text)
+            continue;
+        // The text and its pointer share the label's place: the pointer's pivot takes the text's move back
+        int32 x = place[0];
+        if (x < 0 && x + text->width > textEnd)
+            x = textEnd - text->width;
+        pointer->pivotX = pivots[label->type] + place[0] - x;
+        if (loaded) {
+            pointer->sprY += place[2];
+            pointer->pivotY += place[2];
+            pointer->height -= place[2];
+        }
+        label->position.x = control->startPos.x + TO_FIXED(x);
+        label->position.y = control->startPos.y + TO_FIXED(place[1]);
+    }
+}
+
 #if PORT_TALL_SCREEN
 void PortGame_TallScreen(void); // Dev/Vita/TallScreen.c
 #endif
@@ -278,6 +349,7 @@ void PortGame_Tick(void)
         Port_SetUpdate(UFO_HUD->classID, Port_UFO_HUD_Update);
     RemoveVideoOptions();
 #endif
+    PadArtScreen();
 #if PORT_TALL_SCREEN
     PortGame_TallScreen(); // the scanline callbacks for screens taller than 240 lines
 #endif

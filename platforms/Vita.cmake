@@ -33,6 +33,7 @@ list(APPEND RETRO_FILES
     RSDKv5/RSDK/Dev/Vita/Pkg/sha1.c
     RSDKv5/RSDK/Dev/Vita/VitaSdlGlStubs.cpp
     RSDKv5/RSDK/Dev/CTR/UpdateManifest.cpp
+    RSDKv5/RSDK/Dev/CTR/PadArt.cpp
     RSDKv5/RSDK/Dev/CTR/Upstream.cpp
 )
 

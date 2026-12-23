@@ -1,5 +1,8 @@
 #include "RSDK/Core/RetroEngine.hpp"
 #include "RSDK/Dev/CTR/BottomUi.hpp"
+#if RETRO_PLATFORM == RETRO_3DS || RETRO_PLATFORM == RETRO_VITA
+#include "RSDK/Dev/CTR/PadArt.hpp"
+#endif
 
 using namespace RSDK;
 
@@ -1132,6 +1135,7 @@ uint16 RSDK::LoadSpriteSheet(const char *filename, uint8 scope)
         image.Load(NULL, false);
 #if RETRO_PLATFORM == RETRO_3DS || RETRO_PLATFORM == RETRO_VITA
         readerStats.gifKB += (unsigned long)((surface->width * surface->height) >> 10);
+        Port::PatchPadArt(filename, surface->pixels, surface->width, surface->height);
 #endif
 
 #if RETRO_USE_ORIGINAL_CODE
