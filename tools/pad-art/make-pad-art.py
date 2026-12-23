@@ -191,42 +191,110 @@ def vita2():
     return p.shadow()
 XB,AR,BY,YG=(24,112,184,255),(232,40,88,255),(228,142,0,255),(64,112,40,255)
 XH,AH,BH,YH=(48,160,240,255),(240,128,136,255),(240,216,0,255),(112,192,64,255)
-def ds3():
-    """New Nintendo 3DS, black, from the front. No taller than the menu's blue panel (112 lines)"""
-    w=114; p=P(w,108)
-    # lid
-    p.rr(0,0,w,52,4,K); p.rr(1,1,w-2,50,3,D)
-    p.edge((1,1,w-2,50),3,B,lambda x,y:y==0); p.edge((1,1,w-2,50),3,M,lambda x,y:2<y<44)
-    p.rr(20,6,74,42,2,K); p.r(22,8,70,38,D); p.glare(22,8,70,38,[(28,37),(56,72)],M)
-    p.r(20,48,74,1,M)
-    p.c(56,3,1,K); p.i.putpixel((56,3),B); p.i.putpixel((60,3),K)
-    for x in(10,w-11):
-        for dx,dy in((0,-4),(0,-2),(-4,0),(-2,0),(0,0),(2,0),(4,0),(0,2),(0,4)): p.i.putpixel((x+dx,19+dy),K)
-    p.r(0,30,1,8,M); p.r(w-1,30,1,8,M)
-    # hinge: one bar across, split at both ends
-    p.r(1,50,w-2,7,K); p.r(2,51,w-4,5,D); p.r(2,51,w-4,1,M); p.r(10,51,1,5,K); p.r(w-11,51,1,5,K); p.r(w-9,53,2,1,B)
-    # base
-    p.rr(0,56,w,52,5,K); p.r(0,56,w,6,K); p.rr(1,57,w-2,50,4,D); p.r(1,57,w-2,5,D)
-    p.edge((1,57,w-2,50),4,M,lambda x,y:5<y<41 and x in(0,111)); p.r(1,57,w-2,1,B)
-    p.rr(26,59,61,41,2,K); p.r(28,61,57,37,D); p.glare(28,61,57,37,[(24,31),(50,63)],M)
-    # Circle Pad: a flat grey disc in a dark well
-    x,y=14,67
-    p.c(x,y,9,K); p.c(x,y,8,D); p.c(x,y,7,K); p.c(x,y,6,B); p.arc(x,y,6,L,lambda a,b:b<-2); p.arc(x,y,6,M,lambda a,b:b>2)
+# The Nintendo 3DS family, all at 0.85 pixels a millimetre and black, so that the pictures keep the consoles' sizes. The
+# places are measured on photos. No taller than the menu's blue panel (112 lines).
+FW,FH=139,108
+def pad_stick(p,x,y,well,ring):
+    """Circle Pad: a flat grey disc in a dark well"""
+    p.c(x,y,well,K); p.c(x,y,well-1,D)
+    if ring: p.arc(x,y,well-1,ring,lambda a,b:True)
+    p.c(x,y,7,K); p.c(x,y,6,B); p.arc(x,y,6,L,lambda a,b:b<-2); p.arc(x,y,6,M,lambda a,b:b>2)
     for a,b in((4,5),(5,4)): # rounder than the disc's own rule: one more pixel before each straight side
-        for sx in(-1,1):
-            p.i.putpixel((x+sx*a,y-b),L); p.i.putpixel((x+sx*a,y+b),M)
-    y=88
-    p.dpad(x,y,9,5,base=D,edge=K,hi=M,arrow=D)
-    p.r(x,y-7,1,3,B); p.r(x,y+5,1,3,B); p.r(x-7,y,3,1,B); p.r(x+5,y,3,1,B)
-    # C-stick, face buttons, START / SELECT, HOME
-    p.c(92,63,3,K); p.c(92,63,2,B); p.r(91,61,3,1,L)
-    x,y=100,77
-    for ch,dx,dy,f,h in(('X',0,-7,XB,XH),('A',7,0,AR,AH),('B',0,7,BY,BH),('Y',-7,0,YG,YH)):
-        p.c(x+dx,y+dy,4,K); p.c(x+dx,y+dy,3,f); p.arc(x+dx,y+dy,3,h,lambda a,b:b<=-3)
-        p.g(x+dx-1,y+dy-2,FONT3[ch],W)
-    for yy in(94,100): p.c(93,yy,2,K); p.c(93,yy,1,D); p.i.putpixel((93,yy-1),B); p.r(97,yy,7,1,M)
-    p.rr(52,101,10,5,1,K); p.r(53,102,8,3,M); p.r(55,103,4,1,B)
-    return p.shadow()
+        for sx in(-1,1): p.i.putpixel((x+sx*a,y-b),L); p.i.putpixel((x+sx*a,y+b),M)
+def pad_cross(p,x,y,colour=None):
+    p.dpad(x,y,8,5,base=colour or D,edge=K,hi=C if colour else M,arrow=colour or D)
+    c=K if colour else B
+    p.r(x,y-6,1,3,c); p.r(x,y+4,1,3,c); p.r(x-6,y,3,1,c); p.r(x+4,y,3,1,c)
+def pad_buttons(p,x,y,kind):
+    """X A B Y: coloured (New 3DS), or all of one colour and its light"""
+    for i,(ch,dx,dy) in enumerate((('X',0,-7),('A',7,0),('B',0,7),('Y',-7,0))):
+        f,h=((XB,XH),(AR,AH),(BY,BH),(YG,YH))[i] if kind=="colours" else kind
+        p.c(x+dx,y+dy,4,K); p.c(x+dx,y+dy,3,f); p.arc(x+dx,y+dy,3,h,lambda a,b:b<=-3); p.g(x+dx-1,y+dy-2,FONT3[ch],W)
+def small(p,x,y,r=2,name=0):
+    p.c(x,y,r,K); p.c(x,y,r-1,D); p.r(x-(r-1)//2,y-r+1,r-(r+1)%2,1,B)
+    if name: p.r(x+r+2,y,name,1,M)
+def clam(w,base,hinge,screen,panel,lid,stick,cross,buttons,well=9,ring=None,kind=(M,B),cstick=None,smalls=(),row=None,home=None,split=None,
+         silver=False,corner=6,bar=None,colour=None,frame=None,power=None,light=None,camera=None,mic=None,leds=()):
+    """a folding model: the lower half, where the controls are, and the start of the lid, which fades out upwards (dithered:
+    the picture has no half-transparent colours). Places count from the base's top left corner; lid: the upper screen's left,
+    right and distance to the hinge. frame: the row where the panel around the screen closes, and its corners' radius. light
+    (notifications), camera and a mic at a negative row are on the hinge, from its top"""
+    p=P(FW-3,FH); t=FH-base; e=t-hinge
+    if bar: # New 2DS XL: lid and base are two rounded slabs, with the hinge between them
+        p.rr(0,-40,w,e+5+40,corner,K); p.rr(1,-40,w-2,e+4+40,corner-1,D)
+        p.edge((1,-40,w-2,e+4+40),corner-1,M,lambda x,y:True)
+    else: p.r(0,0,w,e+1,K); p.r(1,0,w-2,e,D); p.r(1,0,1,e,M); p.r(w-2,0,1,e,M)
+    l,r,m=lid
+    p.r(l-3,0,r-l+6,e-m+3,K); p.r(l,0,r-l,e-m,D); p.glare(l,0,r-l,e-m,[(18,30),(62,84)],M); p.r(l-3,e-m+3,r-l+6,1,M)
+    p.rr(0,t,w,base,corner,K); p.rr(1,t+1,w-2,base-2,corner-1,D)
+    if not bar: p.r(0,t,w,corner+2,K); p.r(1,t+1,w-2,corner+2,D); p.r(1,t+1,w-2,1,M)
+    p.edge((1,t+1,w-2,base-2),corner-1,M,lambda x,y:(bar or y>corner) and y<base-14)
+    x0,x1=bar or (0,w); h1,h2=(L,C) if silver else (M,B)
+    p.r(x0,e,x1-x0,hinge+1,K); p.r(x0+1,e+1,x1-x0-2,hinge-1,D); p.r(x0+1,e+2,x1-x0-2,3,h1); p.r(x0+1,e+3,x1-x0-2,1,h2)
+    for x in split: p.r(x,e+1,1,hinge-1,K)
+    if panel:
+        y,q=frame
+        for x in panel: p.r(x,t+2,1,y-q-1,M)
+        p.edge((panel[0],t+2,panel[1]-panel[0]+1,y-1),q,M,lambda x,y1:y1>=y-2-q)
+    x,y,sw,sh=screen; y+=t
+    p.rr(x-2,y-2,sw+4,sh+4,2,K); p.r(x,y,sw,sh,D); p.glare(x,y,sw,sh,[(28,37),(58,76)],M)
+    pad_stick(p,stick[0],t+stick[1],well,ring); pad_cross(p,cross[0],t+cross[1],colour); pad_buttons(p,buttons[0],t+buttons[1],kind)
+    if cstick: x,y=cstick; p.c(x,t+y,3,K); p.c(x,t+y,2,B); p.r(x-1,t+y-2,3,1,L)
+    for q in smalls: small(p,q[0],t+q[1],*q[2:])
+    if row: # SELECT, HOME, START: one strip under the screen
+        x,y,rw=row; y+=t; p.r(x,y,rw,6,K); p.r(x+1,y+1,rw-2,4,D)
+        for i in(1,2): p.r(x+rw*i//3,y,1,6,K)
+        for i in range(3): c=x+rw*(2*i+1)//6; p.r(c-4,y+2,9,1,M); p.r(c-1,y+2,3,2,B) if i==1 else None
+    if power: x,y=power; p.r(x-2,t+y-2,5,5,K); p.r(x-1,t+y-1,3,3,B); p.i.putpixel((x,t+y),D); p.r(x+4,t+y,8,1,M)
+    if light: p.i.putpixel((light[0],e+light[1]),W)
+    if camera: x,y=camera; p.c(x,e+y,2,K); p.i.putpixel((x,e+y),L)
+    if mic: x,y=mic; p.r(x,(e-y if y<0 else t+y),*((1,2) if y<0 else (2,1)),K)
+    for x,c in leds: p.r(x,t+base-3,1,2,c)
+    if home: x,y=home; p.rr(x-5,t+y-2,11,6,2,K); p.rr(x-4,t+y-1,9,4,1,M); p.r(x,t+y,2,2,B)
+    o=p.shadow(); bayer=(0,8,2,10,12,4,14,6,3,11,1,9,15,7,13,5)
+    for y in range(27):
+        for x in range(o.width):
+            if bayer[y%4*4+x%4]+.5>=16*(y-1)/25: o.putpixel((x,y),(0,0,0,0))
+    return o,(cross[0],t+cross[1],buttons[0],t+buttons[1])
+def old3ds():
+    return clam(114,57,9,(30,4,54,41),(26,88),(23,90,3),(13,16),(13,37),(100,18),well=10,ring=L,power=(92,50),row=(27,48,61),frame=(55,2),light=(110,5),mic=(81,55),
+                split=(11,103),silver=True,corner=5)
+def old3dsxl():
+    return clam(133,70,11,(29,4,73,54),(26,106),(20,113,5),(13,17),(13,40),(119,22),well=10,ring=M,smalls=((113,62,3,8),),row=(32,61,69),frame=(67,4),light=(127,3),mic=(102,67),leds=((112,XH),(118,L)),
+                split=(11,122),corner=8)
+def new3ds():
+    return clam(121,61,10,(30,5,60,45),(26,94),(20,101,6),(13,16),(13,37),(107,23),kind="colours",cstick=(99,9),
+                smalls=((99,44,2,7),(99,51,2,7)),home=(60,55),split=(8,108),corner=8,frame=(59,4),light=(115,6),mic=(86,59),
+                leds=((96,XH),(102,L),(108,BH)))
+def new2dsxl():
+    return clam(136,70,9,(32,9,73,55),None,(23,107,7),(14,18),(14,42),(122,29),kind=(GR,C),colour=GR,cstick=(115,14),
+                smalls=((115,52,2,8),(115,60,2,8),(20,60,3)),split=(31,105),corner=11,bar=(18,119),camera=(68,5),mic=(80,-5),
+                leds=((108,XH),(114,L),(120,BH)))
+def old2ds():
+    """one slab, whole: it is no taller than the panel. The black one with the blue edge: a thin line, cut where the corners
+    are the L and R buttons, which ends at the bevel along the bottom"""
+    w,h=122,FH; p=P(FW-3,FH)
+    def slab(n,f): p.rr(n,n,w-2*n,h-2*n-20,19-n,f); p.rr(n,30,w-2*n,h-30-n,8-n,f)
+    slab(0,K); slab(1,XB); slab(2,D)
+    for y in range(2,20): # the corners' line without gaps between its steps
+        for x in range(2,w-2):
+            if p.i.getpixel((x,y))==D and K in(p.i.getpixel((x,y-1)),p.i.getpixel((x-1,y)),p.i.getpixel((x+1,y))): p.i.putpixel((x,y),XB)
+    p.r(20,1,2,1,K); p.r(w-22,1,2,1,K); p.r(1,20,1,2,K); p.r(w-2,20,1,2,K)
+    for y in range(h-6,h-1): # the bevel
+        for x in range(w):
+            if p.i.getpixel((x,y)) in(XB,D): p.i.putpixel((x,y),B if y==h-6 else M)
+    p.rr(24,10,71,46,2,M); p.rr(25,11,69,44,2,K); p.r(27,13,65,40,D); p.glare(27,13,65,40,[(28,37),(56,72)],M)
+    p.rr(34,57,55,41,1,K); p.r(35,58,53,39,D); p.glare(35,58,53,39,[(28,37),(56,72)],M)
+    p.c(61,6,2,K); p.i.putpixel((61,6),B)
+    for i in range(9): p.i.putpixel((11+i%3*2,14+i//3*2),K)
+    p.rr(107,14,5,3,1,K)
+    pad_stick(p,13,38,9,M); pad_cross(p,13,60); pad_buttons(p,107,38,(M,B))
+    small(p,103,64,2,7); small(p,103,72,2,7); small(p,103,94,3); p.i.putpixel((109,88),B); p.i.putpixel((109,94),XH)
+    p.i.putpixel((18,93),K); p.r(17,95,3,1,M) # microphone
+    p.r(11,103,3,1,L); p.r(10,104,1,3,L); p.r(14,104,1,3,L); p.r(11,104,3,3,K) # headphones
+    p.r(99,103,11,4,K); p.r(100,104,6,2,D); p.r(106,104,3,2,L) # the sleep switch
+    p.rr(55,99,13,8,3,K); p.rr(56,100,11,6,2,D); p.r(58,100,7,1,B); p.r(60,102,3,2,L)
+    return p.shadow(),(13,60,107,38)
 INDEX={K:1,D:176,M:178,B:179,L:180,C:181,W:185,PK:197,RD:196,GR:216,BL:138,XB:214,AR:195,BY:202,YG:217,XH:165,AH:197,BH:190,YH:218}
 def runs(im):
     """(count, palette index) pairs, row after row; 0 is transparent"""
@@ -246,11 +314,13 @@ def table(im,*more):
         for i in range(0,len(b),24): t+="    "+", ".join(map(str,b[i:i+24]))+",\n"
         t+="};\n"
     return t+"#endif\n"
+DS=(("3ds",old3ds),("3dsxl",old3dsxl),("2ds",old2ds),("new3ds",new3ds),("new2dsxl",new2dsxl)) # PadArt.cpp's order
 if __name__=="__main__":
-    v,v2,d=vita(),vita2(),ds3()
+    v,v2=vita(),vita2(); ds=[f() for n,f in DS]
     if len(sys.argv)>2 and sys.argv[1]=="--png":
-        for n,i in(("vita",v),("vita2",v2),("3ds",d)): i.save(sys.argv[2]+"/pad-"+n+".png")
+        for n,i in [("vita",v),("vita2",v2)]+[(n,i) for (n,f),(i,c) in zip(DS,ds)]: i.save(sys.argv[2]+"/pad-"+n+".png")
     else:
         out=os.path.join(os.path.dirname(os.path.abspath(__file__)),"../../RSDKv5/RSDK/Dev/CTR/PadArt.inc")
         with open(out,"w",newline="\n") as f:
-            f.write("// Generated by tools/pad-art/make-pad-art.py: (count, palette index) runs. Do not edit.\n#if PAD_ART_VITA\n"+table(v,v2)+"#else\n"+table(d)+"#endif\n")
+            f.write("// Generated by tools/pad-art/make-pad-art.py: (count, palette index) runs. Do not edit.\n#if PAD_ART_VITA\n"+table(v,v2)+"#else\n"+table(*[i for i,c in ds])
+                    +"// the middle of the D-pad and of the face buttons (x, y, x, y) in each picture\n#define PAD_ART_CENTRES { "+", ".join("{ %d, %d, %d, %d }"%c for i,c in ds)+" }\n#endif\n")

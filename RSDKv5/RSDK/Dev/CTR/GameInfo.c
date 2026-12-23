@@ -267,7 +267,7 @@ static void RemoveVideoOptions(void)
 }
 #endif
 
-// Options > Controls shows the console in the player's hands (issue #39), not a Switch (3DS) or a PS4 pad (Vita). The
+// Options > Controls shows the console in the player's hands, its own model (issue #39), not a Switch (3DS) or a PS4 pad (Vita). The
 // picture's frame points at our drawing (PadArt.cpp), and the five labels move so that the end of each one's pointer lies
 // on its button, as in the game's own pads. Done once a menu load, told by the frame's size (every load reads the frames
 // again), and at a language change: a long text ends beside the console instead of over it.
@@ -287,9 +287,14 @@ static void PadArtScreen(void)
 #else
     EntityUIControl *control        = OptionsMenu->controlsControl_NX;
     const int32 frameID             = 2;
-    const int32 pictureX            = 24;
-    const int32 textEnd             = -37;
-    static const int16 places[5][3] = { { -102, 47, 0 }, { 102, 40, 0 }, { -81, 64, 2 }, { 101, 66, 0 }, { -122, 79, 4 } };
+    const int32 pictureX            = 34;
+    const int16 *middle             = PadArtCentres(); // of the D-pad and of the face buttons, in this model's picture
+    const int32 padX = pictureX - PAD_ART_W / 2 + middle[0], padY = 32 - PAD_ART_H / 2 + middle[1];
+    const int32 faceX = pictureX - PAD_ART_W / 2 + middle[2], faceY = 32 - PAD_ART_H / 2 + middle[3];
+    const int32 textEnd      = padX - 17;
+    const int16 places[5][3] = {
+        { padX - 82, padY - 18, 0 }, { faceX + 36, faceY - 14, 0 }, { padX - 61, padY - 1, 2 }, { faceX + 35, faceY + 12, 0 }, { padX - 102, padY + 14, 4 }
+    };
 #endif
     static const int16 pivots[5] = { -14, -31, -9, -37, -10 }; // the pointers' own, in UI/ButtonLabel.bin
     static uint16 textFrames;
