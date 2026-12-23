@@ -935,6 +935,10 @@ Vertex *Reserve(const Batch &b, unsigned nv, unsigned ni, uint16 **indices, unsi
 
 // The masked ink of the command being emitted (Batch::stencil), set by Ink.
 int32 sInkMask;
+// A tint reads the picture it draws on, at the pixel's own place: at its middle (the vertex's position, with no half pixel
+// back as in the other programs), not at its corner. At the corner a rounding of the interpolated position read the pixel
+// to the left or above, and on the edges of the GPU's 32-pixel tiles that one was tinted already (the tile before was in
+// memory): thin lines in the original colours in FXRuby's inversion.
 bool sInkTint; // the command is an INK_TINT draw (ColorBatch makes a tint batch)
 
 // The blend and alpha (0-255) of an ink, as the software functions resolve them. False: nothing is drawn (skip);
@@ -1078,10 +1082,10 @@ void Polygon(const Batch &b, const float (*pts)[2], const uint8 (*colors)[4], in
         Vertex *v = Reserve(b, n, (n - 2) * 3, &idx, &base);
         if (!v)
             return;
-        const float uv = b.program == &sPictureTint ? 1.0f : 0.0f; // a tint reads the picture at the pixel (Box's rule)
+        const float uv = b.program == &sPictureTint ? 1.0f : 0.0f; // a tint reads the picture at the pixel (see sInkTint)
         for (int32 i = 0; i < n; ++i) {
             v[i].x = pts[i][0], v[i].y = pts[i][1];
-            v[i].u = (v[i].x - sHalf) * uv, v[i].v = (v[i].y - sHalf) * uv;
+            v[i].u = v[i].x * uv, v[i].v = v[i].y * uv;
             memcpy(v[i].bounds, kNoBounds, sizeof(kNoBounds));
             memcpy(v[i].color, colors[i], 4);
         }
@@ -1136,7 +1140,7 @@ void Polygon(const Batch &b, const float (*pts)[2], const uint8 (*colors)[4], in
     const float uv = b.program == &sPictureTint ? 1.0f : 0.0f;
     for (int32 i = 0; i < count; ++i) {
         v[i].x = in[i].x, v[i].y = in[i].y;
-        v[i].u = (v[i].x - sHalf) * uv, v[i].v = (v[i].y - sHalf) * uv;
+        v[i].u = v[i].x * uv, v[i].v = v[i].y * uv;
         memcpy(v[i].bounds, kNoBounds, sizeof(kNoBounds));
         for (int32 k = 0; k < 4; ++k) v[i].color[k] = (uint8)(in[i].c[k] + 0.5f);
     }
@@ -1189,8 +1193,8 @@ void ColorRect(Gxm::Blend blend, float x0, float y0, float x1, float y1, const i
             b.stencil = 4;
     }
     if (b.program == &sPictureTint) {
-        const float one[2] = { 1, 0 }, down[2] = { 0, 1 }; // the source is the picture's own pixel
-        Box(b, x0, y0, x1, y1, clip, 0, 0, kZero2, one, down, kNoBounds, color);
+        const float one[2] = { 1, 0 }, down[2] = { 0, 1 }; // the source is the picture's own pixel (see sInkTint)
+        Box(b, x0, y0, x1, y1, clip, -sHalf, -sHalf, kZero2, one, down, kNoBounds, color);
         return;
     }
     Box(b, x0, y0, x1, y1, clip, x0, y0, kZero2, kZero2, kZero2, kNoBounds, color);
