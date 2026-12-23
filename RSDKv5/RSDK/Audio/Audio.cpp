@@ -566,7 +566,10 @@ int32 RSDK::PlaySfx(uint16 sfx, uint32 loopPoint, uint32 priority)
     }
 
     // if we don't have a slot yet, try to pick any channel that's not currently playing
-    for (int32 c = 0; c < CHANNEL_COUNT && slot < 0; ++c) {
+    // Not channel 0: the game always plays its music there. A short jingle (1up.ogg) ends some frames before the stage's
+    // music comes back, and a sound that took the channel in between kept its number: Green Hill's waterfalls went on
+    // setting its volume and pan by their distance, on the music (issue #29).
+    for (int32 c = 1; c < CHANNEL_COUNT && slot < 0; ++c) {
         if (channels[c].soundID == -1 && channels[c].state != CHANNEL_LOADING_STREAM) {
             slot = c;
         }
@@ -576,7 +579,7 @@ int32 RSDK::PlaySfx(uint16 sfx, uint32 loopPoint, uint32 priority)
     // pick the channel closest to being finished AND with lower priority
     if (slot < 0) {
         uint32 len = 0xFFFFFFFF;
-        for (int32 c = 0; c < CHANNEL_COUNT; ++c) {
+        for (int32 c = 1; c < CHANNEL_COUNT; ++c) {
             if (channels[c].sampleLength < len && priority > channels[c].priority && channels[c].state != CHANNEL_LOADING_STREAM) {
                 slot = c;
                 len  = (uint32)channels[c].sampleLength;
