@@ -346,8 +346,28 @@ static void PadArtScreen(void)
 void PortGame_TallScreen(void); // Dev/Vita/TallScreen.c
 #endif
 
+// The two achievements of the Blue Spheres medallions. BSS_Setup_HandleSteppedObjects asks for all 32 and for a count of
+// 31 at once, after GameProgress_GiveMedal already counted the last one, so it never gives them. Asked here for as long
+// as they are not given: a save that already has the medallions gets them too. The engine ignores the ones already got.
+static void MedalAchievements(void)
+{
+    static bool32 given[2]; // this session: gold, silver
+    if ((given[0] && given[1]) || !globals || globals->saveLoaded != STATUS_OK || API_GetNoSave() || !API_GetAchievementsEnabled())
+        return;
+    ProgressRAM *progress = GameProgress_GetProgressRAM();
+    if (!given[0] && progress->goldMedalCount >= GAMEPROGRESS_MEDAL_COUNT) {
+        API_UnlockAchievement(&achievementList[ACH_GOLD_MEDAL]);
+        given[0] = true;
+    }
+    if (!given[1] && progress->silverMedalCount >= GAMEPROGRESS_MEDAL_COUNT) {
+        API_UnlockAchievement(&achievementList[ACH_SILVER_MEDAL]);
+        given[1] = true;
+    }
+}
+
 void PortGame_Tick(void)
 {
+    MedalAchievements();
     CameraAhead();
 #if MANIA_USE_PLUS
     if (UFO_HUD && UFO_HUD->classID)
