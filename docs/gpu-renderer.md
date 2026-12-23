@@ -545,8 +545,8 @@ without FORCE 3D, sampled 15 s after the load, `tools/site.sh STATE`):
 - Texel coordinates are the target's own: memory row = screen x, column = 240 - screen y (`uvscale` 1/256, -1/512). Tint
   quads are never shifted per eye (depth 0): they must read the place they cover.
 - `TintModel` fits the table as grey `min(255, k*(r+g+b) + c)` and checks 256 samples (1.5 5-bit steps of slack); the
-  Plus pause table is k = 256/680, c = 0; the engine's default is k = 1/3, c = 48. Other tables (FXRuby's inversion, the
-  pre-Plus pause menu's HSL) are refused (`INK TINT`, a CPU frame as before). `DrawRect` and `DrawCircle(Outline)` take
+  Plus pause table is k = 256/680, c = 0; the engine's default is k = 1/3, c = 48. FXRuby's inversion is a
+  blend of its own (`BLEND_INVERT`, below). Other tables (the pre-Plus pause menu's HSL) are refused (`INK TINT`, a CPU frame as before). `DrawRect` and `DrawCircle(Outline)` take
   it; faces and lines do not.
 - `sGrabTex` (256 KB, VRAM, else the linear heap) is made at the first tint of a scene and freed with the scene.
 - Checked in Azahar (Green Hill paused, frozen): GPU and CPU pictures match except a few greys one 5-bit step lighter on
@@ -570,6 +570,23 @@ without FORCE 3D, sampled 15 s after the load, `tools/site.sh STATE`):
 - Old 2DS, frame skip off, running right: 27-29 fps -> 56-60 (frame 36 ms -> 17-18), the picture identical there too. The
   other 26 Encore scenes, three samples each near their start: 55-60 fps, no CPU frame.
 - Debug: `SITE REFUSED` says `waved layers N`; `SITE SET depthmode 2048` draws them as tile runs again.
+
+## The Phantom Ruby's effects (2026-12-23, #41)
+
+- Green Hill 2's outro (and every cutscene with FXRuby) fell to the CPU twice over: its circle is `INK_TINT` with a table
+  that inverts the colours (`INK TINT`), and its warp moves the lines of every layer up to ~160 pixels, past
+  `WAVE_SPAN` (`QUAD LIMIT`).
+- `BLEND_INVERT` (`TintInverts` checks the table): white quads blended with `ONE_MINUS_DST_COLOR`, `ZERO`. No copy of the
+  screen, unlike `BLEND_TINT`; at depth 0, as it must cover the place it inverts.
+- `EmitWave` tries a second time with a 1024x256 texture (512 KB) and lines up to 280 pixels from the run's first, for
+  layers over 4000 quads as tile runs. The four layers of Green Hill's cave take 2 MB; 1.1 MB of VRAM is left, 0.6 with 3D.
+- Azahar, `SCENE 7 3`: 1900-3000 quads (4200 with FORCE 3D), no CPU frame; Angel Island, the SSZ time warp and Egg Reverie
+  neither. Frozen frames against the CPU's: the waved layers are identical. What differs: the circle's rim (64 sides),
+  rotated sprites (as before) and the ruby's flash, whose first frames lie outside their 256x128 sheet (the CPU reads
+  what follows it in memory, the GPU draws nothing).
+- Old 2DS, `SCENE 7 3`: the inversion and the warp went from 22-27 pictures a second (126 CPU frames in the scene) to 47-56
+  (none); Chemical Plant 1's start too (32 a second, 73 CPU frames, now none). The other eight scenes of the Cutscenes category run
+  at 57-60 with no CPU frame. The scene sweeps before this did not include that category.
 
 ## DrawDeformedSprite on the GPU (feat/gpu-deformed-sprite, 2026-10-23, #11)
 
