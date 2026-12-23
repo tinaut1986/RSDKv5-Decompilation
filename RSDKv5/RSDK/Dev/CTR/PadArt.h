@@ -14,4 +14,14 @@
 #define PAD_ART_X 1
 #define PAD_ART_Y 396
 
+#if !PAD_ART_VITA
+// The middle of the D-pad and of the face buttons (x, y, x, y) in the picture of this console's model.
+#ifdef __cplusplus
+extern "C"
+#else
+extern
+#endif
+const short *PadArtCentres(void);
+#endif
+
 #endif

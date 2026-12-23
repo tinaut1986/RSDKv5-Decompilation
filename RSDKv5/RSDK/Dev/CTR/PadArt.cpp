@@ -30,19 +30,62 @@ static bool SecondVita()
 #endif
     return second;
 }
+#else
+#include "DevTools.hpp"
+
+static const struct {
+    const unsigned char *data;
+    unsigned size;
+} pictures[] = { { padArt, sizeof(padArt) }, { padArt2, sizeof(padArt2) }, { padArt3, sizeof(padArt3) }, { padArt4, sizeof(padArt4) }, { padArt5, sizeof(padArt5) } };
+
+// This console's picture: 3DS, 3DS XL, 2DS, New 3DS (and XL), New 2DS XL. Read once.
+static int Picture()
+{
+    static const signed char ofModel[] = { 0, 1, 3, 2, 3, 4 }; // by CFG_SystemModel
+    static int picture = -1;
+    if (picture >= 0)
+        return picture;
+    u8 model      = CFG_MODEL_N3DS;
+    Result result = cfguInit();
+    if (R_SUCCEEDED(result)) {
+        result = CFGU_GetSystemModel(&model);
+        cfguExit();
+    }
+    picture = R_SUCCEEDED(result) && model < sizeof(ofModel) ? ofModel[model] : 3;
+#if MANIA_DEV_TOOLS
+    // debug/model.txt (dev builds): another model's picture, by name
+    static const char *const names[] = { "3ds", "3dsxl", "2ds", "new3ds", "new2dsxl" };
+    char name[16]                    = "";
+    if (FILE *file = fopen("sdmc:/3ds/Sonic Mania 3DS/debug/model.txt", "r")) {
+        if (fscanf(file, "%15s", name) == 1)
+            for (int i = 0; i < 5; ++i)
+                if (!strcmp(name, names[i]))
+                    picture = i;
+        fclose(file);
+    }
+    DEV_LOG("model: %d (result %08lX), asked for '%s': picture %s", model, (unsigned long)result, name, names[picture]);
+#endif
+    return picture;
+}
+
+const short *PadArtCentres(void)
+{
+    static const short centres[][4] = PAD_ART_CENTRES;
+    return centres[Picture()];
+}
 #endif
 
 void RSDK::Port::PatchPadArt(const char *sheet, unsigned char *pixels, int width, int height)
 {
     if (!pixels || strcmp(sheet, "UI/Controllers.gif") != 0 || width < PAD_ART_X + PAD_ART_W || height < PAD_ART_Y + PAD_ART_H)
         return;
-    const unsigned char *art = padArt;
-    unsigned size            = sizeof(padArt);
 #if PAD_ART_VITA
-    if (SecondVita()) {
-        art  = padArt2;
-        size = sizeof(padArt2);
-    }
+    const bool second        = SecondVita();
+    const unsigned char *art = second ? padArt2 : padArt;
+    const unsigned size      = second ? sizeof(padArt2) : sizeof(padArt);
+#else
+    const unsigned char *art = pictures[Picture()].data;
+    const unsigned size      = pictures[Picture()].size;
 #endif
     int x = 0, y = 0;
     for (unsigned i = 0; i + 1 < size; i += 2) {
