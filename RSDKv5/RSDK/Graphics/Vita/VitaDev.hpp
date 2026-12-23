@@ -27,6 +27,8 @@ extern bool videoThread; // Video.cpp: Theora decoded on a thread of its own (of
 // The GPU's own drawing time on the perf line: the CPU waits for the GPU after every scene (Gxm::EndScene,
 // EndDisplayScene), so a scene's time is its drawing alone. Slows the game down: a measurement mode, off by default.
 extern bool gpuTime;
+// debug/input.txt's KEYMASK_* mask, 0 without the file (the watching thread reads it: VitaDev.cpp, WatchFiles)
+extern volatile int32 heldKeys;
 // Measurement: the display pass's parts drawn or not ("showpic 0": no game picture, "showui 0": no overlay).
 extern bool showPicture, showOverlay;
 // Measurement: the GPU renderer's tile layers / sprites left out ("layers 0", "sprites 0"), to see what they cost.
@@ -37,6 +39,7 @@ extern int32 skipLayerKinds;
 // HSCROLL and BASIC layers drawn only over their non-empty tiles (GpuRender's LayerSpans); "layerspans 0": a
 // screen-wide box per run of lines, as before (compare).
 extern bool layerSpans;
+extern bool layerWaves; // layers waved line by line read from their flat window (GpuRender: EmitWave)
 // HSCROLL and BASIC layers' tiles drawn as a quad each from the tileset (GpuRender's tile quads) where a run of lines
 // covers at least this many lines of a tile row; "tilequads 0": the layer boxes (compare).
 extern int32 tileQuadMin;
@@ -84,7 +87,8 @@ void DumpLayers();
 
 // Where the engine's time goes (the perf line): microseconds summed since the last line.
 // STAGE_GPU: the game's picture scenes on the GPU, STAGE_GPUSHOW: the scene that puts it on the display (gpuTime only).
-enum Stage { STAGE_UPDATE, STAGE_DRAW, STAGE_ADDMODEL, STAGE_SCENE3D, STAGE_SORT3D, STAGE_GPU, STAGE_GPUSHOW, STAGE_COUNT };
+// STAGE_POLL: reading the debug files (part of the log line's "game").
+enum Stage { STAGE_UPDATE, STAGE_DRAW, STAGE_ADDMODEL, STAGE_SCENE3D, STAGE_SORT3D, STAGE_GPU, STAGE_GPUSHOW, STAGE_POLL, STAGE_COUNT };
 extern unsigned long long stageUs[STAGE_COUNT];
 extern unsigned long long faces3D, scenes3D, modes3D; // faces drawn, Draw3DScene calls, draw modes seen (bit per mode)
 unsigned long long NowUs();

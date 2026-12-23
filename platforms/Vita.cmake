@@ -33,6 +33,7 @@ list(APPEND RETRO_FILES
     RSDKv5/RSDK/Dev/Vita/Pkg/sha1.c
     RSDKv5/RSDK/Dev/Vita/VitaSdlGlStubs.cpp
     RSDKv5/RSDK/Dev/CTR/UpdateManifest.cpp
+    RSDKv5/RSDK/Dev/CTR/PadArt.cpp
     RSDKv5/RSDK/Dev/CTR/Upstream.cpp
 )
 
@@ -135,6 +136,7 @@ target_link_libraries(RetroEngine
     SceAudio_stub
     SceAudioIn_stub
     SceSysmodule_stub
+    SceVshBridge_stub_weak # the console's model (PadArt.cpp)
     SceGxm_stub
     SceShaccCg_stub_weak
     SceCommonDialog_stub

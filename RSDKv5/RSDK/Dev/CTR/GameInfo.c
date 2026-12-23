@@ -1,6 +1,7 @@
 // Compiled with the game (GAME_SOURCES in the Makefile): reads the run in progress for the bottom screen.
 #include "Game.h"
 #include "GameInfo.h"
+#include "PadArt.h"
 
 void PortGame_GetInfo(PortGameInfo *out)
 {
@@ -223,6 +224,124 @@ static void CameraAhead(void)
     }
 }
 
+#if MANIA_USE_PLUS
+// Special Stages: Plus left a debug key in, UFO_HUD_Update raises the speed level when Y (the 3DS's X, the Vita's
+// triangle) is pressed. It works here only with the game's own Debug Mode on;
+// otherwise the press is hidden from that Update, its only reader.
+static void Port_UFO_HUD_Update(void)
+{
+    const bool32 press = ControllerInfo->keyY.press;
+    if (!(globals->medalMods & MEDAL_DEBUGMODE))
+        ControllerInfo->keyY.press = false;
+    UFO_HUD_Update();
+    ControllerInfo->keyY.press = press;
+}
+#endif
+
+#if MANIA_USE_PLUS
+// The main menu's Options without VIDEO: the port says it is a PC, so that button opened the PC's settings (window size,
+// vsync...), none of which does anything here, screen filters included (issues #37 and #38). The other four buttons
+// move up one place each, into two rows of two. Done once a menu load, when the menu has set its buttons up.
+static void RemoveVideoOptions(void)
+{
+    if (!OptionsMenu || !OptionsMenu->classID || !OptionsMenu->optionsControl)
+        return;
+    EntityUIControl *control = OptionsMenu->optionsControl;
+    if (control->classID != UIControl->classID || control->buttonCount != 5)
+        return;
+    EntityUIButton *video = control->buttons[0];
+    if (!video || video->actionCB != OptionsMenu_VideoMenuButton_ActionCB)
+        return;
+    Vector2 place = video->position;
+    for (int32 i = 1; i < 5; ++i) {
+        EntityUIButton *button = control->buttons[i];
+        const Vector2 next     = button->position;
+        button->position       = place;
+        place                  = next;
+        control->buttons[i - 1] = button;
+    }
+    // buttons[4] stays as DATA too, past the count: OptionsMenu_MenuSetupCB turns DATA on and off through it
+    control->buttonCount = 4;
+    control->rowCount    = 2;
+    RSDK.ResetEntity(video, TYPE_BLANK, NULL);
+}
+#endif
+
+// Options > Controls shows the console in the player's hands, its own model (issue #39), not a Switch (3DS) or a PS4 pad (Vita). The
+// picture's frame points at our drawing (PadArt.cpp), and the five labels move so that the end of each one's pointer lies
+// on its button, as in the game's own pads. Done once a menu load, told by the frame's size (every load reads the frames
+// again), and at a language change: a long text ends beside the console instead of over it.
+static void PadArtScreen(void)
+{
+    if (!UIPicture || !UIPicture->classID || !UIButtonLabel || !UIButtonLabel->classID || !UIWidgets || !UIWidgets->classID || !OptionsMenu
+        || !OptionsMenu->classID)
+        return;
+    // By UIButtonLabel's type (look up, jump, move, jump, crouch), from the middle of the menu's screen: the place of the
+    // pointer, and how many lines its slanted end loses (the 3DS's D-pad is small and close to the panel's bottom).
+#if PAD_ART_VITA
+    EntityUIControl *control        = OptionsMenu->controlsControl_PS4;
+    const int32 frameID             = 0;
+    const int32 pictureX            = 22;
+    const int32 textEnd             = -79;
+    static const int16 places[5][3] = { { -149, -2, 0 }, { 145, 1, 0 }, { -129, 16, 0 }, { 143, 28, 0 }, { -172, 35, 0 } };
+#else
+    EntityUIControl *control        = OptionsMenu->controlsControl_NX;
+    const int32 frameID             = 2;
+    const int32 pictureX            = 34;
+    const int16 *middle             = PadArtCentres(); // of the D-pad and of the face buttons, in this model's picture
+    const int32 padX = pictureX - PAD_ART_W / 2 + middle[0], padY = 32 - PAD_ART_H / 2 + middle[1];
+    const int32 faceX = pictureX - PAD_ART_W / 2 + middle[2], faceY = 32 - PAD_ART_H / 2 + middle[3];
+    const int32 textEnd      = padX - 17;
+    const int16 places[5][3] = {
+        { padX - 82, padY - 18, 0 }, { faceX + 36, faceY - 14, 0 }, { padX - 61, padY - 1, 2 }, { faceX + 35, faceY + 12, 0 }, { padX - 102, padY + 14, 4 }
+    };
+#endif
+    static const int16 pivots[5] = { -14, -31, -9, -37, -10 }; // the pointers' own, in UI/ButtonLabel.bin
+    static uint16 textFrames;
+    SpriteFrame *frame = RSDK.GetFrame(UIPicture->aniFrames, 1, frameID);
+    if (!control || control->classID != UIControl->classID || !frame)
+        return;
+    const bool32 loaded = frame->width != PAD_ART_W || frame->height != PAD_ART_H;
+    if (!loaded && textFrames == UIWidgets->textFrames)
+        return;
+    textFrames = UIWidgets->textFrames;
+    if (loaded) {
+        frame->sprX   = PAD_ART_X;
+        frame->sprY   = PAD_ART_Y;
+        frame->width  = PAD_ART_W;
+        frame->height = PAD_ART_H;
+        frame->pivotX = -(PAD_ART_W / 2);
+        frame->pivotY = -(PAD_ART_H / 2);
+        foreach_all(UIPicture, picture)
+        {
+            if (picture->listID == 1 && picture->frameID == frameID && UIControl_ContainsPos(control, &picture->position))
+                picture->position.x = control->startPos.x + TO_FIXED(pictureX);
+        }
+    }
+    foreach_all(UIButtonLabel, label)
+    {
+        if (label->type >= 5 || !UIControl_ContainsPos(control, &label->position))
+            continue;
+        const int16 *place      = places[label->type];
+        SpriteFrame *pointer    = RSDK.GetFrame(UIButtonLabel->aniFrames, 0, label->type);
+        const SpriteFrame *text = RSDK.GetFrame(textFrames, label->listID, label->frameID);
+        if (!pointer || !text)
+            continue;
+        // The text and its pointer share the label's place: the pointer's pivot takes the text's move back
+        int32 x = place[0];
+        if (x < 0 && x + text->width > textEnd)
+            x = textEnd - text->width;
+        pointer->pivotX = pivots[label->type] + place[0] - x;
+        if (loaded) {
+            pointer->sprY += place[2];
+            pointer->pivotY += place[2];
+            pointer->height -= place[2];
+        }
+        label->position.x = control->startPos.x + TO_FIXED(x);
+        label->position.y = control->startPos.y + TO_FIXED(place[1]);
+    }
+}
+
 #if PORT_TALL_SCREEN
 void PortGame_TallScreen(void); // Dev/Vita/TallScreen.c
 #endif
@@ -230,6 +349,12 @@ void PortGame_TallScreen(void); // Dev/Vita/TallScreen.c
 void PortGame_Tick(void)
 {
     CameraAhead();
+#if MANIA_USE_PLUS
+    if (UFO_HUD && UFO_HUD->classID)
+        Port_SetUpdate(UFO_HUD->classID, Port_UFO_HUD_Update);
+    RemoveVideoOptions();
+#endif
+    PadArtScreen();
 #if PORT_TALL_SCREEN
     PortGame_TallScreen(); // the scanline callbacks for screens taller than 240 lines
 #endif

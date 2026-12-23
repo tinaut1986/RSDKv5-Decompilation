@@ -79,6 +79,21 @@ the owner's console with less overhead.
 - What the layers cost is the program's chain of reads, not memory speed: the tileset, tile maps and sheets in CDRAM
   instead of LPDDR changed nothing (Special Stage 1 23.59 ms both, 2026-12-08). `gxm:` lines in the log say when a
   block went to the other pool because its own was full.
+- Waved layers (`EmitWave`, 2026-12-22, issue #35): Lava Reef 1 in Encore Mode gives every line of its four layers an x
+  of its own (`LRZ1Setup`), and each went line by line through `LayerSpans`. Such a layer (48 bands of lines or more, and
+  twice what its tile rows make) is now read from its flat window, one box for the lines that follow one another, each
+  line's x in a texture (`kWaveF`). On the console, standing: wide view 46-47 -> 59.9 fps, PIXEL PERFECT 39 -> 59.9 (7640
+  quads -> 50); while moving 58-59.7 and 59.9: what is left in the wide view are single stalls of 20-40 ms outside the
+  renderer, cause not found. `layerwaves 0` for the old way. The old way also read some of those lines one texel to the
+  left (a box one line high is too thin to interpolate exactly): the layer program's source now points at the middle of
+  the texel, and both ways match the CPU's picture. Drawing the layer straight into a texture first (as the 3DS does)
+  reached only 50 fps in PIXEL PERFECT.
+- The debug files (`debug/*.txt`, `*.req`) are looked for by a thread (`WatchFiles`): the main loop opened them all two to
+  four times a second, in the released builds too, and lost a refresh now and then for it (wide view, standing: 59.7 ->
+  59.9; Green Hill 2 Encore, moving: 48-57 -> 58-59, single runs).
+- BASIC layers (2026-12-22, issue #30): each tile row takes its x from its first line on screen, and rows wrap at the
+  layer's height, as the software and the 3DS do. The whole layer used the top line's x: Press Garden 1's far background
+  (three bands with their own speed) jumped sideways as the camera went up or down.
 - Tile quads (`LayerSpans`, 2026-12-08): the HSCROLL and BASIC layers' non-empty tiles are drawn as a quad each whose
   source coordinate is already the tile's pixel in the tileset (`kTileF`: the tileset, the line's bank and the
   palette; the layer program also read the layout and worked out the wrap and the place in the tile). Only for tile

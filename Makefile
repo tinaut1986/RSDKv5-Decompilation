@@ -156,6 +156,7 @@ RSDK_SOURCES += \
 	RSDKv5/RSDK/Dev/CTR/BottomUi 			\
 	RSDKv5/RSDK/Dev/CTR/Port 			\
 	RSDKv5/RSDK/Dev/CTR/PortText 		\
+	RSDKv5/RSDK/Dev/CTR/PadArt 		\
 	RSDKv5/RSDK/Dev/CTR/Upstream 		\
 	RSDKv5/RSDK/Dev/CTR/DspFirm 		\
 	RSDKv5/RSDK/Dev/CTR/Updater 			\
