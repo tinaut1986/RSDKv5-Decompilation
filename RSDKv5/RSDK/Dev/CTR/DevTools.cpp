@@ -83,8 +83,8 @@ static bool Allowed(const char *vpath)
 }
 
 #if MANIA_DEV_TOOLS
-enum { SLOW_KEPT = 8 };
-static char sSlow[SLOW_KEPT][112];
+enum { SLOW_KEPT = 6 };
+static char sSlow[SLOW_KEPT][224];
 static unsigned sSlowCount;
 u64 ctrSlowT[3]; // audio, input, csv and log
 static bool sNoCsv;
@@ -1293,7 +1293,7 @@ static void HandleSession(int ctrl)
                       GpuRender::GetStats().gpuDrawMs, ctrPaceOff);
             }
             else if (!strcmp(sub, "SLOW")) {
-                char out[SLOW_KEPT * 116];
+                char out[SLOW_KEPT * 228];
                 int n = 0;
                 out[0] = 0;
                 const unsigned count = sSlowCount;
@@ -2301,9 +2301,10 @@ bool DevTools::FrameEnd()
     ++slowPass;
     if (dt * toMs > 25.0) {
         const float known = ms[STAGE_UPDATE] + ms[STAGE_DRAW] + ms[STAGE_FLIP] + ms[STAGE_WAIT] + ms[STAGE_BOTTOM];
-        snprintf(sSlow[sSlowCount++ % SLOW_KEPT], sizeof(sSlow[0]), "p%lu tick%d %.0fms u%.0f d%.0f f%.0f w%.0f b%.0f ?%.0f au%.0f in%.0f csv%.0f", (unsigned long)slowPass,
+        snprintf(sSlow[sSlowCount++ % SLOW_KEPT], sizeof(sSlow[0]), "p%lu tick%d %.0fms u%.0f d%.0f f%.0f w%.0f b%.0f ?%.0f au%.0f in%.0f csv%.0f (pc%.1f px%.1f pf%.1f pre%.1f retry%u evict%u %.110s)", (unsigned long)slowPass,
                  (int)(sceneInfo.minutes * 60 + sceneInfo.seconds), dt * toMs, ms[STAGE_UPDATE], ms[STAGE_DRAW], ms[STAGE_FLIP], ms[STAGE_WAIT], ms[STAGE_BOTTOM],
-                 dt * toMs - known, ctrSlowT[0] * toMs, ctrSlowT[1] * toMs, ctrSlowT[2] * toMs);
+                 dt * toMs - known, ctrSlowT[0] * toMs, ctrSlowT[1] * toMs, ctrSlowT[2] * toMs, ms[STAGE_PCOPY], ms[STAGE_PXFER], ms[STAGE_PFRAME],
+                 GpuRender::GetStats().preMs, GpuRender::GetStats().atlasRetries, GpuRender::GetStats().spriteEvictions, GpuRender::ConvReport());
     }
     ctrSlowT[2] = 0;
     if (now - sSecondStart >= SYSCLOCK_ARM11) {

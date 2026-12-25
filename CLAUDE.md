@@ -133,7 +133,7 @@ tools/site.sh "SET gifcheck 1"              # every sprite sheet decoded by both
 tools/site.sh EMIT                          # pcopy split by command type (layers, sprites, 3D, lines...)
 tools/site.sh "PACE [phase %]"              # refreshes and how many showed the same picture again since the last PACE (judder the fps does not tell);
                                             # with a number: put the passes there in the refresh; "SET pacealign 0": leave them there
-tools/site.sh SLOW                          # the last 8 passes over 25 ms, by stage; "SET csv 0" first (the perf CSV's flush is one every 5 s)
+tools/site.sh SLOW                          # the last 6 passes over 25 ms, by stage (and what was converted); "SET csv 0" first (the perf CSV's flush is one every 5 s)
 tools/shot.sh top|bottom|right out.png      # screenshot (reads what the GPU drew too; right = right eye in 3D)
 tools/perf-sweep.sh "1 0 GHZ1" ...          # visit scenes, run right, log SITE STATE
 tools/site.sh "SET heapcheck 1"             # debug: walk the heap every frame and loading step, log the first broken chunk

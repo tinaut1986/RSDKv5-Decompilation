@@ -744,6 +744,24 @@ static void DrawBulb(float cx, float cy, u32 col, float z)
         }
 }
 
+// The battery (mcu::HWC's percentage, as ../NSA; without that service, PTM's five levels and no number), read every 2 s
+// by a thread of its own: the services take ~8 ms to answer on an Old 3DS, which made a frame late each time.
+static volatile int sBatPercent = -1, sBatLevel = 5;
+static volatile bool sBatCharging;
+static void BatteryThread(void *)
+{
+    const bool hwc = R_SUCCEEDED(mcuHwcInit());
+    while (true) {
+        u8 value = 0, level = 5, charging = 0;
+        sBatPercent = hwc && R_SUCCEEDED(MCUHWC_GetBatteryLevel(&value)) ? (value > 100 ? 100 : value) : -1;
+        if (R_SUCCEEDED(PTMU_GetBatteryLevel(&level)))
+            sBatLevel = level;
+        if (R_SUCCEEDED(PTMU_GetBatteryChargeState(&charging)))
+            sBatCharging = charging != 0;
+        svcSleepThread(2000000000LL);
+    }
+}
+
 static void DrawTabBar()
 {
     C2D_DrawRectSolid(0, 0, 0.7f, W, HEADER_H, T().slant ? Rgb(0, 0, 0) : T().bg);
@@ -771,23 +789,9 @@ static void DrawTabBar()
         DrawTabIcon(tabs[i], x + TAB_W / 2.0f, y + TAB_H / 2.0f, on ? Rgb(255, 255, 255) : T().tabIcon, 0.74f);
     }
 
-    // Battery, then the clock, at the right end: the charge in percent inside it (mcu::HWC, as ../NSA), read every 2 s;
-    // without that service, PTM's five levels and no number
-    static u8 level = 5, charging = 0;
-    static int percent = -1;
-    static u64 batteryAt;
-    static bool hwcTried, hwc;
-    if (!batteryAt || svcGetSystemTick() - batteryAt > 2ULL * SYSCLOCK_ARM11) {
-        if (!hwcTried) {
-            hwc      = R_SUCCEEDED(mcuHwcInit());
-            hwcTried = true;
-        }
-        u8 value = 0;
-        percent  = hwc && R_SUCCEEDED(MCUHWC_GetBatteryLevel(&value)) ? (value > 100 ? 100 : value) : -1;
-        PTMU_GetBatteryLevel(&level);
-        PTMU_GetBatteryChargeState(&charging);
-        batteryAt = svcGetSystemTick();
-    }
+    // Battery, then the clock, at the right end: the charge in percent inside it (BatteryThread)
+    const int percent = sBatPercent, level = sBatLevel;
+    const bool charging = sBatCharging;
     const float bx = W - 30, by = 6, bw = 26, bh = 12;
     C2D_DrawRectSolid(bx, by, 0.72f, bw, bh, T().battery);
     C2D_DrawRectSolid(bx + bw, by + 3, 0.72f, 2, 6, T().battery);
@@ -5051,10 +5055,67 @@ void BottomUi::Touch(int x, int y)
 }
 
 
+// What the open tab and the bar show that changes without a touch (those set sDirty), as one number: the idle check, four
+// times a second, draws the screen again only when it moved. The redraw is 7-16 ms of an Old 3DS's frame, and done
+// each time it made a frame late four times a second (issue #44).
+static u32 ShownKey()
+{
+    u32 key        = 2166136261u;
+    const auto add = [&key](u32 v) { key = (key ^ v) * 16777619u; };
+    const auto str = [&add](const char *s) {
+        for (; s && *s; ++s) add((u8)*s);
+        add(0x100);
+    };
+    // The bar
+    add((u32)(time(NULL) / 60)), add(osGetWifiStrength()), add((u32)sBatPercent), add((u32)sBatLevel), add(sBatCharging);
+    // The settings (SITE SET changes them without a touch) and the language
+    add(Port::tab), add(Port::theme), add(Port::accent), add(Port::extras), add(Port::achNotice), add(Port::achSound), add(Port::autoUpdate), add(Port::betas);
+    str(Tr("NO SAVE"));
+    char val[64];
+    if (Port::tab == TAB_OPTIONS)
+        for (int i = 0; i < OPT_COUNT; ++i) {
+            u32 col = 0;
+            val[0]  = 0;
+            OptValue(i, val, sizeof(val), &col);
+            str(val), add(col);
+        }
+    if (Port::tab == TAB_EXTRAS)
+        for (int i = 0; i < EXT_COUNT; ++i) {
+            bool on;
+            str(ExtValue(i, &on)), add(on);
+        }
+    if (Port::tab == TAB_ACH)
+        for (int i = 0; i < AchCount(); ++i) add(achievementList[i].achieved);
+    // Boxes over the tab: an achievement's notice, the install-only FTP's address
+    add(svcGetSystemTick() < sToastUntil), add(sToastAch), add(DevFtp::InstallOnly());
+    if (DevFtp::InstallOnly())
+        str(DevFtp::Address());
+    if (Port::tab == TAB_GAME) {
+        PortGameInfo gi;
+        PortGame_GetInfo(&gi);
+        ExpireItems(gi);
+        add(sceneInfo.activeCategory), add(sceneInfo.listPos), add(gi.gameMode), add(gi.character), add(gi.sidekick), add(gi.saveSlot);
+        add(gi.playerValid), add(gi.rings), add(gi.score), add(gi.lives), add(gi.emeralds), add(gi.teamCount);
+        for (int i = 0; i < gi.teamCount; ++i) add(gi.team[i]);
+        for (int i = 0; i < sItemCount; ++i) add(sItems[i].type);
+        add(sItemCount), add(LoadArt()), add(sEmeraldReady);
+        if (!sArtReady) // the time in the system font: only the full redraws show it (DrawInTopFrame has the art's)
+            add(sceneInfo.minutes * 60 + sceneInfo.seconds), add(sceneInfo.milliseconds);
+    }
+    return key;
+}
+
 void BottomUi::Update()
 {
     if (!sReady)
         return;
+    static bool batteryUp;
+    if (!batteryUp) {
+        batteryUp = true;
+        s32 prio  = 0x30;
+        svcGetThreadPriority(&prio, CUR_THREAD_HANDLE);
+        threadCreate(BatteryThread, NULL, 4096, prio < 0x3F ? prio + 1 : 0x3F, 0, true);
+    }
     PollItems(); // every frame, whatever the tab: a box opened while another tab is open still shows
     PollAchievements();
     if (!TabShown(Port::tab)) { // EXTRAS turned off, or DEBUG saved by a beta: back to GAME
@@ -5309,7 +5370,22 @@ void BottomUi::Update()
     unsigned secs;
     char notice[8];
     busy = busy || DevFtp::InstallNotice(notice, sizeof(notice), &p, &secs) != 0;
-    if (sDirty || UpdatesChanged() || now - sLastDraw > (busy ? SYSCLOCK_ARM11 / 10 : SYSCLOCK_ARM11 / 4)) {
+    // Away for a while (the HOME Menu, a sleep, a load): the screen may not hold the last picture
+    static u64 lastUpdate, lastCheck;
+    static u32 shownKey;
+    static bool wasBusy; // the bar or box gone: once more without it
+    if (now - lastUpdate > SYSCLOCK_ARM11 / 2 || busy != wasBusy)
+        sDirty = true;
+    lastUpdate = now;
+    wasBusy    = busy;
+    bool changed = busy && now - sLastDraw > SYSCLOCK_ARM11 / 10;
+    if (!sDirty && !changed && now - lastCheck > SYSCLOCK_ARM11 / 4) {
+        lastCheck = now;
+        changed   = debugTab || ShownKey() != shownKey;
+    }
+    if (sDirty || changed || UpdatesChanged()) {
+        shownKey       = ShownKey();
+        lastCheck      = now;
         sMenuAnimDrawn = false; // Draw tells
         if (Port::bottomOff && !prompted) // TURN SCREEN OFF was touched in this pass
             DrawOff();
