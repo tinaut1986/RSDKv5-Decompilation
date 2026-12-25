@@ -131,6 +131,9 @@ tools/site.sh "MODELS 13"                   # the model list from model 13 (the 
 tools/site.sh READTEST                      # the SD card's read speed on Data.rsdk; each load logs "load phases" (ms per phase, reads, decrypt, box)
 tools/site.sh "SET gifcheck 1"              # every sprite sheet decoded by both GIF decoders, a difference to the log; "load inside" lines: GIF, anims, sfx; not saved
 tools/site.sh EMIT                          # pcopy split by command type (layers, sprites, 3D, lines...)
+tools/site.sh "PACE [phase %]"              # refreshes and how many showed the same picture again since the last PACE (judder the fps does not tell);
+                                            # with a number: put the passes there in the refresh; "SET pacealign 0": leave them there
+tools/site.sh SLOW                          # the last 8 passes over 25 ms, by stage; "SET csv 0" first (the perf CSV's flush is one every 5 s)
 tools/shot.sh top|bottom|right out.png      # screenshot (reads what the GPU drew too; right = right eye in 3D)
 tools/perf-sweep.sh "1 0 GHZ1" ...          # visit scenes, run right, log SITE STATE
 tools/site.sh "SET heapcheck 1"             # debug: walk the heap every frame and loading step, log the first broken chunk

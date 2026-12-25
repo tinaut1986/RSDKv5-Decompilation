@@ -4,6 +4,7 @@
 #define SCREEN_REFRESH (59.94f)
 #include "RSDK/Dev/CTR/BottomUi.hpp"
 #include "RSDK/Graphics/CTR/VideoFrame.hpp"
+#include "RSDK/Graphics/CTR/GpuRender.hpp"
 
 using namespace RSDK;
 
@@ -77,12 +78,18 @@ static void TransposeToFramebuffer(const u16 *src, int pitch, u16 *dst)
   }
 }
 
+// When the picture just sent will be complete (UpdateFPSCap's alignment with the refresh).
+static void NotePictureDone();
+
 // https://github.com/JeffRuLz/Sonic-1-2-2013-Decompilation/blob/main/RSDKv4/3ds/3ds.cpp#L141
 void RenderDevice::FlipScreen()
 {
   const bool drawnByGpu = GpuFrame::Present(); // execute the frame's recorded draw commands
   const u16 *src = screens[0].frameBuffer;
   u16 *dst = (uint16*) gfxGetFramebuffer(GFX_TOP, GFX_LEFT, 0, 0);
+
+  if (drawnByGpu)
+    NotePictureDone();
 
   if (!CheckForFrameSkip()) {
     // A pass that drew nothing (a scene load was asked for: the draw lists are not run) leaves the screen as it is. The
@@ -214,8 +221,99 @@ static u64 sNextTick;
 static int sSkipRun;
 static bool sSkipThisPass;
 
+// The passes' place in the refresh. The clock above has the screen's very rate, so wherever a load leaves the passes in
+// the refresh they stay. When that place has the pictures complete right around the vblank, the ones a little late are
+// shown a refresh later and the one before them twice: judder at 60 pictures drawn a second, on some loads and not on
+// others (issue #44: 8 repeated pictures a second in the main menu of an Old 2DS). So the passes are moved, a little
+// each, until the pictures are complete halfway between two vblanks, as far from both as can be.
+static volatile u64 sVblankAt; // one vblank's time, taken once a second: the others are whole refreshes away
+static float sDoneX, sDoneY;   // the pictures' places in the refresh, added up as points on a circle
+static int sDoneCount;
+static const float TWO_PI = 6.2831853f;
+static s64 sShift;             // ticks left to move the passes (+: later)
+#if MANIA_DEV_TOOLS
+bool ctrPaceAlign = true; // SITE SET pacealign
+float ctrPaceOff;          // the last measure (SITE PACE)
+#else
+static const bool ctrPaceAlign = true;
+#endif
+
+static void VblankThread(void *)
+{
+  while (true) {
+    gspWaitForVBlank0();
+    sVblankAt = svcGetSystemTick();
+    svcSleepThread(1000000000LL);
+  }
+}
+
+static void NotePictureDone()
+{
+  if (!sVblankAt || sShift)
+    return;
+  // The GPU starts on the picture now; its drawing time is the last picture's, plus the copy to the frame buffer.
+  const u64 done    = svcGetSystemTick() + (u64)((GpuRender::GetStats().gpuDrawMs + 1.0f) * (SYSCLOCK_ARM11 / 1000));
+  const float angle = (float)((done - sVblankAt) % TICKS_PER_FRAME) * (TWO_PI / TICKS_PER_FRAME);
+  sDoneX += cosf(angle);
+  sDoneY += sinf(angle);
+  if (++sDoneCount < 30)
+    return;
+  // How far the pictures' mean place is from the middle of the refresh (-0.5 .. 0.5 of it)
+  const float off = atan2f(-sDoneY, -sDoneX) / TWO_PI;
+#if MANIA_DEV_TOOLS
+  ctrPaceOff = off;
+#endif
+  if (ctrPaceAlign && fabsf(off) > 0.12f)
+    sShift = (s64)(-off * TICKS_PER_FRAME);
+  sDoneX = sDoneY = 0.0f;
+  sDoneCount = 0;
+}
+
+#if MANIA_DEV_TOOLS
+// SITE PACE: what the top screen really shows. A thread wakes at each vblank and looks which frame buffer the LCD
+// reads: the same one as the vblank before is a picture shown twice, which the fps (pictures drawn) does not tell.
+volatile u32 ctrPaceVblanks, ctrPaceRepeats, ctrPaceMaxRun;
+volatile u64 ctrPaceVblankAt; // the last vblank
+volatile int ctrPacePhase = -1; // where in the refresh the passes start (%), asked for; -1: wherever they are
+volatile int ctrPacePhaseNow;
+static void PaceThread(void *)
+{
+  u32 last = 0, run = 0;
+  while (true) {
+    gspWaitForVBlank0();
+    ctrPaceVblankAt = svcGetSystemTick();
+    svcSleepThread(1500000); // the GSP module has written the registers
+    u32 sel = 0, addr[2] = { 0, 0 };
+    GSPGPU_ReadHWRegs(0x400478, &sel, 4);
+    GSPGPU_ReadHWRegs(0x400468, addr, 8);
+    const u32 shown = addr[sel & 1];
+    ++ctrPaceVblanks;
+    if (shown == last) {
+      ++ctrPaceRepeats;
+      if (++run > ctrPaceMaxRun)
+        ctrPaceMaxRun = run;
+    }
+    else
+      run = 0;
+    last = shown;
+  }
+}
+#endif
+
 void RenderDevice::UpdateFPSCap()
 {
+#if MANIA_DEV_TOOLS
+  static bool paceUp;
+  if (!paceUp) {
+    paceUp = true;
+    threadCreate(PaceThread, NULL, 4096, 0x18, 0, true);
+  }
+#endif
+  static bool started;
+  if (!started) {
+    started = true;
+    threadCreate(VblankThread, NULL, 4096, 0x18, 0, true);
+  }
   u64 now = svcGetSystemTick();
   if (sNextTick == 0 || now > sNextTick + 4 * TICKS_PER_FRAME) {
     sNextTick = now;
@@ -232,6 +330,11 @@ void RenderDevice::UpdateFPSCap()
     while (svcGetSystemTick() < sNextTick) {
     }
     now = svcGetSystemTick();
+    if (sShift) { // the next pass a little earlier or later: 1 % of a refresh each, and only when there is time to spare
+      const s64 most = TICKS_PER_FRAME / 100, step = sShift > most ? most : sShift < -most ? -most : sShift;
+      sNextTick += step;
+      sShift -= step;
+    }
 #if MANIA_DEV_TOOLS
     DevTools::StageAdd(DevTools::STAGE_WAIT, now - start);
 #else
@@ -247,6 +350,16 @@ void RenderDevice::UpdateFPSCap()
   if (sSkipThisPass)
     DEV_COUNT_SKIP();
   sNextTick += TICKS_PER_FRAME;
+#if MANIA_DEV_TOOLS
+  if (ctrPaceVblankAt) {
+    if (ctrPacePhase >= 0) {
+      const u64 want = ctrPaceVblankAt + TICKS_PER_FRAME * ctrPacePhase / 100; // the next such moment
+      sNextTick = want + (sNextTick > want ? (sNextTick - want + TICKS_PER_FRAME / 2) / TICKS_PER_FRAME * TICKS_PER_FRAME : 0);
+      ctrPacePhase = -1;
+    }
+    ctrPacePhaseNow = (int)((sNextTick + 8 * TICKS_PER_FRAME - ctrPaceVblankAt) % TICKS_PER_FRAME * 100 / TICKS_PER_FRAME);
+  }
+#endif
 }
 
 bool RenderDevice::CheckForFrameSkip()
