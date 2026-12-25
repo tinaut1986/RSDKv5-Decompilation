@@ -56,6 +56,7 @@ struct Stats {
     unsigned instances3d, scenes3d; // 3D model instances and scenes drawn (an eye)
     unsigned eyesDropped;   // right eyes not drawn because the command buffer would not hold them (total)
     unsigned cmdBufPct;     // most of the GPU command buffer a frame has used (%), since boot
+    unsigned spriteEvictions; // times the full sprite atlas gave back the cells not drawn lately (total)
     unsigned tileEvictions; // times the full tile atlas gave back the cells not used in the frame (total)
 };
 const Stats &GetStats();

@@ -235,12 +235,13 @@ void FreeRotoTex(RotoTex &r)
 }
 
 struct SprSlot {
-    uint64 key; // 0 = free
+    uint64 key; // 0 = free, SPR_DEAD = given back (EvictSprites): a probe goes on past it
     uint16 x, y, w, h; // atlas position and padded (multiple of 8) size
     uint16 srcW, srcH;
     uint32 stamp;  // sGen when converted (0: never)
     uint32 groups; // palette groups its pixels use (see sGroupGen)
     uint32 conv;   // sGen of the cell's content (0: none): a reconversion rewrites only the colours changed since
+    uint32 used;   // sFrameNo of the last frame that drew it
 };
 
 struct Pending {
@@ -339,6 +340,10 @@ unsigned sFreeCount;
 
 // Sprite cache: shelves of 8-pixel granularity
 SprSlot sSlots[SPR_SLOTS];
+const uint64 SPR_DEAD = 2; // no real key: those are odd
+uint32 sFrameNo;           // frames built, for SprSlot::used
+uint16 sLive[SPR_SLOTS];   // the slots in use, in no order (EvictSprites: the table is 200 KB to walk)
+unsigned sLiveCount;
 struct Shelf {
     uint16 y, h, xUsed;
 };
@@ -393,7 +398,7 @@ inline void Dirty(unsigned &lo, unsigned &hi, unsigned atlasW, unsigned X, unsig
 void ResetSprites()
 {
     memset(sSlots, 0, sizeof(sSlots));
-    sShelfCount = sSlotsUsed = 0;
+    sShelfCount = sSlotsUsed = sLiveCount = 0;
     sShelfNextY = 0;
     // The solid-colour block at the atlas origin (8x8, opaque white) and the shelf it opens.
     sShelves[0] = { 0, 8, 8 };
@@ -737,10 +742,57 @@ bool AllocSprite(unsigned w8, unsigned h8, unsigned *x, unsigned *y)
         sShelfNextY += (uint16)h8;
         best = (int)sShelfCount++;
     }
+    if (!sShelves[best].xUsed && sShelves[best].h > h8 && sShelfCount < SPR_ATLAS_H / 8) {
+        // An empty shelf (EvictSprites joins the neighbouring ones): only the height needed, the rest is another one
+        sShelves[sShelfCount++] = { (uint16)(sShelves[best].y + h8), (uint16)(sShelves[best].h - h8), 0 };
+        sShelves[best].h = (uint16)h8;
+    }
     *x = sShelves[best].xUsed;
     *y = sShelves[best].y;
     sShelves[best].xUsed += (uint16)w8;
     return true;
+}
+
+// The sprite atlas is full: give back the cells of the sprites not drawn in the last `frames` frames (0: in this one).
+// The others stay where they are, so what the frame has built so far stays good. Emptying the whole atlas instead had
+// every sprite on screen converted again in one frame: 30 ms in the main menu on an Old 3DS at each few options.
+void EvictSprites(uint32 frames)
+{
+    uint16 shelfUsed[SPR_ATLAS_H / 8] = {}; // by the shelf's y / 8: how far its sprites reach
+    shelfUsed[0] = 8;                       // the solid block
+    for (unsigned k = 0; k < sLiveCount;) {
+        const unsigned i = sLive[k];
+        SprSlot &s       = sSlots[i];
+        if (sFrameNo - s.used <= frames) {
+            uint16 &reach = shelfUsed[s.y >> 3];
+            if (s.x + s.w > reach)
+                reach = (uint16)(s.x + s.w);
+            ++k;
+            continue;
+        }
+        s.key    = SPR_DEAD;
+        sLive[k] = sLive[--sLiveCount];
+        // Dead slots before a free one end no probe: free too
+        for (unsigned j = i; sSlots[j].key == SPR_DEAD && !sSlots[(j + 1) % SPR_SLOTS].key; j = (j + SPR_SLOTS - 1) % SPR_SLOTS) {
+            sSlots[j].key = 0;
+            --sSlotsUsed;
+        }
+    }
+    // The shelves from the top down, the empty ones in a row as one
+    uint16 height[SPR_ATLAS_H / 8] = {};
+    for (unsigned k = 0; k < sShelfCount; ++k)
+        height[sShelves[k].y >> 3] = sShelves[k].h;
+    sShelfCount = 0;
+    for (unsigned y = 0; y < sShelfNextY; y += height[y >> 3]) {
+        const uint16 used = shelfUsed[y >> 3], h = height[y >> 3];
+        if (!used && sShelfCount && !sShelves[sShelfCount - 1].xUsed)
+            sShelves[sShelfCount - 1].h += h;
+        else
+            sShelves[sShelfCount++] = { (uint16)y, h, used };
+    }
+    if (!sShelves[sShelfCount - 1].xUsed)
+        sShelfNextY = sShelves[--sShelfCount].y;
+    ++sStats.spriteEvictions;
 }
 
 unsigned sBadData;   // which check of EnsureSprite failed (GpuRender::ReasonName)
@@ -776,6 +828,7 @@ SprSlot *EnsureSprite(unsigned sheet, unsigned bank, int sprX, int sprY, int w, 
     }
     const uint64 key = SprKey(sheet, bank, sprX, sprY, w, h);
     unsigned i       = (unsigned)((key ^ (key >> 29) ^ (key >> 13)) * 2654435761u) % SPR_SLOTS;
+    int dead         = -1; // the first dead slot passed: a new sprite goes there
     for (unsigned probe = 0; probe < SPR_SLOTS; ++probe, i = (i + 1) % SPR_SLOTS) {
         SprSlot &s = sSlots[i];
         if (s.key == key) {
@@ -789,8 +842,11 @@ SprSlot *EnsureSprite(unsigned sheet, unsigned bank, int sprX, int sprY, int w, 
                 s.stamp = sGen;
                 sPending[sPendingCount++] = { 1, (uint8)bank, (uint16)i, 0 };
             }
+            s.used = sFrameNo;
             return &s;
         }
+        if (s.key == SPR_DEAD && dead < 0)
+            dead = (int)i;
         if (!s.key) {
             if (sSlotsUsed >= SPR_SLOTS * 3 / 4 || sPendingCount >= MAX_PENDING) {
                 sSprFull = true;
@@ -799,18 +855,37 @@ SprSlot *EnsureSprite(unsigned sheet, unsigned bank, int sprX, int sprY, int w, 
             }
             const unsigned w8 = (w + 7) & ~7u, h8 = (h + 7) & ~7u;
             unsigned ax, ay;
-            if (!AllocSprite(w8, h8, &ax, &ay)) {
+            bool room = AllocSprite(w8, h8, &ax, &ay);
+            if (!room) {
+                EvictSprites(60);
+                if (!(room = AllocSprite(w8, h8, &ax, &ay))) {
+                    EvictSprites(0);
+                    room = AllocSprite(w8, h8, &ax, &ay);
+                }
+                // The slots given back: the search for this one's place once more, now there is a cell for it
+                dead = -1;
+                i    = (unsigned)((key ^ (key >> 29) ^ (key >> 13)) * 2654435761u) % SPR_SLOTS;
+                while (sSlots[i].key & 1)
+                    i = (i + 1) % SPR_SLOTS;
+            }
+            if (!room) {
                 sSprFull = true;
                 *refuse  = GpuRender::REASON_ATLAS_FULL;
                 return NULL;
             }
+            if (dead >= 0)
+                i = (unsigned)dead;
+            SprSlot &s = sSlots[i];
+            if (!s.key)
+                ++sSlotsUsed;
             s.key  = key;
+            s.used = sFrameNo;
+            sLive[sLiveCount++] = (uint16)i;
             s.x    = (uint16)ax, s.y = (uint16)ay, s.w = (uint16)w8, s.h = (uint16)h8;
             s.srcW = (uint16)w, s.srcH = (uint16)h;
             s.stamp  = sGen;
             s.groups = 0;
             s.conv   = 0;
-            ++sSlotsUsed;
             sPending[sPendingCount++] = { 1, (uint8)bank, (uint16)i, 0 };
             return &s;
         }
@@ -896,7 +971,9 @@ void ConvertSprite(const Pending &p)
     }
     else {
         // A whole conversion, by 8x8 blocks of the atlas (the PICA's Morton order inside each)
-        uint32 groups = 0;
+        // Four pixels at a time: they are 0 (transparent) or the same as the last four most of the time.
+        uint8 seen[PALETTE_BANK_SIZE] = {};
+        uint32 last = 0;
         for (unsigned by = 0; by < s.h; by += 8)
             for (unsigned bx = 0; bx < s.w; bx += 8) {
                 u16 *blk = &sSprData[(((s.y + by) >> 3) * (SPR_ATLAS_W >> 3) + ((s.x + bx) >> 3)) << 6];
@@ -908,13 +985,37 @@ void ConvertSprite(const Pending &p)
                         continue;
                     }
                     const uint8 *src = &g.pixels[(sprY + by + y) * g.width + sprX + bx];
-                    for (unsigned x = 0; x < 8; ++x) {
-                        const unsigned idx = bx + x < w ? src[x] : 0;
-                        groups |= (idx ? 1u : 0u) << (idx >> 3);
-                        b[mx[x]] = tex[idx];
+                    if (bx + 8 > w) {
+                        for (unsigned x = 0; x < 8; ++x) {
+                            const unsigned idx = bx + x < w ? src[x] : 0;
+                            seen[idx]          = 1;
+                            b[mx[x]]           = tex[idx];
+                        }
+                        continue;
+                    }
+                    if (!(bx & 24))
+                        __builtin_prefetch(src + 32);
+                    for (unsigned half = 0; half < 2; ++half, src += 4, b += 16) {
+                        uint32 px;
+                        memcpy(&px, src, 4);
+                        uint32 *out = (uint32 *)b; // texels 0, 1 and 4, 5
+                        if (!px) {
+                            out[0] = out[2] = 0;
+                            continue;
+                        }
+                        const unsigned p0 = px & 0xFF, p1 = (px >> 8) & 0xFF, p2 = (px >> 16) & 0xFF, p3 = px >> 24;
+                        if (px != last) {
+                            last     = px;
+                            seen[p0] = seen[p1] = seen[p2] = seen[p3] = 1;
+                        }
+                        out[0] = tex[p0] | ((uint32)tex[p1] << 16);
+                        out[2] = tex[p2] | ((uint32)tex[p3] << 16);
                     }
                 }
             }
+        uint32 groups = 0;
+        for (unsigned idx = 1; idx < PALETTE_BANK_SIZE; ++idx)
+            groups |= (uint32)seen[idx] << (idx >> 3);
         s.groups = groups;
         written  = s.w * s.h;
     }
@@ -1127,9 +1228,10 @@ bool SpriteInk(int32 ink, int32 *alpha, uint8 *blend, bool *skip)
     }
 }
 
-// A sprite too big for one atlas entry (menu pictures, wide parallax pieces): the part on screen is cut into chunks of
-// CHUNK x CHUNK sheet pixels aligned on the sheet, each cached as a sprite of its own, so frames reuse them.
-enum { CHUNK = 128 };
+// A big sprite, or one too big for an atlas entry (menu pictures, wide parallax pieces): the part on screen is cut into chunks of
+// CHUNK x CHUNK sheet pixels aligned on the sheet, each cached as a sprite of its own, so frames reuse them. (Of 128,
+// more than was in sight got converted: the main menu's pictures, on an Old 3DS.)
+enum { CHUNK = 64, CHUNK_OVER = 128 * 128 };
 
 bool EmitSpriteChunked(const Cmd &c, int32 X0, int32 Y0, int32 W0, int32 H0, int32 sprX0, int32 sprY0, int32 direction, int32 sheetID, uint8 blend,
                        int32 alpha)
@@ -1153,8 +1255,8 @@ bool EmitSpriteChunked(const Cmd &c, int32 X0, int32 Y0, int32 W0, int32 H0, int
     const GFXSurface &g = gfxSurface[sheetID < SURFACE_COUNT ? sheetID : 0];
     for (int32 cv = sv0 - (sv0 % CHUNK); cv < sv1; cv += CHUNK) {
         for (int32 cu = su0 - (su0 % CHUNK); cu < su1; cu += CHUNK) {
-            // The chunk cached is the grid cell cut to the sprite's frame and the sheet (a 512x32 strip takes 128x32
-            // chunks, not 128x128: the menu's diorama filled the atlas); the visible part of it is drawn.
+            // The chunk cached is the grid cell cut to the sprite's frame and the sheet (a 512x32 strip takes 64x32
+            // chunks, not 64x64: the menu's diorama filled the atlas); the visible part of it is drawn.
             int32 ku0 = cu > sprX0 ? cu : sprX0, ku1 = cu + CHUNK < sprX0 + W0 ? cu + CHUNK : sprX0 + W0;
             int32 kv0 = cv > sprY0 ? cv : sprY0, kv1 = cv + CHUNK < sprY0 + H0 ? cv + CHUNK : sprY0 + H0;
             ku1 = ku1 < g.width ? ku1 : g.width;
@@ -1223,7 +1325,7 @@ bool EmitSprite(const Cmd &c)
         default: return Refuse(GpuRender::REASON_INK, (unsigned)ink);
     }
 
-    if (w0 * h0 > SPR_MAX_PIXELS || w0 > 512 || h0 > 256)
+    if (w0 * h0 > CHUNK_OVER || w0 > 512 || h0 > 256)
         return EmitSpriteChunked(c, x, y, w0, h0, sprX0, sprY0, direction, sheetID, blend, alpha);
 
     int32 widthFlip = width, heightFlip = height;
@@ -4622,6 +4724,7 @@ static void DrawWaves()
 bool GpuRender::Render(const Stream &stream)
 {
     const u64 tStart = svcGetSystemTick();
+    ++sFrameNo;
     sStats.reason = REASON_OK;
     sStats.layerCmds = sStats.tileQuads = sStats.emptyTiles = sStats.rowsOut = 0;
     if (!Setup()) {
