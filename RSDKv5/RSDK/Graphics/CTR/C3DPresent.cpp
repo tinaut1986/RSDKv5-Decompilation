@@ -188,6 +188,7 @@ bool C3DPresent::Init()
 
     sReady  = true;
     sFailed = false;
+    SetStereo(false); // the 3D mode from the first picture on
     return true;
 }
 
@@ -210,11 +211,22 @@ void *C3DPresent::TargetRight()
     return sTargetRight;
 }
 
-void C3DPresent::SetStereo(bool on)
+void C3DPresent::SetStereo(bool on, bool video)
 {
-    if (on == sStereo)
-        return;
-    gfxSet3D(on);
+    // The screen stays in its 3D mode with the slider down too, as in Nintendo's games: the first 3DS lights its 3D
+    // indicator by it (issue #47). One eye drawn goes to both (C3D_FrameEnd: no right target, the left picture twice),
+    // so it costs no drawing. The 2DS models have no 3D screen: 2D mode, as before. A video has no depth to show: 2D mode.
+    static int has3D = -1;
+    if (has3D < 0) {
+        u8 model = CFG_MODEL_2DS;
+        if (R_SUCCEEDED(cfguInit())) {
+            if (R_FAILED(CFGU_GetSystemModel(&model)))
+                model = CFG_MODEL_2DS;
+            cfguExit();
+        }
+        has3D = model != CFG_MODEL_2DS && model != CFG_MODEL_N2DSXL;
+    }
+    gfxSet3D(!video && (on || has3D)); // only sets the mode of the next picture shown
     sStereo = on;
 }
 

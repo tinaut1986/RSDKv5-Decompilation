@@ -226,12 +226,13 @@ static void CameraAhead(void)
 
 #if MANIA_USE_PLUS
 // Special Stages: Plus left a debug key in, UFO_HUD_Update raises the speed level when Y (the 3DS's X, the Vita's
-// triangle) is pressed. It works here only with the game's own Debug Mode on;
-// otherwise the press is hidden from that Update, its only reader.
+// triangle) is pressed. It works here only with EXTRAS > SPECIAL SPEED (issue #43) or the game's own
+// Debug Mode on; otherwise the press is hidden from that Update, its only reader (issue #40: pressed without meaning to).
+int PortGame_ssSpeed = 0;
 static void Port_UFO_HUD_Update(void)
 {
     const bool32 press = ControllerInfo->keyY.press;
-    if (!(globals->medalMods & MEDAL_DEBUGMODE))
+    if (!PortGame_ssSpeed && !(globals->medalMods & MEDAL_DEBUGMODE))
         ControllerInfo->keyY.press = false;
     UFO_HUD_Update();
     ControllerInfo->keyY.press = press;
@@ -264,6 +265,73 @@ static void RemoveVideoOptions(void)
     control->buttonCount = 4;
     control->rowCount    = 2;
     RSDK.ResetEntity(video, TYPE_BLANK, NULL);
+}
+
+// Competition and Mean Bean Machine's 2P mode wait for a second controller to join: without one there was no way on but
+// back (issue #45). Choosing them says so instead, in the game's own dialog. The buttons' callbacks are taken over once
+// a menu load; they go on to the game's own when there is a second controller (a PS TV can have one).
+static bool32 NoSecondPad(void)
+{
+    if (Port_HasSecondPad())
+        return false;
+    // in the order of LANGUAGE_*; the others see the English one; capitals, as the game's own notices
+    static const uint16 *const texts[] = {
+#define TEXT(t) (const uint16 *)(t)
+        TEXT(u"THIS MODE NEEDS A SECOND CONTROLLER,\nWHICH THIS CONSOLE DOES NOT HAVE."),
+        TEXT(u"CE MODE DEMANDE\nUNE DEUXI\u00C8ME MANETTE,\nQUE CETTE CONSOLE N'A PAS."),
+        TEXT(u"QUESTA MODALIT\u00C0 RICHIEDE\nUN SECONDO CONTROLLER,\nCHE QUESTA CONSOLE NON HA."),
+        TEXT(u"DIESER MODUS BRAUCHT\nEINEN ZWEITEN CONTROLLER,\nDEN DIESE KONSOLE NICHT HAT."),
+        TEXT(u"ESTE MODO NECESITA UN SEGUNDO MANDO,\nQUE ESTA CONSOLA NO TIENE."),
+        TEXT(u"\u3053\u306E\u30E2\u30FC\u30C9\u306B\u306F\n2\u3064\u3081\u306E\u30B3\u30F3\u30C8\u30ED\u30FC\u30E9\u30FC\u304C\u5FC5\u8981\u3067\u3059\u304C\u3001\n\u3053\u306E\u672C\u4F53\u3067\u306F\u4F7F\u3048\u307E\u305B\u3093\u3002"),
+#undef TEXT
+    };
+    const uint16 *text = texts[Localization->language >= 0 && Localization->language < 6 ? Localization->language : 0];
+    int32 length       = 0;
+    while (text[length]) ++length;
+    String message;
+    INIT_STRING(message);
+    RSDK.InitString(&message, "", length + 1);
+    for (int32 i = 0; i < length; ++i) message.chars[i] = text[i];
+    message.length = length;
+    UIDialog_CreateDialogOk(&message, StateMachine_None, true);
+    return true;
+}
+
+static bool32 TwoPlayerButton(EntityUIButton *button)
+{
+    if (button->actionCB == MainMenu_MenuButton_ActionCB && button->frameID == 2) // Competition
+        return true;
+    EntityUIButton *choice = UIButton_GetChoicePtr(button, button->selection);
+    return choice && choice->classID == UIChoice->classID && ((EntityUIChoice *)choice)->actionCB == ExtrasMenu_Puyo_vs2P_ActionCB;
+}
+
+static void ButtonTouched(void)
+{
+    RSDK_THIS(UIButton);
+    if (!TwoPlayerButton(self) || !NoSecondPad())
+        UIButton_SelectedCB();
+}
+
+// With the A button UIButton_ProcessButtonCB calls UIButton_SelectedCB itself, not the button's own.
+static void ButtonKeys(void)
+{
+    RSDK_THIS(UIButton);
+    const bool32 moves = UIControl->anyUpPress || UIControl->anyDownPress || UIControl->anyLeftPress || UIControl->anyRightPress;
+    if (!UIControl->anyConfirmPress || moves || self->disabled || !TwoPlayerButton(self) || !NoSecondPad())
+        UIButton_ProcessButtonCB();
+}
+
+static void TwoPlayerNotice(void)
+{
+    if (!UIButton || !UIButton->classID || !UIDialog || !UIDialog->classID)
+        return;
+    foreach_all(UIButton, button)
+    {
+        if (button->selectedCB == UIButton_SelectedCB)
+            button->selectedCB = ButtonTouched;
+        if (button->processButtonCB == UIButton_ProcessButtonCB)
+            button->processButtonCB = ButtonKeys;
+    }
 }
 #endif
 
@@ -342,6 +410,30 @@ static void PadArtScreen(void)
     }
 }
 
+// The prompts of START and SELECT, in the menus (UIButtonPrompt) and in play (the HUD's, at the end of a time attack), show
+// those buttons (issue #50) and not the ones of the console the port passes for: + and -, OPTIONS and SHARE. The frames
+// point at our drawings (PadArt.cpp); every load reads the frames again, so it is told by their size.
+static void KeyPrompts(uint16 aniFrames)
+{
+#if PAD_ART_VITA
+    const int32 type = UIBUTTONPROMPT_PS4;
+#else
+    const int32 type = UIBUTTONPROMPT_SWITCH;
+#endif
+    for (int32 i = 0; i < 2; ++i) {
+        const int32 width  = i ? PAD_SELECT_W : PAD_START_W;
+        SpriteFrame *frame = RSDK.GetFrame(aniFrames, type, 4 + i);
+        if (!frame || (frame->width == width && frame->height == PAD_KEYS_H))
+            continue;
+        frame->sprX   = PAD_KEYS_X;
+        frame->sprY   = PAD_KEYS_Y + i * (PAD_KEYS_H + 1);
+        frame->width  = width;
+        frame->height = PAD_KEYS_H;
+        frame->pivotX = -(width / 2);
+        frame->pivotY = -(PAD_KEYS_H / 2);
+    }
+}
+
 #if PORT_TALL_SCREEN
 void PortGame_TallScreen(void); // Dev/Vita/TallScreen.c
 #endif
@@ -373,8 +465,13 @@ void PortGame_Tick(void)
     if (UFO_HUD && UFO_HUD->classID)
         Port_SetUpdate(UFO_HUD->classID, Port_UFO_HUD_Update);
     RemoveVideoOptions();
+    TwoPlayerNotice();
 #endif
     PadArtScreen();
+    if (UIButtonPrompt && UIButtonPrompt->classID)
+        KeyPrompts(UIButtonPrompt->aniFrames);
+    if (HUD && HUD->classID)
+        KeyPrompts(HUD->superButtonFrames);
 #if PORT_TALL_SCREEN
     PortGame_TallScreen(); // the scanline callbacks for screens taller than 240 lines
 #endif

@@ -1,7 +1,5 @@
 using namespace RSDK;
 
-#include <thread>
-
 #if !SAMPLE_USE_S16
 #error "ERROR: Incompatible sample format for 3DS builds."
 #endif
@@ -192,6 +190,56 @@ static uint32 CtrMusicPos()
   return pos > 0 ? (uint32)pos : 0;
 }
 
+// ---------------------------------------------------------------- the music loader
+// One thread loads the music, for as long as the device is open, and always the last song asked for (as the SDL2
+// device's). It was a thread per song: one asked for while the last one finished loading found the channel playing
+// already and gave up, so the old song stayed. With the drowning tune, which does not loop, that was silence
+// (issue #46: 2 in 24 songs asked for 1-24 frames after another, in Azahar).
+static Thread sLoadThread;
+static LightEvent sLoadSignal;
+static ChannelInfo *volatile sLoadChannel;
+static volatile u32 sLoadAsked, sLoadServed; // songs asked for (the game's thread) / the last one taken
+static volatile bool sLoadRun;
+
+// At the lowest priority, on the game's core: it reads and decodes in the time the game leaves, and the game's thread
+// never stops halfway for it.
+static void LoadThread(void *)
+{
+  while (true) {
+    LightEvent_Wait(&sLoadSignal);
+    while (sLoadRun && sLoadServed != sLoadAsked) {
+      sLoadServed          = sLoadAsked;
+      ChannelInfo *channel = sLoadChannel;
+      channel->soundID     = 0xFF;
+      channel->state       = CHANNEL_LOADING_STREAM; // the load this one replaces left it playing, or idle
+      LoadStream(channel);
+    }
+    if (!sLoadRun)
+      return;
+  }
+}
+
+static void StartLoader()
+{
+  LightEvent_Init(&sLoadSignal, RESET_ONESHOT);
+  sLoadServed = sLoadAsked;
+  sLoadRun    = true;
+  sLoadThread = threadCreate(LoadThread, NULL, THREAD_STACK_SZ, 0x3F, 0, false);
+  if (!sLoadThread)
+    PrintLog(PRINT_NORMAL, "ERROR: no music loading thread, loading without it");
+}
+
+static void StopLoader()
+{
+  if (!sLoadThread)
+    return;
+  sLoadRun = false;
+  LightEvent_Signal(&sLoadSignal);
+  threadJoin(sLoadThread, UINT64_MAX);
+  threadFree(sLoadThread);
+  sLoadThread = NULL;
+}
+
 ndspWaveBuf wbuf[WAVEBUF_COUNT];
 int16* audioBuffer = NULL;
 
@@ -283,6 +331,7 @@ bool32 AudioDevice::Init()
   }
 
   CtrMusicStart(GetThreadPriority());
+  StartLoader();
   // Without the DSP firmware ndspInit fails and the mixer must stay off: it would drive an ndsp that is not up.
   if (R_SUCCEEDED(ctrNdspRc))
     StartMixer();
@@ -302,6 +351,7 @@ bool AudioDevice::RetryDsp()
 
 void AudioDevice::Release()
 {
+  StopLoader();
   CtrMusicStop();
   if (sMixerUp) {
     // close thread
@@ -330,10 +380,12 @@ void AudioDevice::FrameInit() {
 
 void AudioDevice::HandleStreamLoad(ChannelInfo* channel, bool32 async)
 {
-  if (async) {
-    std::thread thread(LoadStream, channel);
-    thread.detach();
-  } else {
+  sLoadChannel = channel;
+  ++sLoadAsked;
+  if (async && sLoadThread)
+    LightEvent_Signal(&sLoadSignal);
+  else {
+    sLoadServed = sLoadAsked; // nothing left for the thread
     LoadStream(channel);
   }
 }

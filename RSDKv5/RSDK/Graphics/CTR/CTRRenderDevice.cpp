@@ -103,6 +103,7 @@ void RenderDevice::FlipScreen()
           break;
         if (DEV_SW_GPUPRESENT && (C3DPresent::Ready() || C3DPresent::Init())) {
           if (VideoFrame::Version() != shownVersion || videoSettings.dimMax != shownDim) {
+            C3DPresent::SetStereo(false, true);
             C3DPresent::Present(pic, VideoFrame::W);
             shownVersion = VideoFrame::Version();
             shownDim     = videoSettings.dimMax;
@@ -134,7 +135,8 @@ void RenderDevice::FlipScreen()
     if (!(drawnByGpu || (DEV_SW_GPUPRESENT && C3DPresent::Ready()))) {
       C3DPresent::SetStereo(false); // the CPU copy fills the left eye only
       gfxFlushBuffers();
-      gfxSwapBuffers();
+      gfxScreenSwapBuffers(GFX_TOP, false); // the left picture for both eyes
+      gfxScreenSwapBuffers(GFX_BOTTOM, false);
     }
     DEV_NOTE_FRAME(drawnByGpu ? NULL : GpuFrame::LastWhy());
     if (DEV_SW_VBLANK)

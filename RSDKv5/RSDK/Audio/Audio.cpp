@@ -236,6 +236,7 @@ void RSDK::LoadStream(ChannelInfo *channel)
 
 #if RETRO_AUDIODEVICE_CTR
     CtrMusicLock(); // the music decoder keeps off vorbisInfo and its buffers until CtrMusicBegin / the end
+    bool locked = true;
 #endif
     stb_vorbis_close(vorbisInfo);
 #if RETRO_AUDIODEVICE_CTR
@@ -280,6 +281,7 @@ void RSDK::LoadStream(ChannelInfo *channel)
                     stb_vorbis_seek(vorbisInfo, streamStartPos);
 #if RETRO_AUDIODEVICE_CTR
                 CtrMusicBegin(channel->loop == 1, (uint8 *)vorbisAlloc.alloc_buffer + 512 * 1024); // unlocks
+                locked = false;
 #endif
                 UpdateStreamBuffer(channel);
 
@@ -288,12 +290,12 @@ void RSDK::LoadStream(ChannelInfo *channel)
         }
     }
 
-    if (channel->state == CHANNEL_LOADING_STREAM) {
+    if (channel->state == CHANNEL_LOADING_STREAM)
         channel->state = CHANNEL_IDLE;
 #if RETRO_AUDIODEVICE_CTR
-        LightLock_Unlock(&sMusicLock); // CtrMusicBegin did not run
+    if (locked) // CtrMusicBegin did not run (whatever the channel's state is now: kept, no other song would load)
+        LightLock_Unlock(&sMusicLock);
 #endif
-    }
 }
 
 int32 RSDK::PlayStream(const char *filename, uint32 slot, uint32 startPos, uint32 loopPoint, bool32 loadASync)
