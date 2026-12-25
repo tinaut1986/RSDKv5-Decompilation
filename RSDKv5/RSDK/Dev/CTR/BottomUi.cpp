@@ -3844,9 +3844,11 @@ struct MenuAnim {
     u64 last = 0;
 };
 static MenuAnim sMenuAnim;
+static bool sMenuAnimDrawn; // the last redraw had the list in it
 
 static void MenuAnimStep(int src, int sel)
 {
+    sMenuAnimDrawn = true;
     MenuAnim &a   = sMenuAnim;
     const u64 now = svcGetSystemTick(), frame = SYSCLOCK_ARM11 / 60;
     if (a.src != src) {
@@ -3887,7 +3889,8 @@ static void MenuAnimStep(int src, int sel)
 static bool MenuAnimating()
 {
     const MenuAnim &a = sMenuAnim;
-    return T().slant == 3 && a.src >= 0 && (a.moving || a.tmoving || a.prevOff != 0 || a.prevText != 0 || a.pos != (float)a.cur);
+    // Only drawing the list moves it: left half way (another tab), it asked for a redraw every frame for good (issue #44).
+    return sMenuAnimDrawn && T().slant == 3 && a.src >= 0 && (a.moving || a.tmoving || a.prevOff != 0 || a.prevText != 0 || a.pos != (float)a.cur);
 }
 
 static void DiagReset(int sel)
@@ -5305,6 +5308,7 @@ void BottomUi::Update()
     char notice[8];
     busy = busy || DevFtp::InstallNotice(notice, sizeof(notice), &p, &secs) != 0;
     if (sDirty || UpdatesChanged() || now - sLastDraw > (busy ? SYSCLOCK_ARM11 / 10 : SYSCLOCK_ARM11 / 4)) {
+        sMenuAnimDrawn = false; // Draw tells
         if (Port::bottomOff && !prompted) // TURN SCREEN OFF was touched in this pass
             DrawOff();
         else

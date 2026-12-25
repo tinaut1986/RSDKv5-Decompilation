@@ -162,6 +162,8 @@ void Port::SetExtras(bool on)
         immortal = airJump = false, character = CHAR_DEFAULT;
 }
 
+int Port_HasSecondPad(void) { return SDL_NumJoysticks() > 1; }
+
 void Port::ApplyExtras()
 {
     PortGame_Immortal(immortal);
