@@ -1,0 +1,4 @@
+- Fixed one cause of stutter while the FPS counter still says 60: after some loads the game ran slightly out of step with the screen, and some frames were shown twice.
+- Fewer repeated frames when moving through the menus on the first 3DS and 2DS. Most option changes can still repeat one.
+- The bottom screen is only drawn again when something on it changes, which leaves more time for the game.
+- If you still see drops or stutter, tell us your console and where it happens.
