@@ -1590,7 +1590,7 @@ int32 RowCount(int32 tab)
         case TAB_OPTIONS: return 12;
         case TAB_UPDATES: return 4;
         case TAB_ACH: return AchCount();
-        case TAB_EXTRAS: return 4;
+        case TAB_EXTRAS: return 5;
         case TAB_DEBUG: return 4;
         default: return 0;
     }
@@ -1756,6 +1756,11 @@ void RowText(int32 tab, int32 row, CellText *t)
                     snprintf(t->value, cap, "OPEN");
                     t->help = "Go straight to any stage of the game.";
                     break;
+                case 4:
+                    t->name = "SPECIAL SPEED";
+                    onOff(Port::ssSpeed);
+                    t->help = "Special Stages: each press of triangle raises the speed one level. Only with Plus.";
+                    break;
             }
             break;
         case TAB_UPDATES: {
@@ -1875,6 +1880,7 @@ void ActivateRow(int32 tab, int32 row)
             switch (row) {
                 case 0: Port::immortal = !Port::immortal; break;
                 case 1: Port::airJump = !Port::airJump; break;
+                case 4: Port::ssSpeed = !Port::ssSpeed; break;
                 case 2: Port::character = (Port::character + 1) % CharCount(); break;
                 case 3:
                     if (sceneInfo.listData && sceneInfo.categoryCount) {

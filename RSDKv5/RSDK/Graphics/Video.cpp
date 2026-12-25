@@ -42,6 +42,7 @@ struct VideoStats {
     bool32 threaded;     // decoded by the decoder thread (else a frame a pass on the main thread)
     uint32 decoded;      // frames decoded
     uint32 duplicates;   // packets that repeat the previous frame
+    bool core2;          // the decoder has a core of its own (New 3DS)
     uint32 undecoded;    // packets dropped undecoded while far behind (up to the next keyframe)
     uint32 skipped;      // decoded after their time was over: not converted
     uint32 shown;        // put on the screen
@@ -444,14 +445,14 @@ static bool32 DecodeStep()
 
     int32 freeSlot = -1;
     LightLock_Lock(&q.lock);
-    if (q.count + (q.convSlot >= 0) < VideoFrame::SLOTS - 1) {
+    if (q.count + (q.convSlot >= 0) < VideoFrame::Count() - 1) {
         bool used[VideoFrame::SLOTS] = {};
         if (VideoFrame::Shown() >= 0)
             used[VideoFrame::Shown()] = true;
         if (q.convSlot >= 0)
             used[q.convSlot] = true;
         for (int32 i = 0; i < q.count; ++i) used[q.slot[(q.head + i) % VideoFrame::SLOTS]] = true;
-        for (int32 i = 0; i < VideoFrame::SLOTS && freeSlot < 0; ++i) {
+        for (int32 i = 0; i < VideoFrame::Count() && freeSlot < 0; ++i) {
             if (!used[i] && VideoFrame::Slot(i))
                 freeSlot = i;
         }
@@ -532,7 +533,7 @@ static bool32 DecodeStep()
 }
 
 // Below the main thread on the same core: it decodes while the main thread sleeps until its next tick (the
-// kernel gives the core back to the main thread as soon as that wakes).
+// kernel gives the core back to the main thread as soon as that wakes). On a New 3DS, on core 2, which has nothing else.
 static void VideoDecodeThread(void *)
 {
     VideoQueue &q = videoQueue;
@@ -559,7 +560,11 @@ static void StartVideoDecoder()
 {
     s32 prio = 0x30;
     svcGetThreadPriority(&prio, CUR_THREAD_HANDLE);
-    if (prio < 0x3F)
+    if (VideoFrame::Count() > 12) {
+        videoQueue.thread = threadCreate(VideoDecodeThread, NULL, 0x10000, prio, 2, false);
+        videoStats.core2  = videoQueue.thread != NULL;
+    }
+    if (!videoQueue.thread && prio < 0x3F)
         videoQueue.thread = threadCreate(VideoDecodeThread, NULL, 0x10000, prio + 1, 0, false);
     videoStats.threaded = videoQueue.thread != NULL;
     if (!videoQueue.thread)
@@ -666,9 +671,7 @@ void RSDK::ProcessVideo()
     const u64 now   = svcGetSystemTick();
 
     if (VideoManager::initializing) {
-        // LoadVideo: the first frame on the screen now, then the decoder. A picture wider than the screen is the
-        // pack's own video, which the console cannot decode in time: the top screen says so while it plays.
-        BottomUi::SetVideoNotice(VideoManager::ti.pic_width > VideoFrame::W);
+        // LoadVideo: the first frame on the screen now, then the decoder
         q.clockMs        = -1000000;
         const u64 first0 = svcGetSystemTick();
         while (!q.count && DecodeStep()) {
@@ -739,6 +742,12 @@ void RSDK::ProcessVideo()
 
     if (engine.skipCallback && engine.skipCallback())
         finished = true;
+
+    // The pack's own video (wider than the screen) is too heavy for an Old 3DS, which drops most of it: the top screen
+    // says so once a quarter of what has gone by was dropped. A New 3DS plays it whole
+    // (core 2, StartVideoDecoder): nothing to be told there (issue #49).
+    if (videoQueue.packets > 48 && videoStats.undecoded * 4 > videoQueue.packets && VideoManager::ti.pic_width > VideoFrame::W)
+        BottomUi::SetVideoNotice(true);
 
     if (videoStats.passes) {
         const uint32 gapUs = TicksToUs(now - videoStats.lastTick);

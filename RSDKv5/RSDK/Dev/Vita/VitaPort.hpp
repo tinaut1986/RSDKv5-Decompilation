@@ -37,6 +37,7 @@ extern bool plusAsked;   // the one-time question (OfferPlus) was answered
 extern int trophyNote;   // NoTrpDrm offered (VitaTrophies.cpp): 1 answered, 2 installed by the game, waiting for a restart
 extern bool extras;      // OPTIONS > EXTRAS: shows the EXTRAS tab (IMMORTAL, AIR JUMP, STAGES); off by default
 extern bool immortal;    // EXTRAS > IMMORTAL: player 1 kept invincible (PortGame_Immortal); saved, with EXTRAS on
+extern bool ssSpeed;     // EXTRAS > SPECIAL SPEED: triangle raises the Special Stages' speed level (Plus only; PortGame_ssSpeed)
 extern bool airJump;     // EXTRAS > AIR JUMP: hold triangle in the air to keep rising (PortGame_AirJump)
 // EXTRAS > CHARACTER: 0 the game's own choice, 1 Sonic, 2 Tails, 3 Knuckles, 4 Mighty, 5 Ray (Plus); player 1 becomes it
 // in Mania Mode, at once in a stage (PortGame_Character); saved, with EXTRAS on

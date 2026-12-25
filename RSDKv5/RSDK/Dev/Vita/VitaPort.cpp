@@ -54,6 +54,7 @@ int Port::trophyNote   = 0;
 bool Port::extras      = false;
 bool Port::immortal    = false;
 bool Port::airJump     = false;
+bool Port::ssSpeed     = false;
 int Port::character     = Port::CHAR_DEFAULT;
 bool Port::cameraAhead = false;
 bool Port::autoUpdate  = true;
@@ -118,6 +119,8 @@ void Port::Load()
                 immortal = v != 0;
             else if (!strcmp(key, "airjump"))
                 airJump = v != 0;
+            else if (!strcmp(key, "ssspeed"))
+                ssSpeed = v != 0;
             else if (!strcmp(key, "character"))
                 character = v < 0 || v >= CHAR_COUNT ? CHAR_DEFAULT : v;
             else if (!strcmp(key, "camera"))
@@ -148,8 +151,8 @@ void Port::Save()
     FILE *f = fopen(path, "w");
     if (!f)
         return;
-    fprintf(f, "fps=%d\nscale=%d\nplus=%d\nplusasked=%d\nextras=%d\nimmortal=%d\nairjump=%d\ncamera=%d\nframeskip=%d\nautoupdate=%d\nbetas=%d\ntheme=%d\nfont=%d\n", fps, scale, (int)plus, (int)plusAsked,
-            (int)extras, (int)(extras && immortal), (int)(extras && airJump), (int)cameraAhead, (int)frameSkip, (int)autoUpdate, (int)betas, theme, (int)gameFont);
+    fprintf(f, "fps=%d\nscale=%d\nplus=%d\nplusasked=%d\nextras=%d\nimmortal=%d\nairjump=%d\nssspeed=%d\ncamera=%d\nframeskip=%d\nautoupdate=%d\nbetas=%d\ntheme=%d\nfont=%d\n", fps, scale, (int)plus, (int)plusAsked,
+            (int)extras, (int)(extras && immortal), (int)(extras && airJump), (int)(extras && ssSpeed), (int)cameraAhead, (int)frameSkip, (int)autoUpdate, (int)betas, theme, (int)gameFont);
     fprintf(f, "trophynote=%d\ncharacter=%d\nloading=%d\nview=%d\naccept=%d\n", (int)trophyNote, extras ? character : 0, (int)loadIcon, (int)wideView,
             acceptButton);
     fclose(f);
@@ -159,7 +162,7 @@ void Port::SetExtras(bool on)
 {
     extras = on;
     if (!on)
-        immortal = airJump = false, character = CHAR_DEFAULT;
+        immortal = airJump = ssSpeed = false, character = CHAR_DEFAULT;
 }
 
 int Port_HasSecondPad(void) { return SDL_NumJoysticks() > 1; }
@@ -168,6 +171,7 @@ void Port::ApplyExtras()
 {
     PortGame_Immortal(immortal);
     PortGame_AirJump(airJump);
+    PortGame_ssSpeed = ssSpeed; // read by GameInfo.c's Port_UFO_HUD_Update
     PortGame_Character(character > CHAR_DEFAULT && character < CHAR_COUNT ? 1 << (character - 1) : 0);
     PortGame_cameraAhead = cameraAhead;
 }

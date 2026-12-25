@@ -66,7 +66,7 @@ played from the pack, a few frames a second, until the owner noticed.)
 ## Converting
 
 The pack's own videos still play when nothing is converted, a few frames a second on an Old 3DS: a line under the
-picture says so (BottomUi::SetVideoNotice, on while a video wider than the screen plays), so the game does not look
+picture says so (BottomUi::SetVideoNotice, on once a quarter of a video wider than the screen was dropped), so the game does not look
 broken. Converted videos are 400 wide, wherever they are read from, and play without it.
 
 ```sh
@@ -107,6 +107,13 @@ card as `Data.rsdk` in place of the original; with it, no `Video/` folder is nee
 | **BadEnd, 500 kbit/s** | 15 ms | **419 of 419**; 6 frames ready in 130 ms before the thread starts |
 | **BadSonic / BadKnux, 500 kbit/s** | 13 ms | **none skipped**; 6 shown a little late in 0.28-0.41 s, 5 dropped |
 | **GoodEnd, 500 kbit/s** | | **1213 of 1213**; ends with the music at 40.99 s (of 42.0) |
+
+New 3DS XL (2026-12-25, issue #49), the pack's own 1024x512 intro:
+
+| Decoder | Decode a frame (avg / max) | Shown |
+|---|---|---|
+| Core 0, 12 slots | 23.0 ms / 75 ms | 1647 of 1781: stops at 22.6-23.2, 53.2-55.8 and 70.7-71.5 s |
+| **Core 2, 48 slots (two seconds ahead)** | 20.2 ms / 62 ms | **1775 of 1781, none skipped or late** |
 
 `debug/log.txt` also lists the stretches where a video fell behind ("behind:", with the slowest decode before each)
 and how the start went (Y2R and the slots, the first frame, the frames ready before the thread, the first step's

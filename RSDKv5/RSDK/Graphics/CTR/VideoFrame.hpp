@@ -18,7 +18,10 @@ namespace VideoFrame
 // 12 slots (2.3 MB): half a second ahead at 24 fps, through the intro's stretches of frames that cost more to decode
 // than they last (with 4, the picture stopped and jumped 4 times in a row around 21-23 s and at 53 s). A slot the heap
 // cannot give is left unused.
-enum { W = 400, H = 240, SLOTS = 12 };
+enum { W = 400, H = 240, SLOTS = 48 };
+// The slots in use: 12 (half a second) on an Old 3DS; all, two seconds ahead, on a New 3DS, whose decoder keeps up with the
+// pack's own 1024x512 videos but for their busiest moments (issue #49).
+int32 Count();
 
 // The slot's picture, allocated on the first call (NULL without memory).
 uint16 *Slot(int32 slot);

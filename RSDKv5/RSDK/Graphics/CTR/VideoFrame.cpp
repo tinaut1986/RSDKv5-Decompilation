@@ -414,10 +414,21 @@ uint32 VideoFrame::Version() { return sVersion; }
 void VideoFrame::WaitConversion() { EndY2R(100 * 1000000LL); }
 bool VideoFrame::ConversionDone() { return EndY2R(0); }
 
+int32 VideoFrame::Count()
+{
+    static int32 count = 0;
+    if (!count) {
+        bool isNew = false;
+        APT_CheckNew3DS(&isNew);
+        count = isNew ? (int32)SLOTS : 12;
+    }
+    return count;
+}
+
 uint32 VideoFrame::Prepare()
 {
     const u64 t0 = svcGetSystemTick();
-    for (int32 i = 0; i < SLOTS; ++i) Slot(i);
+    for (int32 i = 0; i < Count(); ++i) Slot(i);
     OpenY2R();
     return (uint32)((svcGetSystemTick() - t0) * 1000000ULL / SYSCLOCK_ARM11);
 }
