@@ -14,6 +14,18 @@
 #define PAD_ART_X 1
 #define PAD_ART_Y 396
 
+// START and SELECT (issue #50) in UI/Buttons.gif and Global/SuperButtons.gif, whose button prompts share one layout: a free
+// corner of both sheets.
+#define PAD_KEYS_X  200
+#define PAD_KEYS_Y  1
+#if PAD_ART_VITA
+#define PAD_KEYS_H  17
+#else
+#define PAD_KEYS_H  14
+#endif
+#define PAD_START_W 21
+#define PAD_SELECT_W 25
+
 #if !PAD_ART_VITA
 // The middle of the D-pad and of the face buttons (x, y, x, y) in the picture of this console's model.
 #ifdef __cplusplus

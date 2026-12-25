@@ -75,8 +75,74 @@ const short *PadArtCentres(void)
 }
 #endif
 
+// START and SELECT, which no controller of the game has (issue #50: the Switch's + and -, the PS4's OPTIONS and SHARE).
+// Made from the sheet's own pixels: the letters of the PS4's two labels (S, A, R, E, T; L and C drawn here in their
+// colours) over the button as this console has it, in the colours of the Saturn pad's: a strip's rectangle on the first
+// 3DS and 3DS XL, round on the others; the oval on the first Vita, round on the second, and larger than the 3DS's.
+static void PatchKeys(unsigned char *pixels, int width, int height)
+{
+    if (width < PAD_KEYS_X + PAD_SELECT_W || height < PAD_KEYS_Y + PAD_KEYS_H * 2 + 1 || height < 63)
+        return;
+    const unsigned char *share = pixels + 18 * width + 125; // its label: 21x6, a line of its background above and below
+    const unsigned char dark = share[0], light = share[width + 2], soft = share[width + 1];
+    const char *const words[2] = { "START", "SELECT" };
+#if PAD_ART_VITA
+    static const char *const first[]  = { "   #######   ", " ##ooooooo## ", "#ooooooooooo#", "-ooooooooooo-", " --ooooooo-- ", "   -------   " };
+    static const char *const second[] = { "   ####   ", " ##oooo## ", " #oooooo# ", "#oooooooo#", "#oooooooo#",
+                                          "-oooooooo-", "-oooooooo-", " -oooooo- ", " --oooo-- ", "   ----   " };
+    const bool isFirst = !SecondVita();
+#else
+    static const char *const first[]  = { "#############", "#ooooooooooo#", "#ooooooooooo#", "#ooooooooooo#", "-ooooooooooo-", "-------------" };
+    static const char *const second[] = { "  ###  ", " #ooo# ", "#ooooo#", "#ooooo#", "-ooooo-", " -ooo- ", "  ---  " };
+    const bool isFirst = Picture() < 2;
+#endif
+    const char *const *shape = isFirst ? first : second;
+    const int rows           = isFirst ? 6 : (int)(sizeof(second) / sizeof(second[0]));
+    const int top            = (PAD_KEYS_H - 7 - rows) / 2; // the drawing in the middle of its frame
+    // the Saturn button's light edge, face and dark edge
+    const unsigned char edge = pixels[57 * width + 88], face = pixels[58 * width + 88], shade = pixels[62 * width + 88];
+    for (int k = 0; k < 2; ++k) {
+        const int w        = k ? PAD_SELECT_W : PAD_START_W;
+        unsigned char *dst = pixels + (PAD_KEYS_Y + k * (PAD_KEYS_H + 1)) * width + PAD_KEYS_X;
+        for (int y = 0; y < PAD_KEYS_H; ++y) memset(dst + y * width, y >= top && y < top + 6 ? dark : 0, w);
+        dst += top * width;
+        for (int i = 0; words[k][i]; ++i) {
+            unsigned char *letter = dst + width + 1 + i * 4; // 3x4 pixels
+            int from              = -1;                      // its place in the sheet, on line 19
+            switch (words[k][i]) {
+                case 'S': from = 126; break;
+                case 'A': from = 134; break;
+                case 'R': from = 138; break;
+                case 'E': from = 142; break;
+                case 'T': from = 104; break; // OPTIONS
+            }
+            for (int y = 0; y < 4; ++y) {
+                if (from >= 0)
+                    memcpy(letter + y * width, pixels + (19 + y) * width + from, 3);
+                else {
+                    letter[y * width] = light;
+                    if (y == 3 || (y == 0 && words[k][i] == 'C'))
+                        letter[y * width + 1] = letter[y * width + 2] = light;
+                }
+            }
+            if (words[k][i] == 'C')
+                letter[0] = letter[3 * width] = soft;
+        }
+        const int left = (w - (int)strlen(shape[0])) / 2;
+        for (int y = 0; y < rows; ++y) {
+            for (int x = 0; shape[y][x]; ++x) {
+                const char c = shape[y][x];
+                if (c != ' ')
+                    dst[(7 + y) * width + left + x] = c == '#' ? edge : c == 'o' ? face : shade;
+            }
+        }
+    }
+}
+
 void RSDK::Port::PatchPadArt(const char *sheet, unsigned char *pixels, int width, int height)
 {
+    if (pixels && (!strcmp(sheet, "UI/Buttons.gif") || !strcmp(sheet, "Global/SuperButtons.gif")))
+        PatchKeys(pixels, width, height);
     if (!pixels || strcmp(sheet, "UI/Controllers.gif") != 0 || width < PAD_ART_X + PAD_ART_W || height < PAD_ART_Y + PAD_ART_H)
         return;
 #if PAD_ART_VITA

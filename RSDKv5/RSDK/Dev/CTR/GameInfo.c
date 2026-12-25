@@ -343,6 +343,30 @@ static void PadArtScreen(void)
 }
 
 #if PORT_TALL_SCREEN
+// The prompts of START and SELECT, in the menus (UIButtonPrompt) and in play (the HUD's, at the end of a time attack), show
+// those buttons (issue #50) and not the ones of the console the port passes for: + and -, OPTIONS and SHARE. The frames
+// point at our drawings (PadArt.cpp); every load reads the frames again, so it is told by their size.
+static void KeyPrompts(uint16 aniFrames)
+{
+#if PAD_ART_VITA
+    const int32 type = UIBUTTONPROMPT_PS4;
+#else
+    const int32 type = UIBUTTONPROMPT_SWITCH;
+#endif
+    for (int32 i = 0; i < 2; ++i) {
+        const int32 width  = i ? PAD_SELECT_W : PAD_START_W;
+        SpriteFrame *frame = RSDK.GetFrame(aniFrames, type, 4 + i);
+        if (!frame || (frame->width == width && frame->height == PAD_KEYS_H))
+            continue;
+        frame->sprX   = PAD_KEYS_X;
+        frame->sprY   = PAD_KEYS_Y + i * (PAD_KEYS_H + 1);
+        frame->width  = width;
+        frame->height = PAD_KEYS_H;
+        frame->pivotX = -(width / 2);
+        frame->pivotY = -(PAD_KEYS_H / 2);
+    }
+}
+
 void PortGame_TallScreen(void); // Dev/Vita/TallScreen.c
 #endif
 
@@ -376,6 +400,10 @@ void PortGame_Tick(void)
 #endif
     PadArtScreen();
 #if PORT_TALL_SCREEN
+    if (UIButtonPrompt && UIButtonPrompt->classID)
+        KeyPrompts(UIButtonPrompt->aniFrames);
+    if (HUD && HUD->classID)
+        KeyPrompts(HUD->superButtonFrames);
     PortGame_TallScreen(); // the scanline callbacks for screens taller than 240 lines
 #endif
     if (!UICreditsText || !UICreditsText->classID)
