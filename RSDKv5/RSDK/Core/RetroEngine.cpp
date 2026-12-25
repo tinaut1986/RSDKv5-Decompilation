@@ -15,6 +15,9 @@
 #endif
 #include "RSDK/Graphics/CTR/GpuFrame.hpp"
 
+#if RETRO_PLATFORM == RETRO_3DS && MANIA_DEV_TOOLS
+extern u64 ctrSlowT[3];
+#endif
 using namespace RSDK;
 
 #if RETRO_REV0U
@@ -232,7 +235,13 @@ int32 RSDK::RunRetroEngine(int32 argc, char *argv[])
         if (RenderDevice::CheckFPSCap()) {
             RenderDevice::UpdateFPSCap();
 
+#if RETRO_PLATFORM == RETRO_3DS && MANIA_DEV_TOOLS
+            const u64 slowAt = svcGetSystemTick();
+#endif
             AudioDevice::FrameInit();
+#if RETRO_PLATFORM == RETRO_3DS && MANIA_DEV_TOOLS
+            ctrSlowT[0] = svcGetSystemTick() - slowAt;
+#endif
 
 #if RETRO_PLATFORM == RETRO_VITA
             // SELECT's pause menu: while it is open the game stands still and the last picture shows under it
@@ -380,7 +389,13 @@ int32 RSDK::RunRetroEngine(int32 argc, char *argv[])
 #endif
 
                     // update device states and other stuff
+#if RETRO_PLATFORM == RETRO_3DS && MANIA_DEV_TOOLS
+                    const u64 slowInput = svcGetSystemTick();
+#endif
                     ProcessInputDevices();
+#if RETRO_PLATFORM == RETRO_3DS && MANIA_DEV_TOOLS
+                    ctrSlowT[1] = svcGetSystemTick() - slowInput;
+#endif
 
                     if (engine.devMenu)
                         ProcessDebugCommands();

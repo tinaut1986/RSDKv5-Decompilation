@@ -26,6 +26,10 @@
 using namespace RSDK;
 
 // The audio device's counters (CTRAudioDevice.cpp), for SITE C3D and the recorded runs.
+extern volatile u32 ctrPaceVblanks, ctrPaceRepeats, ctrPaceMaxRun;
+extern bool ctrPaceAlign;
+extern float ctrPaceOff;
+extern volatile int ctrPacePhase, ctrPacePhaseNow;
 extern volatile u64 ctrAudioMixTicks, ctrAudioDecodeTicks;
 extern volatile u32 ctrAudioUnderruns, ctrMusicStarved;
 extern int ctrAudioCore;
@@ -79,6 +83,11 @@ static bool Allowed(const char *vpath)
 }
 
 #if MANIA_DEV_TOOLS
+enum { SLOW_KEPT = 8 };
+static char sSlow[SLOW_KEPT][112];
+static unsigned sSlowCount;
+u64 ctrSlowT[3]; // audio, input, csv and log
+static bool sNoCsv;
 static float sLastFps, sLastFrameMs, sLastStageMs[DevTools::STAGE_COUNT];
 static unsigned sLastSkipped;
 
@@ -879,6 +888,10 @@ static void HandleSession(int ctrl)
                 }
                 else if (!strncmp(path, "floorfog", 8))
                     GpuRender::floorFogPercent = v < 0 ? 0 : v > 100 ? 100 : v;
+                else if (!strncmp(path, "csv", 3)) // the perf-NNNN.csv rows; not saved
+                    sNoCsv = v == 0;
+                else if (!strncmp(path, "pacealign", 9)) // the passes aligned with the refresh (UpdateFPSCap); not saved
+                    ctrPaceAlign = v != 0;
                 else if (!strncmp(path, "ufotime", 7))
                     sUfoTime = v != 0;
                 else if (!strncmp(path, "modelcheck", 10))
@@ -1268,6 +1281,25 @@ static void HandleSession(int ctrl)
                     snprintf(sRunResult, sizeof(sRunResult), "playing %u passes", sRunCount);
                     Reply(s, "200 playing %u passes of category %d list %d", sRunCount, sRunCategory, sRunListPos);
                 }
+            }
+            else if (!strcmp(sub, "PACE")) {
+                // SITE PACE [phase %]: the last seconds' pictures shown twice (see PaceThread), then from zero again
+                if (path && *path)
+                    ctrPacePhase = atoi(path);
+                const u32 v = ctrPaceVblanks, r = ctrPaceRepeats, m = ctrPaceMaxRun;
+                ctrPaceVblanks = ctrPaceRepeats = ctrPaceMaxRun = 0;
+                Reply(s, "200 vblanks %lu repeated %lu (longest %lu) phase %d%% fps %.1f game %.1f frame %.1f wait %.1f gpu %.1f off %.2f", (unsigned long)v, (unsigned long)r,
+                      (unsigned long)m, ctrPacePhaseNow, Port::Fps(), Port::GameFps(), sLastFrameMs, sLastStageMs[DevTools::STAGE_WAIT],
+                      GpuRender::GetStats().gpuDrawMs, ctrPaceOff);
+            }
+            else if (!strcmp(sub, "SLOW")) {
+                char out[SLOW_KEPT * 116];
+                int n = 0;
+                out[0] = 0;
+                const unsigned count = sSlowCount;
+                for (unsigned i = count > SLOW_KEPT ? count - SLOW_KEPT : 0; i < count; ++i)
+                    n += snprintf(out + n, sizeof(out) - n, " | %s", sSlow[i % SLOW_KEPT]);
+                Reply(s, "200 %u%s", count, out);
             }
             else if (!strcmp(sub, "TIMES")) {
                 // The frame's costs in one short line (ms; STATE's is cut by the FTP limit): logic, recording, flip
@@ -2258,13 +2290,29 @@ bool DevTools::FrameEnd()
     ++sFrames;
 
     const double toMs = 1000.0 / SYSCLOCK_ARM11;
+    // SITE SLOW: the passes over 25 ms and where the time went
+    static uint64 slowSeen[STAGE_COUNT];
+    float ms[STAGE_COUNT];
+    for (int i = 0; i < STAGE_COUNT; ++i) {
+        ms[i]       = (float)((sStageTicks[i] >= slowSeen[i] ? sStageTicks[i] - slowSeen[i] : sStageTicks[i]) * toMs);
+        slowSeen[i] = sStageTicks[i];
+    }
+    static uint32 slowPass;
+    ++slowPass;
+    if (dt * toMs > 25.0) {
+        const float known = ms[STAGE_UPDATE] + ms[STAGE_DRAW] + ms[STAGE_FLIP] + ms[STAGE_WAIT] + ms[STAGE_BOTTOM];
+        snprintf(sSlow[sSlowCount++ % SLOW_KEPT], sizeof(sSlow[0]), "p%lu tick%d %.0fms u%.0f d%.0f f%.0f w%.0f b%.0f ?%.0f au%.0f in%.0f csv%.0f", (unsigned long)slowPass,
+                 (int)(sceneInfo.minutes * 60 + sceneInfo.seconds), dt * toMs, ms[STAGE_UPDATE], ms[STAGE_DRAW], ms[STAGE_FLIP], ms[STAGE_WAIT], ms[STAGE_BOTTOM],
+                 dt * toMs - known, ctrSlowT[0] * toMs, ctrSlowT[1] * toMs, ctrSlowT[2] * toMs);
+    }
+    ctrSlowT[2] = 0;
     if (now - sSecondStart >= SYSCLOCK_ARM11) {
         const double secs = (double)(now - sSecondStart) / SYSCLOCK_ARM11;
         sLastFps          = (float)(sFrames / secs);
         sLastFrameMs      = (float)(sFrameTicksSum * toMs / sFrames);
         for (int i = 0; i < STAGE_COUNT; ++i)
             sLastStageMs[i] = (float)(sStageTicks[i] * toMs / sFrames);
-        if (sCsv) {
+        if (sCsv && !sNoCsv) {
             static unsigned second;
             fprintf(sCsv, "%u,%.2f,%.2f,%.2f", ++second, sLastFps, sLastFrameMs, sFrameTicksMax * toMs);
             for (int i = 0; i < STAGE_COUNT; ++i)
@@ -2291,6 +2339,7 @@ bool DevTools::FrameEnd()
             sLogGpu = sLogCpu = 0;
             memset(sLogWhy, 0, sizeof(sLogWhy));
         }
+        ctrSlowT[2] = svcGetSystemTick() - now;
         sLastSkipped = skipCount;
         if (!BottomUi::Ready())
             DrawStatus();
