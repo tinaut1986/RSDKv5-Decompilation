@@ -34,6 +34,9 @@ void PortGame_Immortal(int on);
 // (jumping again and again, to reach high places quickly).
 void PortGame_AirJump(int on);
 
+// EXTRAS > SPECIAL SPEED: the Special Stages' speed key (Sonic Mania Plus) works without the game's Debug Mode.
+extern int PortGame_ssSpeed;
+
 // EXTRAS > CHARACTER: called every frame with the character asked for (ID_SONIC 1 .. ID_RAY 16; 0: the game's own
 // choice, nothing done). Mania Mode only (not Encore, Time Attack or Competition, which have their own rules about
 // characters). Out of a stage it is written into globals->playerID, so the next stage starts with it; in a stage player

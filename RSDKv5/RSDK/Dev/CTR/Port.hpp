@@ -31,6 +31,7 @@ extern int achNotice;   // ACHIEVEMENTS > NOTICE: 0 off, 1 top (the game's own),
 extern bool achSound;   // ACHIEVEMENTS > SOUND: a sparkle when one unlocks
 extern bool extras;     // OPTIONS > EXTRAS: shows the EXTRAS tab (IMMORTAL, AIR JUMP, STAGES); off by default
 extern bool immortal;   // EXTRAS > IMMORTAL: player 1 kept invincible (PortGame_Immortal); saved, with EXTRAS on
+extern bool ssSpeed;    // EXTRAS > SPECIAL SPEED: X raises the Special Stages' speed level (Plus only; PortGame_ssSpeed); saved, with EXTRAS on
 extern bool airJump;    // EXTRAS > AIR JUMP: hold the 3DS Y button in the air to keep rising (PortGame_AirJump); saved, with EXTRAS on
 // EXTRAS > CHARACTER: 0 the game's own choice, 1 Sonic, 2 Tails, 3 Knuckles, 4 Mighty, 5 Ray (Plus); player 1 becomes it
 // in Mania Mode, at once in a stage (PortGame_Character); saved, with EXTRAS on

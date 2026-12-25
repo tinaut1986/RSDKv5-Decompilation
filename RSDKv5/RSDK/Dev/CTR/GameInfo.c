@@ -226,12 +226,13 @@ static void CameraAhead(void)
 
 #if MANIA_USE_PLUS
 // Special Stages: Plus left a debug key in, UFO_HUD_Update raises the speed level when Y (the 3DS's X, the Vita's
-// triangle) is pressed. It works here only with the game's own Debug Mode on;
-// otherwise the press is hidden from that Update, its only reader.
+// triangle) is pressed. It works here only with EXTRAS > SPECIAL SPEED (issue #43) or the game's own
+// Debug Mode on; otherwise the press is hidden from that Update, its only reader (issue #40: pressed without meaning to).
+int PortGame_ssSpeed = 0;
 static void Port_UFO_HUD_Update(void)
 {
     const bool32 press = ControllerInfo->keyY.press;
-    if (!(globals->medalMods & MEDAL_DEBUGMODE))
+    if (!PortGame_ssSpeed && !(globals->medalMods & MEDAL_DEBUGMODE))
         ControllerInfo->keyY.press = false;
     UFO_HUD_Update();
     ControllerInfo->keyY.press = press;
@@ -342,7 +343,6 @@ static void PadArtScreen(void)
     }
 }
 
-#if PORT_TALL_SCREEN
 // The prompts of START and SELECT, in the menus (UIButtonPrompt) and in play (the HUD's, at the end of a time attack), show
 // those buttons (issue #50) and not the ones of the console the port passes for: + and -, OPTIONS and SHARE. The frames
 // point at our drawings (PadArt.cpp); every load reads the frames again, so it is told by their size.
@@ -367,6 +367,7 @@ static void KeyPrompts(uint16 aniFrames)
     }
 }
 
+#if PORT_TALL_SCREEN
 void PortGame_TallScreen(void); // Dev/Vita/TallScreen.c
 #endif
 
@@ -399,11 +400,11 @@ void PortGame_Tick(void)
     RemoveVideoOptions();
 #endif
     PadArtScreen();
-#if PORT_TALL_SCREEN
     if (UIButtonPrompt && UIButtonPrompt->classID)
         KeyPrompts(UIButtonPrompt->aniFrames);
     if (HUD && HUD->classID)
         KeyPrompts(HUD->superButtonFrames);
+#if PORT_TALL_SCREEN
     PortGame_TallScreen(); // the scanline callbacks for screens taller than 240 lines
 #endif
     if (!UICreditsText || !UICreditsText->classID)
