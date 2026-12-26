@@ -22,6 +22,12 @@ namespace GpuFrame
 
 extern bool active;  // inside the draw lists: calls are recorded
 extern bool pending; // commands waiting for Present
+// The draw lists run only for what they do to the objects (netplay: the other player's split screen, a skipped picture):
+// nothing is recorded nor drawn.
+extern bool muted;
+// Set by the recorded sprites and rectangles whose place is on screen, whichever way they are drawn: the validDraw of a
+// netplay match, where both consoles must give an object the same onScreen (one may skip a picture, or fall back to the CPU).
+extern bool onScreen;
 
 // Vita, PIXEL PERFECT: the pause menu and its dialog draw as on a 424x240 screen (Object.cpp swaps screen 0 for them).
 // Their commands are marked `ui`: the GPU draws them on a layer of that size, scaled over the stage as the menus are.
@@ -91,6 +97,8 @@ const Stats &GetStats();
 // call is an immediate one that must land after them. `rec` is the Rec* call.
 #define GPUFRAME_REC(rec)                                                                                                                            \
     do {                                                                                                                                             \
+        if (RSDK::GpuFrame::muted)                                                                                                                   \
+            return;                                                                                                                                  \
         if (RSDK::GpuFrame::active) {                                                                                                                \
             if (RSDK::GpuFrame::rec)                                                                                                                 \
                 return;                                                                                                                              \
@@ -104,9 +112,13 @@ const Stats &GetStats();
 // have passed) sets it here. A cutscene waiting for a sprite to be on screen (EncoreIntro's ruby) hung without it.
 #define GPUFRAME_REC_V(rec, visible)                                                                                                                 \
     do {                                                                                                                                             \
+        const bool shown_ = (visible);                                                                                                               \
+        RSDK::GpuFrame::onScreen |= shown_;                                                                                                          \
+        if (RSDK::GpuFrame::muted)                                                                                                                   \
+            return;                                                                                                                                  \
         if (RSDK::GpuFrame::active) {                                                                                                                \
             if (RSDK::GpuFrame::rec) {                                                                                                               \
-                if (visible)                                                                                                                         \
+                if (shown_)                                                                                                                          \
                     validDraw = true;                                                                                                                \
                 return;                                                                                                                              \
             }                                                                                                                                        \
@@ -120,7 +132,7 @@ const Stats &GetStats();
 // off screen: recording and emitting them cost ~30 ms on the 2DS.
 #define GPUFRAME_CULL(outside)                                                                                                                       \
     do {                                                                                                                                             \
-        if (RSDK::GpuFrame::active && (outside))                                                                                                     \
+        if ((RSDK::GpuFrame::active || RSDK::GpuFrame::muted) && (outside))                                                                                                     \
             return;                                                                                                                                  \
     } while (0)
 

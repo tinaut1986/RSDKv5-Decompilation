@@ -107,7 +107,7 @@ uint8 sScissor;
 bool ScissorFor(const int16 *clip)
 {
     sScissor = 0;
-    if (clip[0] <= 0 && clip[1] <= 0 && clip[2] >= screens[0].size.x && clip[3] >= screens[0].size.y)
+    if (clip[0] <= 0 && clip[1] <= 0 && clip[2] >= screens[viewScreen].size.x && clip[3] >= screens[viewScreen].size.y)
         return true;
     for (unsigned i = 1; i < sScissorCount; ++i)
         if (!memcmp(sScissors[i], clip, sizeof(sScissors[i]))) {
@@ -1439,7 +1439,7 @@ bool EmitRoto(const Cmd &c)
         return PerBankRun(c, by0, by1, [](const Cmd &cc) { return EmitRoto(cc); });
     // A sprite crossing a clip rectangle smaller than the screen is scissored to it.
     const bool crosses = (minX < c.clip[0] && c.clip[0] > 0) || (minY < c.clip[1] && c.clip[1] > 0) ||
-                         (maxX > c.clip[2] && c.clip[2] < screens[0].size.x) || (maxY > c.clip[3] && c.clip[3] < screens[0].size.y);
+                         (maxX > c.clip[2] && c.clip[2] < screens[viewScreen].size.x) || (maxY > c.clip[3] && c.clip[3] < screens[viewScreen].size.y);
     if (crosses && !ScissorFor(c.clip))
         return Refuse(GpuRender::REASON_UNSUPPORTED, CMD_ROTO);
     int refuse;
@@ -1488,8 +1488,8 @@ bool EmitPolygon(const Cmd &c, const Vector2 *v, int32 n, const uint32 *colors, 
     const int32 cx1 = c.clip[0] << 16, cy1 = c.clip[1] << 16, cx2 = c.clip[2] << 16, cy2 = c.clip[3] << 16;
     if (maxX <= cx1 || minX >= cx2 || maxY <= cy1 || minY >= cy2)
         return true;
-    if ((minX < cx1 && c.clip[0] > 0) || (minY < cy1 && c.clip[1] > 0) || (maxX > cx2 && c.clip[2] < screens[0].size.x)
-        || (maxY > cy2 && c.clip[3] < screens[0].size.y))
+    if ((minX < cx1 && c.clip[0] > 0) || (minY < cy1 && c.clip[1] > 0) || (maxX > cx2 && c.clip[2] < screens[viewScreen].size.x)
+        || (maxY > cy2 && c.clip[3] < screens[viewScreen].size.y))
         return Refuse(GpuRender::REASON_UNSUPPORTED, colors ? CMD_BLENDED_FACE : CMD_FACE);
 
     for (int32 i = 1; i + 1 < n; i += 2) {
@@ -1562,8 +1562,8 @@ bool EmitRing(const Cmd &c, int32 x, int32 y, int32 inner, int32 outer, uint32 c
     }
     if (x + outer < c.clip[0] || x - outer >= c.clip[2] || y + outer < c.clip[1] || y - outer >= c.clip[3])
         return true;
-    if ((x - outer < c.clip[0] && c.clip[0] > 0) || (y - outer < c.clip[1] && c.clip[1] > 0) || (x + outer >= c.clip[2] && c.clip[2] < screens[0].size.x)
-        || (y + outer >= c.clip[3] && c.clip[3] < screens[0].size.y))
+    if ((x - outer < c.clip[0] && c.clip[0] > 0) || (y - outer < c.clip[1] && c.clip[1] > 0) || (x + outer >= c.clip[2] && c.clip[2] < screens[viewScreen].size.x)
+        || (y + outer >= c.clip[3] && c.clip[3] < screens[viewScreen].size.y))
         return Refuse(GpuRender::REASON_UNSUPPORTED, inner > 0 ? CMD_CIRCLE_OUTLINE : CMD_CIRCLE);
     uint8 r, g, b;
     Widen565(color, &r, &g, &b);
@@ -1949,7 +1949,7 @@ bool EmitFill(const Cmd &c)
     const uint16 rr = rgb32To16_B[(color >> 0x10) & 0xFF], gg = rgb32To16_B[(color >> 0x08) & 0xFF], bb = rgb32To16_B[(color >> 0x00) & 0xFF];
     // rgb32To16_B gives a 5-bit value for each channel (the software uses it for all three).
     const uint8 r = (uint8)((rr << 3) | (rr >> 2)), g = (uint8)((gg << 3) | (gg >> 2)), b = (uint8)((bb << 3) | (bb >> 2));
-    if (!AddQuad(TEX_SPRITE, BLEND_FILL, 0.0f, 0.0f, (float)screens[0].size.x, (float)screens[0].size.y, 4.0f, 4.0f, 4.0f, 4.0f, SPR_ATLAS_W, SPR_ATLAS_H,
+    if (!AddQuad(TEX_SPRITE, BLEND_FILL, 0.0f, 0.0f, (float)screens[viewScreen].size.x, (float)screens[viewScreen].size.y, 4.0f, 4.0f, 4.0f, 4.0f, SPR_ATLAS_W, SPR_ATLAS_H,
                  r, g, b, 255, (uint32)aR | ((uint32)aG << 8) | ((uint32)aB << 16) | (0xFFu << 24)))
         return Refuse(GpuRender::REASON_QUAD_LIMIT);
     return true;
@@ -2165,7 +2165,7 @@ bool EmitSoftLayer(const Cmd &c, TileLayer *layer, const ScanlineInfo *sl, int k
 {
     if (!sSoftData || !C3DPresent::Staging())
         return Refuse(GpuRender::REASON_UNSUPPORTED, 100 + kind);
-    const int x1 = c.clip[0] < 0 ? 0 : c.clip[0], x2 = c.clip[2] > screens[0].pitch ? screens[0].pitch : c.clip[2];
+    const int x1 = c.clip[0] < 0 ? 0 : c.clip[0], x2 = c.clip[2] > screens[viewScreen].pitch ? screens[viewScreen].pitch : c.clip[2];
     const int y1 = c.clip[1] < 0 ? 0 : c.clip[1], y2 = c.clip[3] > SCREEN_YSIZE ? SCREEN_YSIZE : c.clip[3];
     if (x1 >= x2 || y1 >= y2)
         return true;
@@ -2175,9 +2175,9 @@ bool EmitSoftLayer(const Cmd &c, TileLayer *layer, const ScanlineInfo *sl, int k
 
     // The engine's function, on screen 1, with the state the layer was recorded with.
     ScreenInfo &scr  = screens[1];
-    scr.size         = screens[0].size;
-    scr.center       = screens[0].center;
-    scr.pitch        = screens[0].pitch;
+    scr.size         = screens[viewScreen].size;
+    scr.center       = screens[viewScreen].center;
+    scr.pitch        = screens[viewScreen].pitch;
     scr.position.x   = c.pos[0];
     scr.position.y   = c.pos[1];
     scr.clipBound_X1 = x1, scr.clipBound_Y1 = y1, scr.clipBound_X2 = x2, scr.clipBound_Y2 = y2;
@@ -3537,7 +3537,7 @@ bool EmitDeformed(const Cmd &c, const ScanlineInfo *sl)
         return true;
     const RotoSrc src = { NULL, &g };
     bool handled;
-    if (!EmitRotoTex(src, w, h, sl + (y1 - c.clip[1]), 0, screens[0].pitch, y1, y2, 0.0f, &handled, blend, 0x00FFFFFFu | ((uint32)a << 24)))
+    if (!EmitRotoTex(src, w, h, sl + (y1 - c.clip[1]), 0, screens[viewScreen].pitch, y1, y2, 0.0f, &handled, blend, 0x00FFFFFFu | ((uint32)a << 24)))
         return false;
     return handled ? true : Refuse(GpuRender::REASON_UNSUPPORTED, c.type);
 }
@@ -3817,7 +3817,7 @@ void UploadStrips()
 
 bool EmitLayerRotozoom(const Cmd &c, TileLayer *layer, const ScanlineInfo *sl)
 {
-    const int x1 = c.clip[0] < 0 ? 0 : c.clip[0], x2 = c.clip[2] > screens[0].pitch ? screens[0].pitch : c.clip[2];
+    const int x1 = c.clip[0] < 0 ? 0 : c.clip[0], x2 = c.clip[2] > screens[viewScreen].pitch ? screens[viewScreen].pitch : c.clip[2];
     const int y1 = c.clip[1] < 0 ? 0 : c.clip[1], y2 = c.clip[3] > SCREEN_YSIZE ? SCREEN_YSIZE : c.clip[3];
     if (x1 >= x2 || y1 >= y2)
         return true;
@@ -4120,7 +4120,7 @@ template <typename Depth> bool EmitWave(TileLayer *layer, const ScanlineInfo *sl
     };
     static Run runs[SCREEN_YSIZE];
     static int16 shift[SCREEN_YSIZE]; // each line's x from its run's
-    const int width = TILE_SIZE * layer->xsize, pitch = screens[0].pitch;
+    const int width = TILE_SIZE * layer->xsize, pitch = screens[viewScreen].pitch;
     const unsigned columns = (unsigned)pitch / TILE_SIZE + 1;
     const int8 keepDepth   = sDepth;
     unsigned count = 0;
@@ -4217,7 +4217,7 @@ bool EmitLayerHScroll(const Cmd &c, TileLayer *layer, const ScanlineInfo *sl)
         return PerBankRun(c, y1, y2, [&](const Cmd &cc) { return EmitLayerHScroll(cc, layer, sl + (cc.clip[1] - y1)); });
     // screens[0], not currentScreen: the draw loop has moved that on to screen 1 (never set up on the 3DS, pitch 0,
     // which left every tile run empty).
-    const int pitch = screens[0].pitch;
+    const int pitch = screens[viewScreen].pitch;
     // Stereo: each band of lines takes the depth of its own scroll info's horizontal parallax (a background's clouds,
     // mountains and water at their own distances), not one depth for the whole layer.
     const int pixelHeight = TILE_SIZE * layer->ysize;
@@ -4636,7 +4636,7 @@ static int8 CmdDepth(const Cmd &c, unsigned index)
     if (c.type == CMD_RECT) {
         const bool sr = c.p[7] != 0;
         const int w = sr ? c.p[2] : FROM_FIXED(c.p[2]), h = sr ? c.p[3] : FROM_FIXED(c.p[3]);
-        const int x = sr ? c.p[0] : FROM_FIXED(c.p[0]) - screens[0].position.x;
+        const int x = sr ? c.p[0] : FROM_FIXED(c.p[0]) - screens[viewScreen].position.x;
         if (w >= 400 && h >= SCREEN_YSIZE && x <= 0)
             return 0;
     }

@@ -34,6 +34,7 @@ public:
   static bool CheckFPSCap();
   static void UpdateFPSCap();
   static bool CheckForFrameSkip();
+    static void HoldPass(uint64 ticks);
 
   static void GetWindowSize(int32* width, int32* height);
 

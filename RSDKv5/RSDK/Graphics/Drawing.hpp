@@ -271,6 +271,8 @@ extern GFXSurface gfxSurface[SURFACE_COUNT];
 extern float dpi;
 extern int32 cameraCount;
 extern ScreenInfo screens[SCREEN_COUNT];
+// The one of a split screen this console shows (netplay: each player's own; 0 otherwise)
+extern int32 viewScreen;
 extern CameraInfo cameras[CAMERA_COUNT];
 extern ScreenInfo *currentScreen;
 

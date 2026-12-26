@@ -171,6 +171,7 @@ GFXSurface RSDK::gfxSurface[SURFACE_COUNT];
 float RSDK::dpi         = 1;
 int32 RSDK::cameraCount = 0;
 ScreenInfo RSDK::screens[SCREEN_COUNT];
+int32 RSDK::viewScreen = 0;
 CameraInfo RSDK::cameras[CAMERA_COUNT];
 ScreenInfo *RSDK::currentScreen = NULL;
 

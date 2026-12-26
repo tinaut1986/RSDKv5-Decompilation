@@ -664,6 +664,12 @@ static void FinishVideo()
 // the next ones late), a thread decodes and converts a few frames ahead (VideoQueue) and the main thread puts each
 // on the screen at its time; a frame the decoder finishes after its time is not converted, so a slow stretch costs
 // pictures, not sync.
+void RSDK::StopVideo()
+{
+    if (sceneInfo.state == ENGINESTATE_VIDEOPLAYBACK)
+        FinishVideo();
+}
+
 void RSDK::ProcessVideo()
 {
     VideoQueue &q   = videoQueue;

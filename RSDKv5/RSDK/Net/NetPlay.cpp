@@ -1,0 +1,768 @@
+#include "RSDK/Core/RetroEngine.hpp"
+#include "RSDK/Net/NetPlay.hpp"
+
+#if RETRO_NETPLAY
+
+#include <3ds.h>
+#include <stdio.h>
+#include <string.h>
+
+#include "RSDK/Dev/CTR/BottomUi.hpp"
+#include "RSDK/Dev/CTR/DevTools.hpp"
+#include "RSDK/Dev/CTR/GameInfo.h"
+#include "RSDK/Dev/CTR/Port.hpp"
+#include "RSDK/Dev/CTR/PortVersion.h"
+
+#ifndef NETPLAY_TURN
+#define NETPLAY_TURN ""
+#endif
+
+using namespace RSDK;
+using namespace RSDK::NetPlay;
+
+// Dev/CTR/NetUds.cpp: the 3DS's local wireless
+namespace NetLink
+{
+bool HostUds(Connector &c);
+bool JoinUds(Connector &c);
+} // namespace NetLink
+
+const char *const NetPlay::kZoneName[ZONES] = { "GREEN HILL",  "CHEMICAL PLANT", "STUDIOPOLIS", "FLYING BATTERY", "PRESS GARDEN",     "STARDUST SPEEDWAY",
+                                                "HYDROCITY",   "MIRAGE SALOON",  "OIL OCEAN",   "LAVA REEF",      "METALLIC MADNESS", "TITANIC MONARCH" };
+
+namespace
+{
+
+enum { CHARACTERS = 5, RESYNC_MAX = 4 };
+
+Phase sPhase = OFF;
+Way sWay;
+bool sHost;
+const char *sStatus = "";
+
+char sServer[SERVER_MAX + 1];
+bool sUseServer;
+const char kServerFile[] = "sdmc:/3ds/Sonic Mania 3DS/netplay-server.txt"; // the address, then "server" or "p2p"
+
+NetLink::Connector sConn;
+Thread sThread;
+volatile bool sThreadDone, sThreadOk;
+NetLink::Transport *sLink;
+NetLink::Session sSession;
+
+Choice sPick = { NetLink::MODE_VERSUS, 0, 0, 0 };
+int sCharacter;
+int sWins[2];
+MatchResult sResult;
+
+// The match
+bool sPlaying, sStartHeld;
+bool sFed; // this pass's own keys are taken: Gate may be asked again before it runs
+NetLink::MatchConfig sCfg;
+NetLink::MatchConfig sHeld; // a start both sides agreed on (sStartHeld), until this console can
+int sResyncs;
+uint16 sKeys[2];
+u64 sWaitSince;
+int32 sKeepPlus, sKeepNoSave;
+bool32 sKeepConfirm, sKeepXY;
+
+uint32 NowMs() { return (uint32)(svcGetSystemTick() / (SYSCLOCK_ARM11 / 1000)); }
+
+uint32 Fnv(uint32 h, const void *data, size_t words)
+{
+    const uint32 *p = (const uint32 *)data;
+    for (size_t i = 0; i < words; ++i) h = (h ^ p[i]) * 16777619u;
+    return h;
+}
+
+void Identify(NetLink::Identity *id)
+{
+    memset(id, 0, sizeof(*id));
+    String name;
+    memset(&name, 0, sizeof(name));
+    SKU::userStorage->GetUsername(&name);
+    int n = 0;
+    for (; n < name.length && n < NetLink::NAME_MAX; ++n) id->name[n] = (char)name.chars[n];
+    if (!n)
+        strcpy(id->name, "PLAYER");
+    // A development build's version says little: two of them only play together when their code is the same
+    static uint32 code;
+    if (strstr(PORT_VERSION, "dev") && !code) {
+        MemInfo mem;
+        PageInfo page;
+        code = 1;
+        if (R_SUCCEEDED(svcQueryMemory(&mem, &page, (u32)&Identify)))
+            code = Fnv(2166136261u, (const void *)mem.base_addr, mem.size / 4);
+    }
+    if (code)
+        snprintf(id->version, sizeof(id->version), "%.24s %08lx", PORT_VERSION, (unsigned long)code);
+    else
+        snprintf(id->version, sizeof(id->version), "%.40s", PORT_VERSION);
+    static uint32 data;
+    if (!data) {
+        data = 2166136261u;
+        for (int32 i = 0; i < dataFileListCount; ++i) {
+            data = Fnv(data, dataFileList[i].hash, 4);
+            data = Fnv(data, &dataFileList[i].size, 1);
+        }
+        data |= 1;
+    }
+    id->dataHash = data;
+    id->plus     = Port::plus && Port::DataHasPlus();
+}
+
+void ConnectThread(void *)
+{
+    bool ok = false;
+    switch (sWay) {
+        case WAY_WIRELESS: ok = sHost ? NetLink::HostUds(sConn) : NetLink::JoinUds(sConn); break;
+        case WAY_WIFI: ok = sHost ? NetLink::HostLan(sConn) : NetLink::JoinLan(sConn); break;
+        default: ok = NetPlay::UseServer() ? NetLink::Server(sConn, sHost) : NetLink::Internet(sConn, sHost); break;
+    }
+    sThreadOk = ok;
+    __sync_synchronize();
+    sThreadDone = true;
+}
+
+void Connect(Way way, bool host, const char *code)
+{
+    if (sPhase != OFF && sPhase != FAILED)
+        return;
+    memset(&sConn, 0, sizeof(sConn));
+    sConn.chosen = -1;
+    sConn.status = "PLEASE WAIT";
+    sWay         = way;
+    sHost        = host;
+    sPhase       = FAILED;
+    sResult      = {};
+    sWins[0] = sWins[1] = 0;
+    NetLink::Identity me;
+    Identify(&me);
+    strcpy(sConn.name, me.name);
+    if (way == WAY_WIRELESS) {
+#if MANIA_DEV_TOOLS
+        DevTools::SetFtp(false); // the wireless chip leaves the access point
+#endif
+    }
+    else {
+        if (!Port::NetAcquire()) {
+            sStatus = "NO NETWORK SERVICE";
+            return;
+        }
+        if (!Port::WifiConnected()) {
+            sStatus = "NOT CONNECTED TO WI-FI";
+            Port::NetRelease();
+            return;
+        }
+        if (host && way == WAY_INTERNET)
+            NetLink::MakeCode(sConn.code);
+        else if (code)
+            snprintf(sConn.code, sizeof(sConn.code), "%s", code);
+        if (way == WAY_INTERNET)
+            strcpy(sConn.relay, sServer);
+        // A TURN account, for the routers that let nobody through: the player's own, else the one this build was made with
+        if (way == WAY_INTERNET) {
+            snprintf(sConn.turn, sizeof(sConn.turn), "%s", NETPLAY_TURN);
+            if (FILE *f = fopen("sdmc:/3ds/Sonic Mania 3DS/netplay-turn.txt", "r")) {
+                char where[80], user[64], pass[64];
+                if (fscanf(f, "%79s %63s %63s", where, user, pass) == 3 && strlen(where) + strlen(user) + strlen(pass) + 3 < sizeof(sConn.turn))
+                    snprintf(sConn.turn, sizeof(sConn.turn), "%s %s %s", where, user, pass);
+                fclose(f);
+            }
+        }
+    }
+    sThreadDone = sThreadOk = false;
+    s32 prio                = 0x30;
+    svcGetThreadPriority(&prio, CUR_THREAD_HANDLE);
+    sThread = threadCreate(ConnectThread, NULL, 32 * 1024, prio + 1 < 0x3F ? prio + 1 : 0x3F, 0, false);
+    if (!sThread) {
+        sStatus = "NOT ENOUGH MEMORY";
+        if (way != WAY_WIRELESS)
+            Port::NetRelease();
+        return;
+    }
+    sPhase = CONNECTING;
+    DEV_LOG("netplay: %s, way %d", host ? "host" : "join", (int)way);
+}
+
+void Unlink()
+{
+    sStartHeld = false;
+    sSession.Close();
+    if (sLink) {
+        delete sLink;
+        sLink = NULL;
+        if (sWay != WAY_WIRELESS)
+            Port::NetRelease();
+        aptSetSleepAllowed(true);
+    }
+}
+
+void PullStart()
+{
+    if (sSession.TakeStart(&sHeld))
+        sStartHeld = true;
+}
+
+// The game goes back to the title screen with its own variables, whatever the match was doing.
+void MatchOver(bool finished)
+{
+    if (!sPlaying)
+        return;
+    sResult          = {};
+    sResult.valid    = true;
+    sResult.finished = finished;
+    sResult.mode     = sCfg.mode;
+    if (finished && sCfg.mode == NetLink::MODE_VERSUS) {
+        PortNetResult r;
+        PortGame_NetResult(&r);
+        sResult.winner = r.winner;
+        for (int p = 0; p < 2; ++p) {
+            sResult.p[p] = { r.finished[p] != 0, r.minutes[p], r.seconds[p], r.centis[p], r.rings[p], r.score[p] };
+            if (r.winner == (1 << p))
+                ++sWins[p];
+        }
+    }
+    DEV_LOG("netplay: match over (%s) after %lu passes, delay %d, ping %d, %lu waits", finished ? "finished" : "left",
+            (unsigned long)sSession.Tick(), sSession.Delay(), sSession.RttMs(), (unsigned long)sSession.stats.waits);
+    sSession.EndMatch(!finished);
+    // A restart of this match, or one asked for in it, dies with it; the next match, which the host has begun already, does not
+    PullStart();
+    if (!sStartHeld || sHeld.resync) {
+        sSession.CancelStart();
+        sStartHeld = false;
+    }
+    sPlaying           = false;
+    PortGame_netMatch  = 0;
+    PortGame_netPlayer = 0;
+    sWaitSince         = 0;
+
+    SKU::userCore->values[0]       = sKeepPlus;
+    SKU::userStorage->noSaveActive = sKeepNoSave;
+    engine.confirmFlip             = sKeepConfirm;
+    engine.XYFlip                  = sKeepXY;
+    PortGame_NetRestore();
+    for (int32 i = 1; i < PLAYER_COUNT; ++i) inputSlots[i] = INPUT_AUTOASSIGN, inputSlotDevices[i] = NULL;
+    memset(controller, 0, sizeof(controller));
+    for (int32 c = 0; c < CHANNEL_COUNT; ++c) StopChannel(c);
+    videoSettings.screenCount = 1;
+    viewScreen                = 0;
+    ForceHardReset(true);
+    SetScene("Presentation", "Title Screen");
+    sceneInfo.state = ENGINESTATE_LOAD;
+    Port::tab       = 6; // BottomUi's TAB_ONLINE: the result and the next match
+}
+
+// A save asked for in the last pass is written by the next one, straight from the game's variables: not before that.
+bool StorageBusy() { return ((SKU::DummyUserStorage *)SKU::userStorage)->fileList.Count() > 0; }
+
+bool BeginMatch(const NetLink::MatchConfig &cfg)
+{
+    if (!sPlaying) {
+        if (!PortGame_NetBackup()) {
+            sStatus = "NOT ENOUGH MEMORY";
+            return false;
+        }
+        sKeepPlus    = SKU::userCore->values[0];
+        sKeepNoSave  = SKU::userStorage->noSaveActive;
+        sKeepConfirm = engine.confirmFlip;
+        sKeepXY      = engine.XYFlip;
+        sResyncs     = 0;
+    }
+    sCfg = cfg;
+    if (sceneInfo.state == ENGINESTATE_VIDEOPLAYBACK)
+        StopVideo();
+    else if (sceneInfo.state == ENGINESTATE_SHOWIMAGE)
+        videoSettings.dimMax = 1.0;
+    for (int32 c = 0; c < CHANNEL_COUNT; ++c) StopChannel(c);
+
+    // Nothing is saved during a match (the game is told so), both consoles have the same content and the same buttons
+    SKU::userCore->values[0]       = cfg.plus;
+    SKU::userStorage->noSaveActive = true;
+    engine.confirmFlip = engine.XYFlip = true;
+
+    PortNetStart s;
+    memset(&s, 0, sizeof(s));
+    s.versus       = cfg.mode == NetLink::MODE_VERSUS;
+    s.character[0] = cfg.character[0];
+    s.character[1] = cfg.character[1];
+    s.items        = cfg.itemMode;
+    s.zone         = cfg.zone;
+    s.act          = cfg.act;
+    s.plus         = cfg.plus;
+    InputDevice *const pad = inputDeviceCount > 0 ? inputDeviceList[0] : NULL; // the console's buttons: the same ID on every one
+    s.input                = pad ? pad->id : 1;
+    s.lives        = cfg.lives;
+    s.continues    = cfg.continues;
+    s.score        = cfg.score;
+    s.emeralds     = cfg.emeralds;
+    s.nextSpecial  = cfg.nextSpecial;
+    s.storedStage  = cfg.storedStage;
+    PortGame_NetBegin(&s);
+    PortGame_netTime  = (cfg.seed & 0x3FFFFFFF) + 1;
+    PortGame_netMatch = 1;
+    PortGame_netPlayer = s.versus ? sSession.Player() : 0;
+
+    // What the engine keeps from one scene to the next
+    // Versus: a pad in both slots (one missing opens the pause menu). Co-op: the second slot on "auto", as in one player:
+    // the sidekick's Player_Create puts it there, and that would take the only pad there is away from player 1.
+    for (int32 i = 0; i < PLAYER_COUNT; ++i) {
+        const bool given    = i == 0 || (i == 1 && s.versus);
+        inputSlots[i]       = given ? (int32)s.input : i == 1 ? (int32)INPUT_AUTOASSIGN : (int32)INPUT_NONE;
+        inputSlotDevices[i] = given ? pad : NULL;
+    }
+    if (pad)
+        pad->isAssigned = true;
+    memset(controller, 0, sizeof(controller));
+    memset(stickL, 0, sizeof(stickL));
+#if RETRO_REV02
+    memset(stickR, 0, sizeof(stickR));
+    memset(triggerL, 0, sizeof(triggerL));
+    memset(triggerR, 0, sizeof(triggerR));
+#endif
+    for (int32 i = 0; i < SCREEN_COUNT; ++i) {
+        SetScreenSize((uint8)i, 400, 240);
+        screens[i].position.x = screens[i].position.y = 0;
+    }
+    videoSettings.screenCount = 1; // the stage asks for two (Zone_StageLoad)
+    viewScreen                = 0;
+    engine.gameSpeed          = 1;
+    engine.frameStep          = false;
+    sceneInfo.debugMode       = false;
+    sceneInfo.timeEnabled     = false;
+    sceneInfo.activeCategory  = cfg.category;
+    sceneInfo.listPos         = cfg.listPos;
+    sceneInfo.state           = ENGINESTATE_LOAD;
+    ForceHardReset(true);
+    SetRandSeed((int32)cfg.seed);
+
+    sSession.BeginMatch(NowMs());
+    sKeys[0] = sKeys[1] = 0;
+    sWaitSince          = 0;
+    sFed                = false;
+    sPlaying            = true;
+    DEV_LOG("netplay: match, mode %d, scene %d/%d, characters %d %d, seed %08lx, delay %d, ping %d%s", cfg.mode, cfg.category, cfg.listPos,
+            cfg.character[0], cfg.character[1], (unsigned long)cfg.seed, sSession.Delay(), sSession.RttMs(), cfg.resync ? ", again" : "");
+    return true;
+}
+
+const char *ErrorText(NetLink::Error e)
+{
+    switch (e) {
+        case NetLink::ERR_LEFT: return "THE OTHER PLAYER LEFT";
+        case NetLink::ERR_VERSION: return "THE CONSOLES HAVE DIFFERENT VERSIONS OF THE PORT";
+        case NetLink::ERR_DATA: return "THE CONSOLES HAVE DIFFERENT GAME DATA (DATA.RSDK)";
+        default: return "THE CONNECTION WAS LOST";
+    }
+}
+
+NetLink::MatchConfig Config(bool resync)
+{
+    NetLink::MatchConfig c;
+    memset(&c, 0, sizeof(c));
+    if (resync) {
+        c = sCfg;
+        if (c.mode == NetLink::MODE_COOP) { // the act they are in, with what they had
+            PortNetStart now;
+            memset(&now, 0, sizeof(now));
+            PortGame_NetProgress(&now);
+            c.category  = sceneInfo.activeCategory;
+            c.listPos   = sceneInfo.listPos;
+            c.lives     = (uint8)now.lives;
+            c.continues = (uint8)now.continues;
+            c.score     = now.score;
+            c.emeralds  = (uint8)now.emeralds;
+            c.nextSpecial = (uint8)now.nextSpecial;
+            c.storedStage = (uint16)now.storedStage;
+        }
+    }
+    else {
+        c.mode         = (uint8)sPick.mode;
+        c.character[0] = (uint8)(1 << sCharacter);
+        c.character[1] = sSession.PeerCharacter();
+        c.itemMode     = (uint8)sPick.items;
+        c.plus         = PlusHere();
+        c.zone         = (uint8)sPick.zone;
+        c.act          = (uint8)sPick.act;
+        c.lives        = 3;
+        for (int32 i = 0; i < sceneInfo.categoryCount; ++i)
+            if (!strcmp(sceneInfo.listCategory[i].name, "Mania Mode")) {
+                c.category = (uint8)i;
+                c.listPos  = (uint16)(sceneInfo.listCategory[i].sceneOffsetStart
+                                     + PortGame_ZoneListPos(sPick.zone, sPick.act, c.mode == NetLink::MODE_COOP && c.character[0] == 4));
+            }
+        const uint8 last = c.plus ? 16 : 4; // Mighty and Ray: Plus only
+        for (uint8 &id : c.character)
+            if (!id || id > last || (id & (id - 1)))
+                id = 1;
+    }
+    c.resync = resync;
+    const u64 t = svcGetSystemTick() ^ osGetTime();
+    c.seed      = (uint32)(t ^ t >> 32) * 2654435761u;
+    return c;
+}
+
+// Everything that would show a difference: where every object is, how it moves, and the random numbers' state. The
+// music's objects follow what is heard, which is each console's own.
+uint32 StateHash()
+{
+    static uint32 musicHash[4];
+    static bool hashed;
+    if (!hashed) {
+        GEN_HASH_MD5("Music", musicHash);
+        hashed = true;
+    }
+    int32 music = -1;
+    for (int32 i = 0; i < sceneInfo.classCount; ++i)
+        if (HASH_MATCH_MD5(objectClassList[stageObjectIDs[i]].hash, musicHash))
+            music = i;
+    uint32 h = (2166136261u ^ randSeed) * 16777619u;
+    h        = (h ^ (sceneInfo.listPos | (uint32)sceneInfo.state << 16)) * 16777619u;
+    for (int32 e = 0; e < ENTITY_COUNT; ++e) {
+        const EntityBase &o = objectEntityList[e];
+        if (!o.classID || o.classID == music)
+            continue;
+        const uint32 w[6] = { (uint32)e << 16 | o.classID, (uint32)o.position.x, (uint32)o.position.y, (uint32)o.velocity.x, (uint32)o.velocity.y,
+                              (uint32)o.groundVel };
+        h = Fnv(h, w, 6);
+    }
+    return h;
+}
+
+uint16 HeldKeys()
+{
+    // The port's own buttons (Input/CTR/CTRInputDevice.cpp), in ControllerKeys' order
+    static const u32 map[12] = { KEY_UP, KEY_DOWN, KEY_LEFT, KEY_RIGHT, KEY_B, KEY_A, 0, KEY_Y, KEY_X, 0, KEY_START, KEY_SELECT };
+    u32 held                 = hidKeysHeld();
+#if MANIA_DEV_TOOLS
+    held |= DevTools::injectKeys;
+#endif
+    uint16 out = 0;
+    for (int i = 0; i < 12; ++i)
+        if (held & map[i])
+            out |= 1 << i;
+    return out;
+}
+
+// The connection ended by itself (or by the other player) while this side wanted it
+void Dropped()
+{
+    sStatus = ErrorText(sSession.GetError());
+    DEV_LOG("netplay: %s", sStatus);
+    MatchOver(false);
+    Unlink();
+    sPhase = FAILED;
+}
+
+} // namespace
+
+// ---------------------------------------------------------------- the bottom screen
+
+void NetPlay::Init()
+{
+    PortGame_NetBoot();
+    if (FILE *f = fopen(kServerFile, "r")) {
+        char way[8] = "";
+        if (fscanf(f, "%63s %7s", sServer, way) < 1)
+            sServer[0] = 0;
+        fclose(f);
+        if (!strcmp(sServer, "-")) // none
+            sServer[0] = 0;
+        sUseServer = strcmp(way, "p2p") != 0; // a line written by hand on a PC: the address alone will do
+    }
+}
+
+static void SaveServer()
+{
+    if (FILE *f = fopen(kServerFile, "w")) {
+        fprintf(f, "%s\n%s\n", sServer[0] ? sServer : "-", sUseServer ? "server" : "p2p");
+        fclose(f);
+    }
+}
+
+const char *NetPlay::Server() { return sServer; }
+bool NetPlay::ServerMissing() { return sConn.noServer; }
+bool NetPlay::UseServer() { return sUseServer && sServer[0]; }
+void NetPlay::SetServer(const char *address)
+{
+    snprintf(sServer, sizeof(sServer), "%s", address);
+    sUseServer = sServer[0] != 0;
+    SaveServer();
+}
+void NetPlay::SetUseServer(bool on)
+{
+    sUseServer = on && sServer[0];
+    SaveServer();
+}
+
+Phase NetPlay::GetPhase() { return sPlaying ? PLAYING : sPhase; }
+const char *NetPlay::Status() { return sPhase == CONNECTING && !sLink ? sConn.status : sStatus; }
+Way NetPlay::GetWay() { return sWay; }
+bool NetPlay::IsHost() { return sHost; }
+const char *NetPlay::Code() { return sConn.code; }
+int NetPlay::Router() { return sConn.router; }
+const char *NetPlay::Address() { return sConn.address; }
+int NetPlay::FoundCount() { return sConn.foundCount; }
+const char *NetPlay::FoundName(int i) { return sConn.found[i].name; }
+int NetPlay::Chosen() { return sConn.chosen; }
+const char *NetPlay::PeerName() { return sSession.Peer().name; }
+int NetPlay::PingMs() { return sSession.RttMs(); }
+int NetPlay::InputDelay() { return sSession.Delay(); }
+int NetPlay::Wins(int p) { return sWins[p & 1]; }
+const MatchResult &NetPlay::LastResult() { return sResult; }
+Choice &NetPlay::Pick() { return sPick; }
+bool NetPlay::PlusHere() { return Port::plus && Port::PlusApplied() && sSession.Peer().plus; }
+bool NetPlay::Starting() { return sSession.StartPending() || sStartHeld; }
+
+Choice NetPlay::HostPick()
+{
+    if (sHost)
+        return sPick;
+    const NetLink::MatchConfig &p = sSession.PeerPreview();
+    Choice c                      = { p.mode, p.zone < ZONES ? p.zone : 0, p.act & 1, p.itemMode < 3 ? p.itemMode : 0 };
+    return c;
+}
+
+int NetPlay::Character(int player)
+{
+    if (player == (sHost ? 0 : 1))
+        return sCharacter;
+    const int id = sSession.PeerCharacter();
+    for (int i = 0; i < CHARACTERS; ++i)
+        if (id == 1 << i)
+            return i;
+    return 0;
+}
+
+void NetPlay::NextCharacter() { sCharacter = (sCharacter + 1) % (PlusHere() ? (int)CHARACTERS : 3); }
+
+unsigned NetPlay::WaitingMs() { return sPlaying && sWaitSince ? (unsigned)((svcGetSystemTick() - sWaitSince) / (SYSCLOCK_ARM11 / 1000)) : 0; }
+
+void NetPlay::Host(Way way) { Connect(way, true, NULL); }
+void NetPlay::Join(Way way, const char *code) { Connect(way, false, code); }
+void NetPlay::ChooseFound(int i)
+{
+    if (sConn.chosen < 0 && i >= 0 && i < sConn.foundCount)
+        sConn.chosen = i;
+}
+
+void NetPlay::Leave()
+{
+    if (sThread) {
+        sConn.cancel = true; // FrameEnd puts it away once the thread is through
+        return;
+    }
+    MatchOver(false);
+    Unlink();
+    sPhase = OFF;
+}
+
+void NetPlay::StartMatch()
+{
+    if (sHost && sPhase == LOBBY && !sPlaying && !Starting())
+        sSession.RequestStart(Config(false), NowMs());
+}
+
+void NetPlay::LeaveMatch() { MatchOver(false); }
+
+void NetPlay::Shutdown()
+{
+    if (sThread) {
+        sConn.cancel = true;
+        threadJoin(sThread, 10000000000ULL);
+        sThread = NULL;
+    }
+    Unlink();
+    sPhase = OFF;
+}
+
+void NetPlay::Describe(char *out, unsigned cap)
+{
+    static const char *const kPhase[] = { "off", "connecting", "lobby", "playing", "failed" };
+    snprintf(out, cap, "%s, way %d, %s, \"%s\" code %s peer %s ping %d delay %d spare %d pass %lu waits %lu waiting %u ms resyncs %d%s", kPhase[GetPhase()], (int)sWay,
+             sHost ? "host" : "guest", Status(), sConn.code[0] ? sConn.code : "-", sSession.Peer().name[0] ? sSession.Peer().name : "-", PingMs(),
+             InputDelay(), sSession.Spare(), (unsigned long)sSession.Tick(), (unsigned long)sSession.stats.waits, WaitingMs(), sResyncs,
+             sSession.Desynced() ? " OUT OF STEP" : "");
+}
+
+// ---------------------------------------------------------------- the engine
+
+bool NetPlay::Playing() { return sPlaying; }
+
+int NetPlay::ViewScreen(int screenCount) { return sPlaying && screenCount > 1 ? sSession.Player() : 0; }
+
+bool NetPlay::Gate()
+{
+    if (!sPlaying)
+        return true;
+    hidScanInput(); // ProcessInput does not in a match (FillControllers)
+    const u64 from = svcGetSystemTick();
+    for (;;) {
+        sSession.Poll(NowMs());
+        if (sSession.GetState() == NetLink::CLOSED) {
+            Dropped();
+            return true; // on to the title screen
+        }
+        if (sSession.PeerAborted()) {
+            sStatus = "THE OTHER PLAYER LEFT THE MATCH";
+            MatchOver(false);
+            return true;
+        }
+        if (!sFed)
+            sSession.Feed(HeldKeys(), NowMs());
+        sFed = true;
+        if (sSession.Ready())
+            break;
+        const u64 waited = svcGetSystemTick() - from;
+        if (!sWaitSince)
+            sWaitSince = from;
+        if (waited > SYSCLOCK_ARM11 / 250) // 4 ms
+            sSession.NoteWait(WaitingMs());
+        if (waited > SYSCLOCK_ARM11 / 20) // the system and the bottom screen get their turn
+            return false;
+        svcSleepThread(500000);
+    }
+    sWaitSince = 0;
+    sSession.Take(sKeys);
+    sFed = false;
+    PortGame_netTime = (sCfg.seed & 0x3FFFFFFF) + 1 + sSession.Tick() / 60;
+    if (sSession.ShouldYield())
+        RenderDevice::HoldPass(SYSCLOCK_ARM11 / 120);
+    return true;
+}
+
+void NetPlay::FillControllers()
+{
+    for (int c = 0; c <= CONT_P2; ++c) {
+        const uint16 k     = c == CONT_ANY ? sKeys[0] | sKeys[1] : sKeys[c - 1];
+        InputState *to[12] = { &controller[c].keyUp, &controller[c].keyDown, &controller[c].keyLeft, &controller[c].keyRight,
+                               &controller[c].keyA,  &controller[c].keyB,    &controller[c].keyC,    &controller[c].keyX,
+                               &controller[c].keyY,  &controller[c].keyZ,    &controller[c].keyStart, &controller[c].keySelect };
+        for (int i = 0; i < 12; ++i) to[i]->press = (k >> i) & 1;
+    }
+}
+
+void NetPlay::AfterPass()
+{
+    if (!sPlaying)
+        return;
+    const uint32 tick = sSession.Tick();
+    if (tick % NetLink::Session::CHECK_EVERY == 0)
+        sSession.SetCheck(tick, StateHash());
+#if MANIA_DEV_TOOLS
+    if (tick % 600 == 0) { // how the link does, every ten seconds or so
+        static u64 last;
+        const u64 now = svcGetSystemTick();
+        DEV_LOG("netplay: pass %lu, %.1f passes/s, %.1f fps, ping %d ms, delay %d, spare %d, waits %lu, packets %lu out %lu in", (unsigned long)tick,
+                last ? 600.0 * SYSCLOCK_ARM11 / (double)(now - last) : 0.0, Port::Fps(), sSession.RttMs(), sSession.Delay(), sSession.Spare(),
+                (unsigned long)sSession.stats.waits, (unsigned long)sSession.stats.sent, (unsigned long)sSession.stats.received);
+        last = now;
+    }
+#endif
+    // The end: the game leaves for its menus, the credits or a video, the same pass on both consoles
+    const SceneListEntry &scene = sceneInfo.listData[sceneInfo.listPos];
+    bool over = sceneInfo.state == ENGINESTATE_VIDEOPLAYBACK || sceneInfo.state == ENGINESTATE_SHOWIMAGE || sceneInfo.state == ENGINESTATE_DEVMENU;
+    if (over && sceneInfo.state == ENGINESTATE_VIDEOPLAYBACK)
+        StopVideo();
+    if (sceneInfo.state == ENGINESTATE_LOAD && !strcmp(sceneInfo.listCategory[sceneInfo.activeCategory].name, "Presentation")
+        && strcmp(scene.name, "Continue") && strcmp(scene.folder, "Continue"))
+        over = true;
+    if (over)
+        MatchOver(true);
+}
+
+void NetPlay::KeepAlive()
+{
+    static uint32 last;
+    const uint32 now = NowMs();
+    if (!sLink || now - last < 50)
+        return;
+    last = now;
+    sSession.Poll(now);
+}
+
+void NetPlay::FrameEnd()
+{
+    const uint32 now = NowMs();
+    if (sThread) {
+        if (!sThreadDone)
+            return;
+        threadJoin(sThread, U64_MAX);
+        threadFree(sThread);
+        sThread = NULL;
+        if (sThreadOk && !sConn.cancel) {
+            NetLink::Identity me;
+            Identify(&me);
+            sLink = sConn.link;
+            sSession.Open(sLink, sHost, sConn.sid, me, now);
+            sStatus = "CONNECTING THE CONSOLES...";
+            aptSetSleepAllowed(false);
+        }
+        else {
+            if (sConn.link)
+                delete sConn.link;
+            if (sWay != WAY_WIRELESS)
+                Port::NetRelease();
+            sStatus = sConn.status;
+            sPhase  = sConn.cancel ? OFF : FAILED;
+            return;
+        }
+    }
+    if (!sLink)
+        return;
+#if MANIA_DEV_TOOLS
+    static bool waitLogged; // a match that stands still: which side lacks what
+    if (WaitingMs() < 3000)
+        waitLogged = false;
+    else if (!waitLogged) {
+        char line[200];
+        sSession.Describe(line, sizeof(line));
+        DEV_LOG("netplay: waiting for %u ms, last heard %lu ms ago: %s", WaitingMs(), (unsigned long)sSession.SilenceMs(now), line);
+        waitLogged = true;
+    }
+#endif
+    if (!sPlaying) {
+        sSession.Poll(now);
+        if (sSession.GetState() == NetLink::CLOSED) {
+            Dropped();
+            return;
+        }
+        if (sPhase == CONNECTING && sSession.GetState() == NetLink::LOBBY) {
+            sPhase  = LOBBY;
+            sStatus = "";
+            DEV_LOG("netplay: with %s", sSession.Peer().name);
+        }
+        if (!PlusHere() && sCharacter > 2)
+            sCharacter = 0;
+        sSession.SetLobby(Config(false), (uint8)(1 << sCharacter));
+    }
+    else if (sHost && sSession.Desynced() && !Starting()) {
+        // The consoles drifted apart: both start the act again from the host's
+        DEV_LOG("netplay: OUT OF STEP at pass %lu, scene %d/%d", (unsigned long)sSession.DesyncTick(), sceneInfo.activeCategory, sceneInfo.listPos);
+        if (++sResyncs > RESYNC_MAX) {
+            sStatus = "THE CONSOLES KEEP GETTING OUT OF STEP";
+            MatchOver(false);
+        }
+        else
+            sSession.RequestStart(Config(true), now);
+    }
+    PullStart();
+    // The next match while the last one still runs here: its end is a few passes away, or never comes (the host is gone from it)
+    if (sStartHeld && sPlaying && !sHeld.resync) {
+        if (WaitingMs() < 300)
+            return;
+        MatchOver(false);
+    }
+    if (sStartHeld && !StorageBusy()) {
+        sStartHeld = false;
+        sStatus    = "";
+        if (!BeginMatch(sHeld)) {
+            const char *why = sStatus;
+            Unlink();
+            sStatus = why;
+            sPhase  = FAILED;
+        }
+    }
+}
+
+#endif
