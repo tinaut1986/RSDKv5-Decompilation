@@ -691,7 +691,7 @@ void RenderDevice::FlipScreen()
     sLastGpu = drawnByGpu;
     Gxm::BeginScene(Gxm::DisplayTarget());
     PresentGame(drawnByGpu, dim);
-    VitaUi::FrameShown();
+    VitaUi::FrameShown(true, (unsigned)(presentEnd - flipStart));
     const uint64_t endStart = sceKernelGetProcessTimeWide();
     Gxm::EndDisplayScene();
     lastFlipEnd = sceKernelGetProcessTimeWide();

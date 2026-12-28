@@ -30,7 +30,8 @@ void OpenOnline();
 float Fps(); // pictures in the last second
 
 // From FlipScreen: a pass ended, its picture shown or skipped by FRAME SKIP (the FPS counter), and the 5-second perf line (the DEBUG tab shows it).
-void FrameShown(bool drawn = true);
+// `presentUs`: what making the picture of the recorded commands took (the counter's R line, not in a stable build).
+void FrameShown(bool drawn = true, unsigned presentUs = 0);
 void SetPerfLine(const char *line);
 
 // The canvas as a texture to lay over the display (brought up to date here), or NULL when nothing is on it. Called

@@ -1573,6 +1573,7 @@ char sPerfLine[256] = "-";
 int32 sFps, sFpsFrames;         // the pictures drawn
 int32 sGameFps, sGameFpsPasses; // the logic passes: the speed the game runs at
 SceInt64 sFpsSince;
+float sLogicMs, sRenderMs; // the last second's averages, as the 3DS's counter: a pass's logic, a picture's drawing
 
 // EXTRAS when turned on; DEBUG in the beta and local builds only (the 3DS's release builds have no DEBUG tab either).
 bool TabShown(int32 tab) { return tab == TAB_EXTRAS ? Port::extras : tab != TAB_DEBUG || !PORT_IS_RELEASE; }
@@ -3894,10 +3895,22 @@ void DrawFps()
         snprintf(line, sizeof(line), "%d/%d FPS", sFps, sGameFps);
     else
         snprintf(line, sizeof(line), "%d FPS", sFps);
-    const int32 w = TextW(line, F_BOLD) + 20, h = 28;
+#if !PORT_IS_RELEASE // logic and render times (ms), as the 3DS's
+    char times[2][16];
+    snprintf(times[0], sizeof(times[0]), "L%.1f", sLogicMs);
+    snprintf(times[1], sizeof(times[1]), "R%.1f", sRenderMs);
+    const int32 lines = 3;
+#else
+    const int32 lines = 1;
+#endif
+    const int32 w = TextW(line, F_BOLD) + 20, h = 4 + 24 * lines;
     const int32 x = (Port::fps == 1 || Port::fps == 3) ? 8 : W - w - 8, y = Port::fps <= 2 ? 8 : H - h - 8;
     Fill(x, y, w, h, Rgba(0, 0, 0, 150));
-    Text(x + 10, y + h / 2, line, sFps >= 58 ? kGreen : sFps >= 40 ? kGold : kRed, F_BOLD);
+    Text(x + 10, y + 14, line, sFps >= 58 ? kGreen : sFps >= 40 ? kGold : kRed, F_BOLD);
+#if !PORT_IS_RELEASE
+    Text(x + 10, y + 38, times[0], Hex(0xE6E8F0), F_BOLD);
+    Text(x + 10, y + 62, times[1], Hex(0x8C94AA), F_BOLD);
+#endif
 }
 
 // UPDATES > AUTO CHECK found a newer build: said for a few seconds at the top (nothing installs by itself)
@@ -4379,8 +4392,26 @@ bool VitaUi::Frame()
     return hold;
 }
 
-void VitaUi::FrameShown(bool drawn)
+void VitaUi::FrameShown(bool drawn, unsigned presentUs)
 {
+#if !PORT_IS_RELEASE
+    // The stages' times add up until the 5-second perf line clears them: a pass's own are what they grew by since the
+    // last one (the pass of a clearing is left out)
+    static unsigned long long lastUpdate, lastDraw, logicUs, renderUs;
+    static int32 logicPasses, renderFrames;
+    const unsigned long long update = VitaDev::stageUs[VitaDev::STAGE_UPDATE], draw = VitaDev::stageUs[VitaDev::STAGE_DRAW];
+    if (update >= lastUpdate && draw >= lastDraw) {
+        logicUs += update - lastUpdate;
+        ++logicPasses;
+        if (drawn) {
+            renderUs += draw - lastDraw + presentUs;
+            ++renderFrames;
+        }
+    }
+    lastUpdate = update, lastDraw = draw;
+#else
+    (void)presentUs;
+#endif
     const SceInt64 now = NowUs();
     if (!sFpsSince)
         sFpsSince = now;
@@ -4393,6 +4424,14 @@ void VitaUi::FrameShown(bool drawn)
         const int32 gameFps    = (int32)(sGameFpsPasses * perSecond + 0.5);
         if ((fps != sFps || (Port::frameSkip && gameFps != sGameFps)) && Port::fps)
             sDirty = true;
+#if !PORT_IS_RELEASE
+        sLogicMs  = logicPasses ? logicUs / 1000.0f / logicPasses : 0;
+        sRenderMs = renderFrames ? renderUs / 1000.0f / renderFrames : 0;
+        logicUs = renderUs = 0;
+        logicPasses = renderFrames = 0;
+        if (Port::fps)
+            sDirty = true;
+#endif
         sFps       = fps;
         sGameFps   = gameFps;
         sFpsFrames = sGameFpsPasses = 0;
