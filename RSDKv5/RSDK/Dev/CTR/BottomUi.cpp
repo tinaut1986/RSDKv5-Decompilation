@@ -766,8 +766,95 @@ static void BatteryThread(void *)
             sBatLevel = level;
         if (R_SUCCEEDED(PTMU_GetBatteryChargeState(&charging)))
             sBatCharging = charging != 0;
+#ifdef BATTERY_FAKE // to see it in an emulator (EXTRA_DEFINES=-DBATTERY_FAKE): 4 s at 72 %, 2 s at 12 %, 14 s charging
+        static int turn;
+        sBatPercent  = turn == 2 ? 12 : 72;
+        sBatCharging = turn > 2;
+        turn         = (turn + 1) % 10;
+#endif
         svcSleepThread(2000000000LL);
     }
+}
+
+// While it charges: a gold shell, the charge as water, and small bubbles of light that drift in it from the tip (at the
+// right) to the left. Calm on purpose, so that the eye stays on the game. A step every 80 ms, in a round of 40; -1: not charging.
+enum { BAT_X = W - 30, BAT_Y = 6, BAT_W = 26, BAT_H = 12, BAT_STEP_MS = 80, BAT_ROUND = 40, BUBBLE_LIFE = 30 };
+static int sBatDrawn = -1; // the step on the screen
+static int BatteryStep()
+{
+    return sBatCharging ? (int)(svcGetSystemTick() / (SYSCLOCK_ARM11 / 1000) / BAT_STEP_MS % BAT_ROUND) : -1;
+}
+
+static void DrawBubbles(int step, int filled)
+{
+    static const struct {
+        u8 start, y;
+    } kBubbles[] = { { 0, 7 }, { 9, 3 }, { 17, 8 }, { 26, 4 }, { 33, 6 } };
+    for (const auto &b : kBubbles) {
+        const int age = (step + BAT_ROUND - b.start) % BAT_ROUND;
+        if (age >= BUBBLE_LIFE)
+            continue;
+        const int col = BAT_W - 4 - age * 3 / 4;
+        float a       = age < 4 ? age / 4.0f : age > BUBBLE_LIFE - 5 ? (BUBBLE_LIFE - age) / 5.0f : 1; // in and out softly
+        a *= col <= filled ? 0.75f : 0.35f;                                                          // fainter out of the water
+        const float x = BAT_X + 1 + col, y = BAT_Y + b.y - (age / 6 & 1);
+        const u32 halo = C2D_Color32(190, 230, 255, (u8)(a * 153));
+        C2D_DrawRectSolid(x, y, 0.745f, 1, 1, C2D_Color32(235, 250, 255, (u8)(a * 255)));
+        C2D_DrawRectSolid(x + 1, y, 0.745f, 1, 1, halo);
+        C2D_DrawRectSolid(x, y + 1, 0.745f, 1, 1, halo);
+    }
+}
+
+// In pixels, 4x7 a digit: the system font is a blur at this size. With a dark edge, so what drifts behind does not eat it.
+static void DrawBatteryNumber(int value, bool edge)
+{
+    static const u8 kDigits[10][7] = { // a row each, bit 3 at the left
+        { 0x6, 0x9, 0x9, 0x9, 0x9, 0x9, 0x6 },
+        { 0x4, 0xC, 0x4, 0x4, 0x4, 0x4, 0xE },
+        { 0x6, 0x9, 0x1, 0x2, 0x4, 0x8, 0xF },
+        { 0xE, 0x1, 0x1, 0x6, 0x1, 0x1, 0xE },
+        { 0x2, 0x6, 0xA, 0xA, 0xF, 0x2, 0x2 },
+        { 0xF, 0x8, 0xE, 0x1, 0x1, 0x9, 0x6 },
+        { 0x6, 0x8, 0x8, 0xE, 0x9, 0x9, 0x6 },
+        { 0xF, 0x1, 0x2, 0x2, 0x4, 0x4, 0x4 },
+        { 0x6, 0x9, 0x9, 0x6, 0x9, 0x9, 0x6 },
+        { 0x6, 0x9, 0x9, 0x7, 0x1, 0x1, 0x6 }
+    };
+    char s[12];
+    const int n = snprintf(s, sizeof(s), "%d", value), x0 = BAT_X + BAT_W / 2 - (n * 5 - 1) / 2, y0 = BAT_Y + 3;
+    const auto lit = [&](int x, int y) { // x, y from the number's corner
+        return x >= 0 && y >= 0 && y < 7 && x < n * 5 && x % 5 < 4 && (kDigits[s[x / 5] - '0'][y] >> (3 - x % 5) & 1);
+    };
+    for (int y = -1; y < 8; ++y)
+        for (int x = -1; x <= n * 5; ++x) {
+            if (lit(x, y))
+                C2D_DrawRectSolid(x0 + x, y0 + y, 0.75f, 1, 1, Rgb(255, 255, 255));
+            else if (edge && (lit(x - 1, y) || lit(x + 1, y) || lit(x, y - 1) || lit(x, y + 1)))
+                C2D_DrawRectSolid(x0 + x, y0 + y, 0.748f, 1, 1, C2D_Color32(15, 45, 80, 210));
+        }
+}
+
+// The charge in percent inside it (BatteryThread). It covers all it draws on, so it can be drawn again alone (DrawInTopFrame).
+static void DrawBattery()
+{
+    const int percent = sBatPercent, level = sBatLevel, step = BatteryStep();
+    const bool charging = step >= 0;
+    const float bx = BAT_X, by = BAT_Y;
+    const u32 shell = charging ? Rgb(240, 205, 90) : T().battery;
+    C2D_DrawRectSolid(bx, by, 0.72f, BAT_W, BAT_H, shell);
+    C2D_DrawRectSolid(bx + BAT_W, by + 3, 0.72f, 2, 6, shell);
+    C2D_DrawRectSolid(bx + 1, by + 1, 0.73f, BAT_W - 2, BAT_H - 2, T().slant ? Rgb(0, 0, 0) : T().bg);
+    const bool low = percent >= 0 ? percent <= 15 : level <= 1, mid = percent >= 0 ? percent <= 35 : level == 2;
+    u32 fill = charging ? Rgb(90, 190, 240) : low ? Rgb(240, 100, 100) : mid ? Rgb(240, 200, 80) : Rgb(110, 220, 130);
+    const float share = percent >= 0 ? percent / 100.0f : (level > 5 ? 5 : level) / 5.0f, width = (BAT_W - 4) * share;
+    if (percent >= 0 || charging)
+        fill = MixC(fill, Rgb(0, 0, 0), 0.4f); // darker, so the white number and the bubbles read on it
+    C2D_DrawRectSolid(bx + 2, by + 2, 0.74f, width, BAT_H - 4, fill);
+    if (charging)
+        DrawBubbles(step, (int)(width + 0.5f));
+    sBatDrawn = step;
+    if (percent >= 0)
+        DrawBatteryNumber(percent, charging);
 }
 
 static void DrawTabBar()
@@ -797,24 +884,9 @@ static void DrawTabBar()
         DrawTabIcon(tabs[i], x + TAB_W / 2.0f, y + TAB_H / 2.0f, on ? Rgb(255, 255, 255) : T().tabIcon, 0.74f);
     }
 
-    // Battery, then the clock, at the right end: the charge in percent inside it (BatteryThread)
-    const int percent = sBatPercent, level = sBatLevel;
-    const bool charging = sBatCharging;
-    const float bx = W - 30, by = 6, bw = 26, bh = 12;
-    C2D_DrawRectSolid(bx, by, 0.72f, bw, bh, T().battery);
-    C2D_DrawRectSolid(bx + bw, by + 3, 0.72f, 2, 6, T().battery);
-    C2D_DrawRectSolid(bx + 1, by + 1, 0.73f, bw - 2, bh - 2, T().bg);
-    const bool low = percent >= 0 ? percent <= 15 : level <= 1, mid = percent >= 0 ? percent <= 35 : level == 2;
-    u32 fill = charging ? Rgb(100, 220, 255) : low ? Rgb(240, 100, 100) : mid ? Rgb(240, 200, 80) : Rgb(110, 220, 130);
-    const float share = percent >= 0 ? percent / 100.0f : (level > 5 ? 5 : level) / 5.0f;
-    if (percent >= 0)
-        fill = MixC(fill, Rgb(0, 0, 0), 0.4f); // darker, so the white number reads on it
-    C2D_DrawRectSolid(bx + 2, by + 2, 0.74f, (bw - 4) * share, bh - 4, fill);
-    if (percent >= 0) {
-        char pct[8];
-        snprintf(pct, sizeof(pct), "%d", percent);
-        Text(pct, bx + bw / 2.0f, by + 0.5f, 0.36f, Rgb(255, 255, 255), C2D_AlignCenter, 0.75f);
-    }
+    // Battery, then the clock, at the right end
+    DrawBattery();
+    const float bx = BAT_X, by = BAT_Y, bh = BAT_H;
     char clock[8];
     const time_t now = time(NULL);
     const struct tm *tm = gmtime(&now); // the 3DS clock is local time already
@@ -4893,10 +4965,14 @@ void BottomUi::DrawInTopFrame()
     // a frame of its own waits for the GPU to finish the top picture, which the four redraws a second can afford and
     // sixty could not.
     // And the RINGS box while there are none, at each turn of its label's blink.
+    // And, on every tab, the charging battery at each step of its bubbles.
     // Not over the screen turned off, nor over its wipe (issue #31: the two boxes went on flashing on the black).
     if (Port::bottomOff || sWipe.active)
         return;
-    if (!sReady || !(sTimeBox.shown || sRingsBox.shown) || Port::tab != TAB_GAME || UpdatePromptShown())
+    // (what covers the tab bar holds the bubbles still: the notices, the dimmed boxes)
+    const bool battery = sBatDrawn >= 0 && BatteryStep() >= 0 && BatteryStep() != sBatDrawn && !sInfo.open && sToastAch < 0 && !NetWaitShown();
+    const bool boxes   = (sTimeBox.shown || sRingsBox.shown) && Port::tab == TAB_GAME;
+    if (!sReady || !(boxes || battery) || UpdatePromptShown())
         return;
     float p;
     unsigned secs;
@@ -4907,15 +4983,15 @@ void BottomUi::DrawInTopFrame()
     if (!DevTools::swBottomUi)
         return;
 #endif
-    const bool timeMoved = sTimeBox.shown && (sTimeBox.m != sceneInfo.minutes || sTimeBox.sec != sceneInfo.seconds || sTimeBox.ms != sceneInfo.milliseconds);
+    const bool timeMoved = boxes && sTimeBox.shown && (sTimeBox.m != sceneInfo.minutes || sTimeBox.sec != sceneInfo.seconds || sTimeBox.ms != sceneInfo.milliseconds);
     PortGameInfo gi;
     bool blink = false;
-    if (sRingsBox.shown && Flash() != sRingsBox.flash) {
+    if (boxes && sRingsBox.shown && Flash() != sRingsBox.flash) {
         PortGame_GetInfo(&gi);
         blink = gi.playerValid && !gi.rings;
         sRingsBox.flash = Flash();
     }
-    if (!timeMoved && !blink)
+    if (!timeMoved && !blink && !battery)
         return;
     sTimeBox.m   = (int8)sceneInfo.minutes;
     sTimeBox.sec = (int8)sceneInfo.seconds;
@@ -4932,6 +5008,8 @@ void BottomUi::DrawInTopFrame()
         DrawTimeBox(0, sTimeBox.x, sTimeBox.y, sTimeBox.w, sTimeBox.h, true);
     if (blink)
         DrawRingsBox(sRingsBox.x, sRingsBox.y, sRingsBox.w, sRingsBox.h, true, 0);
+    if (battery)
+        DrawBattery();
     sNoShadow = false;
     C2D_Flush();
 }
