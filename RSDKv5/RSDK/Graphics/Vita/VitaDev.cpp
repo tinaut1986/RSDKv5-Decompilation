@@ -223,11 +223,8 @@ void ReadSceneJump()
     const int32 got = fscanf(f, "%d %d", &cat, &pos);
     fclose(f);
     remove(path);
-    if (got == 2 && cat >= 0 && cat < sceneInfo.categoryCount) {
-        sceneInfo.activeCategory = cat;
-        sceneInfo.listPos        = sceneInfo.listCategory[cat].sceneOffsetStart + pos;
-        sceneInfo.state          = ENGINESTATE_LOAD;
-    }
+    if (got == 2)
+        Port::LoadScene(cat, pos);
 }
 
 // debug/ach.txt: an achievement's identifier (ACH_GHZ...): unlocked as the game does (the notice, the tab, the trophy;

@@ -239,6 +239,7 @@ void Port::LoadScene(int category, int scene)
         return;
     if (category < 0 || category >= sceneInfo.categoryCount || scene < 0 || scene >= sceneInfo.listCategory[category].sceneCount)
         return;
+    StopFullScreen();
     const SceneListInfo *l   = &sceneInfo.listCategory[category];
     sceneInfo.activeCategory = (uint8)category;
     sceneInfo.listPos        = (uint16)(l->sceneOffsetStart + scene);

@@ -660,16 +660,16 @@ static void FinishVideo()
         sceneInfo.state = engine.storedState;
 }
 
-// Unlike the original (which decodes each frame on the main thread once its time has come, so a slow frame makes
-// the next ones late), a thread decodes and converts a few frames ahead (VideoQueue) and the main thread puts each
-// on the screen at its time; a frame the decoder finishes after its time is not converted, so a slow stretch costs
-// pictures, not sync.
 void RSDK::StopVideo()
 {
     if (sceneInfo.state == ENGINESTATE_VIDEOPLAYBACK)
         FinishVideo();
 }
 
+// Unlike the original (which decodes each frame on the main thread once its time has come, so a slow frame makes
+// the next ones late), a thread decodes and converts a few frames ahead (VideoQueue) and the main thread puts each
+// on the screen at its time; a frame the decoder finishes after its time is not converted, so a slow stretch costs
+// pictures, not sync.
 void RSDK::ProcessVideo()
 {
     VideoQueue &q   = videoQueue;
@@ -1172,3 +1172,24 @@ void RSDK::ProcessVideo()
     }
 }
 #endif // RETRO_PLATFORM == RETRO_3DS
+
+#if RETRO_PLATFORM == RETRO_3DS || RETRO_PLATFORM == RETRO_VITA
+// A video or an image takes the screen with screenCount at 0 and gives it back when it ends. A jump to another scene in the
+// middle of one left it at 0: the scene ran, and the last picture stayed until the next video. The video's file and its
+// decoder's thread stayed too.
+void RSDK::StopFullScreen()
+{
+    if (sceneInfo.state == ENGINESTATE_VIDEOPLAYBACK) {
+        StopVideo();
+        for (int32 c = 0; c < CHANNEL_COUNT; ++c)
+            if (channels[c].state == CHANNEL_STREAM)
+                StopChannel(c);
+    }
+    else if (sceneInfo.state == ENGINESTATE_SHOWIMAGE) { // as its end in ProcessEngine
+        videoSettings.shaderID    = engine.storedShaderID;
+        videoSettings.screenCount = 1;
+        videoSettings.dimMax      = 1.0;
+        sceneInfo.state           = engine.storedState;
+    }
+}
+#endif
