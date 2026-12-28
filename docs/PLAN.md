@@ -167,6 +167,7 @@ So the GPU order is: **tile layers** (largest everywhere), **Special Stage 3D** 
   (GameInfo.c) reports each box that reaches ItemBox_State_IconFinish once; an icon stays 2 s, a lasting power (shield,
   invincibility, speed shoes, hyper ring, super) as long as the player has it. Checked in Azahar with a lightning
   shield (`GOTO ItemBox 120` then `INPUT 11` breaks Green Hill 1's first box).
+- [x] The author's name (2026-12-28, `feat/author-credit`, owner): 3DS beside the OPTIONS heading and in UPDATES, Vita in UPDATES > VERSION and the LiveArea. Seen in Azahar and Vita3K.
 - [x] The charging battery (2026-12-28, `feat/battery-bubbles`, the owner's pick of several prototypes): gold shell, small
   bubbles of light that drift from the tip to the left, calm so that the eye stays on the game. Only the battery is drawn
   again, inside the top picture's frame (`DrawInTopFrame`), at each 80 ms step. The Vita's menu has it too. Checked with a
