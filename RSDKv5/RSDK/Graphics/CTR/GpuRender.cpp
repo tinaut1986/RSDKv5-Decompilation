@@ -4076,9 +4076,12 @@ bool EmitLayerRotozoom(const Cmd &c, TileLayer *layer, const ScanlineInfo *sl)
 // the frame (DrawWaves), once for both eyes.
 // The Phantom Ruby's warp (FXRuby_HandleLayerDeform: Green Hill 2's outro and others) moves the lines of every layer up
 // to some 160 pixels each way (issue #41): such a layer takes a texture twice as wide.
+// A background whose lines each have a parallax of their own (Green Hill 1's water: 2400 quads, 4.6 of an Old 3DS's 16.7
+// ms) goes into the narrow one: its runs are cut where their lines would no longer fit.
 enum { WAVE_SLOTS = 8, WAVE_W = 512, WAVE_WIDE_W = 1024, WAVE_H = 256,
        WAVE_SPAN = 8,             // how far from the first line's x a run's lines may be (the texture has that much on each side)
        WAVE_WIDE_SPAN = 280,      // the same for the wide texture
+       WAVE_FIT_SPREAD = WAVE_W - 424 - 32, // the narrow texture's columns past the screen's 400 (424: its pitch, rounded up) and the margins
        WAVE_MIN_QUADS = 1500,     // layers that take fewer as tile runs stay so
        WAVE_WIDE_MIN_QUADS = 4000 }; // and those that take fewer than this never get a wide texture
 struct Wave {
@@ -4149,6 +4152,7 @@ template <typename Depth> bool EmitWave(TileLayer *layer, const ScanlineInfo *sl
         int32 x;
         int16 row;
         int8 depth;
+        int16 lo, hi; // how far its lines go from x
     };
     static Run runs[SCREEN_YSIZE];
     static int16 shift[SCREEN_YSIZE]; // each line's x from its run's
@@ -4156,13 +4160,14 @@ template <typename Depth> bool EmitWave(TileLayer *layer, const ScanlineInfo *sl
     const unsigned columns = (unsigned)pitch / TILE_SIZE + 1;
     const int8 keepDepth   = sDepth;
     unsigned count = 0;
-    int off = 0, stripW = 0, texW = 0; // the texture column of screen column 0, the columns used, the texture's width
-    // Small waves first; then, for a layer moved much more, the wide texture.
-    for (int wide = 0; wide < 2 && !texW; ++wide) {
-        const int span  = wide ? WAVE_WIDE_SPAN : WAVE_SPAN;
+    int maxMargin = 0, texW = 0; // the texture's width (0: not worth one)
+    // Small waves first; then, for a layer moved much more, the wide texture; then the narrow one with runs cut to fit it.
+    enum { SMALL, WIDE, FIT, WAYS };
+    for (int way = SMALL; way < WAYS && !texW; ++way) {
+        const int span  = way == SMALL ? WAVE_SPAN : WAVE_WIDE_SPAN;
         unsigned pieces = 0; // the tile runs the layer takes without this
-        int maxMargin = 0, prevX = 0, prevRow = 0, lo = wide ? 0 : -span, hi = wide ? 0 : span;
-        count = 0;
+        int prevX = 0, prevRow = 0;
+        count = 0, maxMargin = 0;
         for (int y = y1; y < y2; ++y) {
             int x = FROM_FIXED(sl[y - y1].position.x);
             x     = x >= width ? x - width : x < 0 ? x + width : x;
@@ -4172,27 +4177,35 @@ template <typename Depth> bool EmitWave(TileLayer *layer, const ScanlineInfo *sl
             const bool next  = r && row == prevRow + 1 && (row & 15) && depth == r->depth;
             pieces += !next || x != prevX;
             prevX = x, prevRow = row;
-            if (wide && r) // the layer repeats: the copy of the line nearest to the run's first one
+            if (way != SMALL && r) // the layer repeats: the copy of the line nearest to the run's first one
                 x += x - r->x > width / 2 ? -width : r->x - x > width / 2 ? width : 0;
-            if (!next || x - r->x > span || r->x - x > span) {
+            const int d = r ? x - r->x : 0;
+            if (!next || d > span || -d > span || (way == FIT && (d > r->hi ? d : r->hi) - (d < r->lo ? d : r->lo) > WAVE_FIT_SPREAD)) {
                 r      = &runs[count++];
-                *r     = { (int16)y, 0, x, (int16)row, depth };
+                *r     = { (int16)y, 0, x, (int16)row, depth, 0, 0 };
                 sDepth = depth;
                 const int margin = EdgeMargin();
                 maxMargin        = margin > maxMargin ? margin : maxMargin;
             }
             ++r->n;
             shift[y] = (int16)(x - r->x);
-            lo       = shift[y] < lo ? shift[y] : lo;
-            hi       = shift[y] > hi ? shift[y] : hi;
+            r->lo    = shift[y] < r->lo ? shift[y] : r->lo;
+            r->hi    = shift[y] > r->hi ? shift[y] : r->hi;
         }
         sDepth = keepDepth;
-        off    = maxMargin - lo;
-        stripW = pitch + 2 * maxMargin + hi - lo;
-        if (pieces * columns < (wide ? WAVE_WIDE_MIN_QUADS : WAVE_MIN_QUADS))
+        if (pieces * columns < WAVE_MIN_QUADS)
             return true;
-        if (count * ((unsigned)stripW / TILE_SIZE + 1) + pieces <= pieces * columns / 2 && stripW <= (wide ? WAVE_WIDE_W : WAVE_W))
-            texW = wide ? WAVE_WIDE_W : WAVE_W;
+        if (way == WIDE && pieces * columns < WAVE_WIDE_MIN_QUADS)
+            continue;
+        int widest     = 0;
+        unsigned tiles = 0;
+        for (unsigned k = 0; k < count; ++k) {
+            const int w = pitch + 2 * maxMargin + runs[k].hi - runs[k].lo;
+            widest      = w > widest ? w : widest;
+            tiles += (unsigned)w / TILE_SIZE + 1;
+        }
+        if (tiles + pieces <= pieces * columns / 2 && widest <= (way == WIDE ? WAVE_WIDE_W : WAVE_W))
+            texW = way == WIDE ? WAVE_WIDE_W : WAVE_W;
     }
     if (!texW || sBatchCount >= MAX_BATCHES)
         return true;
@@ -4212,7 +4225,8 @@ template <typename Depth> bool EmitWave(TileLayer *layer, const ScanlineInfo *sl
     ++sBatchCount;
     bool ok = true;
     for (unsigned k = 0; k < count && ok; ++k)
-        ok = EmitTileRun(layer, bank, runs[k].row >> 4, runs[k].row & 15, runs[k].y, runs[k].n, 0, stripW, runs[k].x - off);
+        ok = EmitTileRun(layer, bank, runs[k].row >> 4, runs[k].row & 15, runs[k].y, runs[k].n, 0, pitch + 2 * maxMargin + runs[k].hi - runs[k].lo,
+                         runs[k].x + runs[k].lo - maxMargin);
     sScissor = keepScissor;
 
     // Its lines on the screen
@@ -4228,7 +4242,7 @@ template <typename Depth> bool EmitWave(TileLayer *layer, const ScanlineInfo *sl
             int end = y + 1;
             while (end < r.y + r.n && shift[end] == shift[y])
                 ++end;
-            const float u = (float)(off + shift[y]);
+            const float u = (float)(maxMargin - r.lo + shift[y]); // the texture column of screen column 0
             if (!AddQuad((uint8)(TEX_WAVE0 + slot), BLEND_NORMAL, (float)-margin, (float)y, (float)(pitch + margin), (float)end, u - margin, (float)y,
                          u + pitch + margin, (float)end, texW, WAVE_H, 255, 255, 255, 255))
                 ok = Refuse(GpuRender::REASON_QUAD_LIMIT);
