@@ -129,7 +129,10 @@ void PortGame_NetProgress(PortNetStart *out); // co-op: lives, continues, score 
 int PortGame_ZoneListPos(int zone, int act, int knuckles);
 // Tests (KEY_TESTFINISH in Net/NetPlay.cpp): the act's end. Versus: both players just before the signpost. Co-op: the signpost
 // drops as after the act's boss, or beside player 1 (`here`, or an act without one). Run by both consoles in the same pass.
+// In a Special Stage: the UFO is caught.
 void PortGame_NetFinish(int here);
+// The same for the way into a Special Stage (what the giant ring does) or a bonus stage (the star post's stars). Co-op.
+void PortGame_NetStage(int bonus);
 
 #ifdef __cplusplus
 }

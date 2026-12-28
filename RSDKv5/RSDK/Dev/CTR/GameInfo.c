@@ -877,8 +877,32 @@ static void NetMovePlayers(int32 x, int32 y)
     }
 }
 
+void PortGame_NetStage(int bonus)
+{
+    if (SceneInfo->state != ENGINESTATE_REGULAR || globals->gameMode != MODE_MANIA || !Player || !Player->classID || !Zone || !Zone->classID)
+        return;
+    SaveGame_SaveGameState();
+    SaveRAM *saveRAM       = SaveGame_GetSaveRAM();
+    saveRAM->storedStageID = SceneInfo->listPos;
+    if (bonus) {
+        RSDK.SetEngineState(ENGINESTATE_FROZEN);
+        RSDK.SetScene("Blue Spheres", "");
+        SceneInfo->listPos += globals->blueSpheresID;
+    }
+    else {
+        RSDK.SetScene("Special Stage", "");
+        SceneInfo->listPos += saveRAM->nextSpecialStage;
+    }
+    Zone_StartFadeOut(10, 0xF0F0F0);
+    Music_Stop();
+}
+
 void PortGame_NetFinish(int here)
 {
+    if (SceneInfo->state == ENGINESTATE_REGULAR && UFO_Setup && UFO_Setup->classID) {
+        UFO_Setup_Finish_Win();
+        return;
+    }
     if (SceneInfo->state != ENGINESTATE_REGULAR || !Player || !Player->classID || !SignPost || !SignPost->classID || !Zone || !Zone->classID)
         return;
     if (ActClear && ActClear->classID && RSDK_GET_ENTITY(SLOT_ACTCLEAR, ActClear)->classID == ActClear->classID)

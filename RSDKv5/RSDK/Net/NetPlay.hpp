@@ -93,7 +93,9 @@ bool Gate();
 void AfterPass();    // after it: the state's check, and the end of a match
 void FrameEnd();     // every main loop turn: the link and the starts
 void KeepAlive();    // from inside a stage load
-void TestFinish(bool here); // tests: this console asks for the act's end, with its next keys (PortGame_NetFinish)
+// Tests: this console asks, with its next keys, for the act's end ("", "here") or for a "special" or "bonus" stage
+// (PortGame_NetFinish, PortGame_NetStage). False: another word.
+bool TestOrder(const char *what);
 void FillControllers(); // ProcessInput: this pass's keys
 int ViewScreen(int screenCount); // whose split screen this console shows
 #else

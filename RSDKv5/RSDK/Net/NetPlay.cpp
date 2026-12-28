@@ -20,12 +20,14 @@
 #define NET_DATA     BASE_PATH
 #define NET_PLATFORM 'v'
 #define NET_STATS    1 // the link's numbers in the log
+#define NET_TESTS    !PORT_IS_RELEASE
 #else
 #include "RSDK/Dev/CTR/Port.hpp"
 #include "RSDK/Dev/CTR/PortVersion.h"
 #define NET_DATA     "sdmc:/3ds/Sonic Mania 3DS/"
 #define NET_PLATFORM 'c'
 #define NET_STATS    MANIA_DEV_TOOLS
+#define NET_TESTS    MANIA_DEV_TOOLS
 #endif
 
 #ifndef NETPLAY_TURN
@@ -469,8 +471,8 @@ uint32 StateHash()
     return h;
 }
 
-// Tests: the act's end, asked for with the keys (four bits of them are free), so that both consoles do it in the same pass
-enum { KEY_TESTFINISH = 0x8000, KEY_TESTHERE = 0x4000 };
+// Tests: orders sent with the keys (four bits of them are free), so that both consoles follow them in the same pass
+enum { KEY_TESTFINISH = 0x8000, KEY_TESTHERE = 0x4000, KEY_TESTSPECIAL = 0x2000, KEY_TESTBONUS = 0x1000 };
 volatile uint16 sTestKeys;
 
 uint16 HeldKeys()
@@ -721,7 +723,23 @@ bool NetPlay::Gate()
     return true;
 }
 
-void NetPlay::TestFinish(bool here) { sTestKeys = KEY_TESTFINISH | (here ? KEY_TESTHERE : 0); }
+bool NetPlay::TestOrder(const char *what)
+{
+#if NET_TESTS
+    const uint16 keys = !*what                     ? KEY_TESTFINISH
+                        : !strcmp(what, "here")    ? KEY_TESTFINISH | KEY_TESTHERE
+                        : !strcmp(what, "special") ? KEY_TESTSPECIAL
+                        : !strcmp(what, "bonus")   ? KEY_TESTBONUS
+                                                   : 0;
+    if (!keys || !sPlaying)
+        return false;
+    sTestKeys = keys;
+    return true;
+#else
+    (void)what;
+    return false;
+#endif
+}
 
 void NetPlay::FillControllers()
 {
@@ -739,13 +757,17 @@ void NetPlay::AfterPass()
     if (!sPlaying)
         return;
     const uint32 tick = sSession.Tick();
-#if MANIA_DEV_TOOLS || RETRO_PLATFORM == RETRO_VITA
-    if ((sKeys[0] | sKeys[1]) & KEY_TESTFINISH) {
-        DEV_LOG("netplay: act's end asked for, pass %lu, scene %d/%d", (unsigned long)tick, sceneInfo.activeCategory, sceneInfo.listPos);
-        PortGame_NetFinish((sKeys[0] | sKeys[1]) & KEY_TESTHERE);
+#if NET_TESTS // never in a stable build: the other console's keys must not end an act
+    const uint16 test = (sKeys[0] | sKeys[1]) & 0xF000;
+    if (test) {
+        DEV_LOG("netplay: test order %04x, pass %lu, scene %d/%d", test, (unsigned long)tick, sceneInfo.activeCategory, sceneInfo.listPos);
+        if (test & KEY_TESTFINISH)
+            PortGame_NetFinish(test & KEY_TESTHERE);
+        else
+            PortGame_NetStage(test & KEY_TESTBONUS);
     }
     static int32 lastScene = -1; // the acts and scenes a match goes through
-    if (sceneInfo.listPos != lastScene) {
+    if (sceneInfo.state != ENGINESTATE_LOAD && sceneInfo.listPos != lastScene) {
         lastScene = sceneInfo.listPos;
         DEV_LOG("netplay: pass %lu, scene %d/%d", (unsigned long)tick, sceneInfo.activeCategory, sceneInfo.listPos);
     }
@@ -788,7 +810,7 @@ void NetPlay::KeepAlive()
 
 #if MANIA_DEV_TOOLS && RETRO_PLATFORM == RETRO_3DS
 // SITE NETTEST host|join way mode zone matches seconds: matches that play themselves, each in the next zone, with the link's
-// numbers in the log; "finish" or "finish here" in a match: the act's end. For the local wireless, which takes the console off the Wi-Fi and with it the remote control.
+// numbers in the log; "finish [here|special|bonus]" in a match: TestOrder. For the local wireless, which takes the console off the Wi-Fi and with it the remote control.
 extern volatile u32 ctrPaceVblanks, ctrPaceRepeats, ctrPaceMaxRun;
 namespace
 {
@@ -882,10 +904,8 @@ void TestStep(uint32 now)
 bool NetPlay::SelfTest(const char *spec)
 {
     char role[8];
-    if (spec && !strncmp(spec, "finish", 6) && sPlaying) {
-        TestFinish(!strcmp(spec, "finish here"));
-        return true;
-    }
+    if (spec && !strncmp(spec, "finish", 6))
+        return TestOrder(spec[6] ? spec + 7 : "");
     if (!spec || sTest.on || sPhase != OFF)
         return false;
     sTest = {};
