@@ -39,6 +39,7 @@ float linearInterpolationLookup[LINEAR_INTERPOLATION_LOOKUP_LENGTH];
 #elif RETRO_AUDIODEVICE_OBOE
 #include "Oboe/OboeAudioDevice.cpp"
 #elif RETRO_AUDIODEVICE_CTR
+#include "CTR/CTRMix.hpp"
 #include "CTR/CTRAudioDevice.cpp"
 #endif
 
@@ -81,6 +82,15 @@ void AudioDeviceBase::ProcessAudioMixing(void *stream, int32 length)
                 float panL = volL * engine.soundFXVolume;
                 float panR = volR * engine.soundFXVolume;
 
+#if RETRO_AUDIODEVICE_CTR
+                (void)sfxBuffer;
+                if (!CtrMix::Sfx(streamF, length / 2, channel->samplePtr, channel->bufferPos, channel->sampleLength, channel->loop, channel->speed,
+                                 CtrMix::Gain(panL), CtrMix::Gain(panR))) {
+                    channel->state   = CHANNEL_IDLE;
+                    channel->soundID = -1;
+                }
+                break;
+#endif
                 uint32 speedPercent       = 0;
                 SAMPLE_FORMAT *curStreamF = streamF;
                 while (curStreamF < streamEndF && streamF < streamEndF) {
@@ -138,6 +148,25 @@ void AudioDeviceBase::ProcessAudioMixing(void *stream, int32 length)
                 float panL = volL * engine.streamVolume;
                 float panR = volR * engine.streamVolume;
 
+#if RETRO_AUDIODEVICE_CTR
+                if (channel->speed == TO_FIXED(1)) {
+                    const int32 gainL = CtrMix::Gain(panL), gainR = CtrMix::Gain(panR);
+                    for (int32 left = length / 2; left > 0;) {
+                        int32 n = ((int32)channel->sampleLength - channel->bufferPos) / 2;
+                        n       = n < 1 ? 1 : n > left ? left : n;
+                        CtrMix::Stereo(streamF, &channel->samplePtr[channel->bufferPos], n, gainL, gainR);
+                        streamF += n * 2;
+                        left -= n;
+                        channel->bufferPos += n * 2;
+                        if (channel->bufferPos >= (int32)channel->sampleLength) {
+                            channel->bufferPos -= (int32)channel->sampleLength;
+                            UpdateStreamBuffer(channel);
+                        }
+                    }
+                    streamF = (SAMPLE_FORMAT *)stream;
+                    break;
+                }
+#endif
                 uint32 speedPercent       = 0;
                 SAMPLE_FORMAT *curStreamF = streamF;
                 while (curStreamF < streamEndF && streamF < streamEndF) {

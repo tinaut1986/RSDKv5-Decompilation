@@ -737,6 +737,15 @@ Released as betas `v0.1.0`, `v0.1.1`, `v0.1.2` (GitHub releases, `.github/workfl
   one quad a line. Debug: `SET depthmode 32768` one quad a line, `2048` no hot-colour passes.
 - Only layers (not sheets, not the Special Stage's faded lines) take this path.
 
+## The sound mixer's bursts (perf/cpu-bursts, 2026-12-28, #44)
+
+- The mixer's thread runs over the game on its core, and it filled a buffer of 60 ms at a time with float loops: with five sounds
+  at once it kept the core for 9-11 ms, every 60 ms. In `SITE SLOW` it showed as 9 ms more in whichever stage it fell on.
+- Now: the same 180 ms queued as nine buffers of 20 ms, and integer loops (`Audio/CTR/CTRMix.hpp`; `tools/mixer-test/run.sh`
+  compares them with the float ones on the PC: at most 3 of 32767 apart). At most 1.1 ms in one go.
+- Old 2DS, Green Hill 1, the same route, passes over 25 ms in ~22 s: 28 -> 2; repeated pictures 8 -> 2-4, with 3D forced 37 -> 5.
+- `SITE PACE` says the mixer's longest burst, `SITE SLOW` its time in each pass and the sounds playing. Measure with `SET csv 0`.
+
 ## Next steps (suggested order)
 
 Pending work is tracked in the GitHub issues (tinaut1986/RSDKv5-Decompilation); in short:
