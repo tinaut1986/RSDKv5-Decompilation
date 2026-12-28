@@ -2273,15 +2273,11 @@ bool DevTools::FrameEnd()
         objectEntityList[0].velocity.x = objectEntityList[0].velocity.y = 0;
     }
     if (sPendingScene >= 0) {
-        const SceneListInfo *l   = &sceneInfo.listCategory[sPendingCategory];
-        sceneInfo.activeCategory = (uint8)sPendingCategory;
-        sceneInfo.listPos        = (uint16)(l->sceneOffsetStart + sPendingScene);
-        sceneInfo.state          = ENGINESTATE_LOAD;
+        Port::LoadScene(sPendingCategory, sPendingScene);
         if (sPendingHard) { // a recorded run: a full load, not a reload of the same scene
             ForceHardReset(true);
             sPendingHard = false;
         }
-        PortGame_SceneMode(l->name);
         DevTools::Log("scene request: category %d scene %d", sPendingCategory, sPendingScene);
         sPendingScene = sPendingCategory = -1;
     }
