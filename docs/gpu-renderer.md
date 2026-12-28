@@ -404,6 +404,11 @@ assembled with `tools/gen-shader.sh x.v.pica` (picasso) into a committed `x_shbi
 - Masked batches are drawn quad by quad (draw where 1, raise to 2, second pass lowers to 1 where the colour drawn is the
   mask colour): within one draw call a later quad saw the stencil an earlier one had raised and drew nothing (the menu's
   diorama: a masked rectangle first, the scene's sprites after it). A 2 means "drawn over".
+- Only what may draw the mask colour gets the second pass (2026-12-28, `SplitMaskBatches`): each sprite slot knows whether
+  one of its pixels has that colour, so batches are cut into those that may and "clean" ones. Clean masked quads go in one
+  draw; the stencil is off before the first batch that may mark and after the last masked one. Old 2DS, one eye: main menu
+  5.6 -> 4.0 ms of GPU, the autosave notice 7.2 -> 4.6. The menus have depth since then (`MenuDepth`): with 3D the main
+  menu takes ~6.5-7.5 ms and holds 60.
 - Debug: `SITE SET depthmode` bit 3 paints the comparison (unblended), bit 7 its alpha as grey, bit 4 draws masked inks
   as plain sprites, bit 5 adds a red masked rectangle over the screen (shows where the stencil ends at 1), bit 6 tries
   the reverse alpha test.
