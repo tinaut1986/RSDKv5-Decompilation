@@ -207,6 +207,8 @@ void Port::LoadScene(int category, int scene)
     if (category < 0 || category >= sceneInfo.categoryCount || scene < 0 || scene >= sceneInfo.listCategory[category].sceneCount)
         return;
     StopFullScreen();
+    // The game stops its sound before it leaves a stage; a scene with no music of its own kept the last one's
+    for (int32 ch = 0; ch < CHANNEL_COUNT; ++ch) StopChannel(ch);
     const SceneListInfo *l   = &sceneInfo.listCategory[category];
     sceneInfo.activeCategory = (uint8)category;
     sceneInfo.listPos        = (uint16)(l->sceneOffsetStart + scene);
