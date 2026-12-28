@@ -94,6 +94,7 @@ struct Batch {
     uint8 fade;            // faded to the floor's fog colour by the vertex alpha's complement (as TEX_FLOOR*)
     uint8 proj;            // drawn with the rotozoom planes' program (sRotoProg): w and disparity in the vertex colour
     uint8 wave;            // Wave slot + 1: tile quads drawn into that slot's texture before the frame (0: on the screen)
+    uint8 clean;           // no pixel of the mask colour in it (SplitMaskBatches): no second pass
 };
 
 // Scissor rectangles (screen pixels x0, y0, x1, y1) of this frame: a rotated sprite or a 3D scene under a clip smaller
@@ -127,7 +128,7 @@ bool sDepths;  // this frame works out depths: stereo, or DEPTH TINT (which show
 bool sUfoStage; // a Special Stage (scene folder UFO*): depths of its own
 bool sUfoScene; // a Special Stage, depths or not (the floor window)
 bool sTitleScene; // the title screen (scene folder Title): depths of its own (TitleDepth)
-bool sMenuScene;   // the main menu and its pages: no depths
+bool sMenuScene;   // the main menu and its pages (MenuDepth)
 float sSlider; // 0..1
 int8 sDepth;   // depth of the command being emitted (0 when not stereo: no extra batches)
 float sEyeShift; // the eye being drawn: half the full disparity, signed (- left eye), times the slider (0: no 3D)
@@ -243,6 +244,8 @@ struct SprSlot {
     uint32 groups; // palette groups its pixels use (see sGroupGen)
     uint32 conv;   // sGen of the cell's content (0: none): a reconversion rewrites only the colours changed since
     uint32 used;   // sFrameNo of the last frame that drew it
+    uint16 maskTexel; // the mask colour its content was looked at for, and whether a pixel of it was ever that colour
+    uint8 hasMask;
 };
 
 struct Pending {
@@ -305,6 +308,8 @@ unsigned sDraw3DCount;
 unsigned sQuadCount;
 Batch sBatches[MAX_BATCHES];
 unsigned sBatchCount;
+uint16 sQuadSlot[MAX_QUADS]; // TEX_SPRITE quads: the atlas slot drawn (NO_SLOT: none, or not known)
+enum { NO_SLOT = 0xFFFF };
 Pending sPending[MAX_PENDING];
 unsigned sPendingCount;
 unsigned sSeenContent = ~0u;
@@ -965,6 +970,7 @@ void ConvertSprite(const Pending &p)
     static const uint8 my[8] = { 0, 2, 8, 10, 32, 34, 40, 42 };
     static const uint8 mx[8] = { 0, 1, 4, 5, 16, 17, 20, 21 };
     unsigned written = 0;
+    const u16 mask   = ToTexel((uint16)maskColor);
     if (s.conv) {
         // The cell holds the conversion of generation s.conv: rewrite only the texels of the colours changed since.
         // Studiopolis' shop windows (256x256) share a group with a pulsing colour: ~100 of their texels change.
@@ -981,6 +987,7 @@ void ConvertSprite(const Pending &p)
                 for (unsigned x = 0; x < w; ++x)
                     if (dirty[src[x]]) {
                         row[((x >> 3) << 6) + mx[x & 7]] = tex[src[x]];
+                        s.hasMask |= tex[src[x]] == mask;
                         ++written;
                     }
             }
@@ -1032,7 +1039,11 @@ void ConvertSprite(const Pending &p)
         uint32 groups = 0;
         for (unsigned idx = 1; idx < PALETTE_BANK_SIZE; ++idx)
             groups |= (uint32)seen[idx] << (idx >> 3);
-        s.groups = groups;
+        s.hasMask = 0;
+        for (unsigned idx = 1; idx < PALETTE_BANK_SIZE; ++idx)
+            s.hasMask |= seen[idx] && tex[idx] == mask;
+        s.maskTexel = mask;
+        s.groups    = groups;
         written  = s.w * s.h;
     }
     s.conv = sGen;
@@ -1077,6 +1088,7 @@ bool AddQuad(uint8 tex, uint8 blend, float x0, float y0, float x1, float y1, flo
     }
     ++sBatches[sBatchCount - 1].count;
     Vtx *v = &sVbo[sCur][sQuadCount * 4];
+    sQuadSlot[sQuadCount] = NO_SLOT;
     ++sQuadCount;
     (void)atlasW, (void)atlasH; // the shader's uvscale, set per texture, normalises the texel coordinates
     const int16 X0 = Quarter(x0), X1 = Quarter(x1), Y0 = Quarter(y0), Y1 = Quarter(y1);
@@ -1299,6 +1311,7 @@ bool EmitSpriteChunked(const Cmd &c, int32 X0, int32 Y0, int32 W0, int32 H0, int
             }
             if (!AddQuad(TEX_SPRITE, blend, dx0, dy0, dx1, dy1, tu0, tv0, tu1, tv1, SPR_ATLAS_W, SPR_ATLAS_H, 255, 255, 255, (uint8)alpha))
                 return Refuse(GpuRender::REASON_QUAD_LIMIT);
+            sQuadSlot[sQuadCount - 1] = (uint16)(slot - sSlots);
         }
     }
     return true;
@@ -1398,6 +1411,7 @@ bool EmitSprite(const Cmd &c)
     if (!AddQuad(TEX_SPRITE, blend, (float)x, (float)y, (float)(x + width), (float)(y + height), su0, sv0, su1, sv1, SPR_ATLAS_W, SPR_ATLAS_H, 255, 255, 255,
                  (uint8)alpha))
         return Refuse(GpuRender::REASON_QUAD_LIMIT);
+    sQuadSlot[sQuadCount - 1] = (uint16)(slot - sSlots);
     return true;
 }
 
@@ -1470,6 +1484,7 @@ bool EmitRoto(const Cmd &c)
     sScissor         = 0;
     if (!added)
         return Refuse(GpuRender::REASON_QUAD_LIMIT);
+    sQuadSlot[sQuadCount - 1] = (uint16)(slot - sSlots);
     return true;
 }
 
@@ -4307,6 +4322,68 @@ u32 MaskConstant()
     return 0xFF000000u | (b << 16) | (g << 8) | r;
 }
 
+// Whether a quad of the sprite atlas may draw the mask colour: what its slot's pixels hold, or a flat colour.
+bool QuadMayMask(unsigned q, u16 mask, u32 maskConst)
+{
+    if (sQuadSlot[q] != NO_SLOT) {
+        const SprSlot &s = sSlots[sQuadSlot[q]];
+        return s.hasMask || s.maskTexel != mask;
+    }
+    const Vtx *v = &sVbo[sCur][q * 4];
+    for (int i = 0; i < 4; ++i)
+        if (v[i].u != 4 || v[i].v != 4 || v[i].r != v[0].r || v[i].g != v[0].g || v[i].b != v[0].b)
+            return true;
+    return abs((int)v[0].r - (int)(maskConst & 0xFF)) <= 8 && abs((int)v[0].g - (int)((maskConst >> 8) & 0xFF)) <= 8
+           && abs((int)v[0].b - (int)((maskConst >> 16) & 0xFF)) <= 8;
+}
+
+// A flat quad of the mask colour itself.
+bool IsMaskColour(unsigned q, u32 maskConst)
+{
+    const Vtx *v = &sVbo[sCur][q * 4];
+    for (int i = 0; i < 4; ++i)
+        if (v[i].u != 4 || v[i].v != 4 || v[i].a != 255 || (v[i].r | v[i].g << 8 | v[i].b << 16) != (int)(maskConst & 0xFFFFFF))
+            return false;
+    return true;
+}
+
+// A mask frame's sprite batches, cut where their quads change between those that may draw the mask colour and those that
+// cannot (Batch::clean). Only the first need the second pass, and clean masked quads go in one draw: the menu's diorama
+// took 3.9 of the menu's 5.6 ms on an Old 3DS, most of it in second passes that found nothing.
+void SplitMaskBatches(u32 maskConst)
+{
+    static Batch in[MAX_BATCHES];
+    const unsigned n = sBatchCount;
+    const u16 mask   = ToTexel((uint16)maskColor);
+    memcpy(in, sBatches, n * sizeof(Batch));
+    sBatchCount = 0;
+    for (unsigned b = 0; b < n; ++b) {
+        const Batch &bt = in[b];
+        if (bt.tex != TEX_SPRITE || bt.wave || !bt.count || (bt.blend != BLEND_NORMAL && bt.blend != BLEND_MASKED && bt.blend != BLEND_UNMASKED)) {
+            sBatches[sBatchCount++] = bt;
+            continue;
+        }
+        const unsigned end = bt.first + bt.count;
+        for (unsigned q = bt.first; q < end;) {
+            const bool may = QuadMayMask(q, mask, maskConst);
+            if (may && bt.blend == BLEND_MASKED && sQuadSlot[q] == NO_SLOT && IsMaskColour(q, maskConst)) {
+                ++q; // the mask colour over the mask colour (the diorama's first rectangle) changes nothing
+                continue;
+            }
+            unsigned e     = q + 1;
+            while (e < end && QuadMayMask(e, mask, maskConst) == may)
+                ++e;
+            const bool room = sBatchCount + (n - b) < MAX_BATCHES; // else the rest in one, judged as a whole
+            Batch &o        = sBatches[sBatchCount++];
+            o               = bt;
+            o.first         = q;
+            o.count         = (room ? e : end) - q;
+            o.clean         = room && !may;
+            q += o.count;
+        }
+    }
+}
+
 // `texOnly`: the texture alone (the floor windows' lines carry their fade in the vertex alpha, not a transparency;
 // UFO_Plasma's mask colour is the same in every fog bank, so the unfaded texel is what the software compares).
 void SetCompareTexEnv(u32 mask, bool texOnly = false)
@@ -4623,14 +4700,35 @@ static int8 TitleDepth(const Cmd &c)
     }
 }
 
+// The menus have no camera either. The rings and circles of the background (group 0) are far behind; what is read and
+// pressed, on the screen plane; the main menu's diorama is a window: its frame on the screen plane, what is seen through
+// it (INK_MASKED) behind. It is drawn from front to back: the characters, the ground they stand on (the first wide
+// piece), then the scenery, each piece farther than the one before.
+static int sDioramaLevel;
+static int32 sDioramaPiece;
+
+static int8 MenuDepth(const Cmd &c)
+{
+    if (!c.group)
+        return c.type == CMD_CIRCLE || c.type == CMD_CIRCLE_OUTLINE ? STEREO_FAR : 0;
+    const bool sprite = c.type == CMD_SPRITE;
+    if ((!sprite && c.type != CMD_ROTO) || c.p[sprite ? 7 : 12] != INK_MASKED)
+        return 0;
+    const int32 piece = c.p[sprite ? 4 : 6] << 16 | (c.p[sprite ? 5 : 7] & 0xFFFF); // a piece repeated sideways is one level
+    if (c.p[sprite ? 2 : 4] >= 256 && piece != sDioramaPiece) {
+        ++sDioramaLevel;
+        sDioramaPiece = piece;
+    }
+    const int d = sDioramaLevel < 2 ? STEREO_FAR / 6 : STEREO_FAR / 6 + sDioramaLevel;
+    return (int8)(d > STEREO_FAR ? STEREO_FAR : d);
+}
+
 static int8 CmdDepth(const Cmd &c, unsigned index)
 {
     if (sTitleScene)
         return TitleDepth(c);
-    // The menus are flat but for their dialogs (group 13 and up), which had the whole screen drawn twice to stand out by
-    // two pixels: 48 fps on an Old 3DS (#44). Flat too, so one eye is drawn for both (FrameHasDepth).
-    if (sMenuScene)
-        return 0;
+    if (sMenuScene && c.group < 13)
+        return MenuDepth(c);
     if (c.type == CMD_LAYER) {
         const TileLayer *layer = (const TileLayer *)(uintptr_t)c.p[0];
         // The Special Stage: the sky layers scroll by deformation (parallax 1.0) but are the farthest thing; the floor
@@ -4833,6 +4931,7 @@ bool GpuRender::Render(const Stream &stream)
     sUfoScene = sceneInfo.listData && !strncmp(sceneInfo.listData[sceneInfo.listPos].folder, "UFO", 3);
     sUfoStage = sDepths && sceneInfo.listData && !strncmp(sceneInfo.listData[sceneInfo.listPos].folder, "UFO", 3);
     sTitleScene = sDepths && sceneInfo.listData && !strcmp(sceneInfo.listData[sceneInfo.listPos].folder, "Title");
+    sDioramaLevel = 0, sDioramaPiece = -1;
     sMenuScene  = sDepths && sceneInfo.listData && !strcmp(sceneInfo.listData[sceneInfo.listPos].folder, "Menu");
     if (sUfoStage)
         UfoDepths(stream);
@@ -5080,6 +5179,20 @@ bool GpuRender::Render(const Stream &stream)
     if (GpuRender::depthMode & 16) // debug: masked inks drawn as plain sprites
         maskFrame = false;
     const u32 maskConst = maskFrame ? MaskConstant() : 0;
+    // The stencil is kept from the first batch that may draw the mask colour (nothing is marked before it) to the last
+    // masked one (nothing looks at it after); the rest is drawn plainly.
+    unsigned maskStart = ~0u, maskEnd = 0;
+    if (maskFrame) {
+        SplitMaskBatches(maskConst);
+        for (unsigned b = 0; b < sBatchCount; ++b) {
+            const Batch &bt   = sBatches[b];
+            const bool masked = bt.blend == BLEND_MASKED || bt.blend == BLEND_UNMASKED;
+            if (maskStart == ~0u && !bt.wave && (masked || (bt.blend == BLEND_NORMAL && bt.tex != TEX_3D && !bt.clean)))
+                maskStart = b;
+            if (masked)
+                maskEnd = b + 1;
+        }
+    }
     // Depth matters to the 3D scenes, the stencil to the mask frame. Clear: depth to its far end for the depth mode in
     // use (24 low bits), stencil 0 (8 high bits).
     u32 cmd3dWords = 0, cmdEye0Start = 0; // SITE TIMES: the left eye's command words, and those of its 3D scenes
@@ -5089,15 +5202,17 @@ bool GpuRender::Render(const Stream &stream)
         GPUCMD_GetBuffer(&cb, &csz, &cmdEye0Start);
     }
     DrawWaves();
-    // Nothing off the screen plane (the menus, the title cards): the right eye would be the left one again, and one eye
+    // Nothing off the screen plane (a text screen, a title card): the right eye would be the left one again, and one eye
     // drawn is shown to both (C3DPresent::SetStereo). The Old 3DS's GPU did not reach 60 with a menu drawn twice (#44).
     if (sStereo && !FrameHasDepth())
         sStereo = false;
     C3D_RenderTarget *const eyeTarget[2] = { target, sStereo ? (C3D_RenderTarget *)C3DPresent::TargetRight() : NULL };
     C3DPresent::SetStereo(sStereo);
+    const bool maskedFrame = maskFrame;
     for (int eye = 0; eye < (sStereo ? 2 : 1); ++eye) {
     const u64 tEye = svcGetSystemTick();
     target    = eyeTarget[eye];
+    maskFrame = false; // from maskStart on
     sEyeShift = sStereo ? (eye ? 0.5f : -0.5f) * sSlider : 0.0f;
     if (eye) {
         // Never overflow the command buffer (a panic, a frozen console): the right eye only when it fits again.
@@ -5111,7 +5226,7 @@ bool GpuRender::Render(const Stream &stream)
             break;
         }
     }
-    C3D_RenderTargetClear(target, (sDraw3DCount || maskFrame) ? C3D_CLEAR_ALL : C3D_CLEAR_COLOR, 0x000000FF,
+    C3D_RenderTargetClear(target, (sDraw3DCount || maskedFrame) ? C3D_CLEAR_ALL : C3D_CLEAR_COLOR, 0x000000FF,
                           (GpuRender::depthMode & 4) ? 0 : 0x00FFFFFF);
     C3D_FrameDrawOn(target);
     C3D_CullFace(GPU_CULL_NONE);
@@ -5141,6 +5256,12 @@ bool GpuRender::Render(const Stream &stream)
     C3D_SetScissor(GPU_SCISSOR_DISABLE, 0, 0, 0, 0);
     for (unsigned b = 0; b < sBatchCount; ++b) {
         const Batch &bt = sBatches[b];
+        if (maskedFrame && maskFrame != (b >= maskStart && b < maskEnd)) {
+            maskFrame = !maskFrame;
+            C3D_StencilTest(false, GPU_ALWAYS, 0, 0xFF, 0xFF);
+            C3D_DepthTest(maskFrame, GPU_ALWAYS, GPU_WRITE_COLOR);
+            C3D_AlphaTest(maskFrame, GPU_GREATER, 0);
+        }
         if (bt.wave) // drawn into its texture already (DrawWaves)
             continue;
         if (in3D && bt.tex != TEX_3D) {
@@ -5423,6 +5544,13 @@ bool GpuRender::Render(const Stream &stream)
             C3D_AlphaTest(true, GPU_GREATER, 0);
             C3D_DepthTest(true, GPU_ALWAYS, GPU_WRITE_COLOR);
         };
+        if (maskFrame && bt.clean) {
+            // What it draws is not the mask colour, so a masked quad finds what the ones before it covered already at 0.
+            if (bt.blend == BLEND_MASKED)
+                C3D_StencilOp(GPU_STENCIL_KEEP, GPU_STENCIL_KEEP, GPU_STENCIL_ZERO);
+            C3D_DrawElements(GPU_TRIANGLES, (int)(bt.count * 6), C3D_UNSIGNED_SHORT, sIdx + bt.first * 6);
+            continue;
+        }
         if (maskFrame && bt.blend == BLEND_MASKED && !bt.disjoint) {
             // Quad by quad: inside one draw call a later quad would see the stencil an earlier one changed (1 -> 2)
             // before the second pass settled it, and draw nothing. (Disjoint quads, one a line, go in one draw: 240
