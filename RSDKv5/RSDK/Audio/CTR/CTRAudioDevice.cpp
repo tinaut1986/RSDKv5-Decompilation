@@ -11,10 +11,11 @@ using namespace RSDK;
 // heavily referenced:  https://github.com/devkitPro/3ds-examples/blob/master/audio/opus-decoding/source/main.c
 
 #define SAMPLE_RATE         (AUDIO_FREQUENCY)
-#define SAMPLES_PER_BUF     (SAMPLE_RATE * 60 / 1000)
+// 180 ms queued, in pieces of 20: three of 60 kept the core (the game's) for up to 10 ms in one go with several sounds
+#define SAMPLES_PER_BUF     (SAMPLE_RATE * 20 / 1000)
 #define CHANNELS_PER_SAMPLE (2)
 #define THREAD_STACK_SZ     (32 * 1024)
-#define WAVEBUF_COUNT       (3)
+#define WAVEBUF_COUNT       (9)
 
 static const int WAVEBUF_SIZE = SAMPLES_PER_BUF * CHANNELS_PER_SAMPLE *
                                 sizeof(int16);
@@ -24,6 +25,8 @@ Handle audioThreadRequest;
 
 volatile bool threadRunning;
 volatile u64 ctrAudioMixTicks; // time spent mixing (SITE C3D: the audio thread's share of its core)
+volatile u32 ctrAudioMixWorst; // the longest the mixer kept the core in one go (ticks; SITE PACE, which resets it)
+volatile u32 ctrAudioMixSounds; // channels playing in the last buffer mixed
 volatile u64 ctrAudioDecodeTicks; // time the music thread spent decoding the Ogg music
 volatile u32 ctrAudioUnderruns;   // wakes that found every buffer played (the DSP ran dry)
 volatile u32 ctrMusicStarved;     // music buffers the mixer found the decoder had not filled (heard as a gap)
@@ -394,6 +397,7 @@ void AudioThread(void* arg) {
   PrintLog(PRINT_NORMAL, "CTRAudioDevice: audio thread created\n");
 
   while (threadRunning) {
+    const u64 mixed = ctrAudioMixTicks;
     unsigned done = 0;
     for (size_t i = 0; i < WAVEBUF_COUNT; i++)
       done += wbuf[i].status == NDSP_WBUF_DONE;
@@ -407,11 +411,18 @@ void AudioThread(void* arg) {
       AudioDevice::ProcessAudioMixing(wbuf[i].data_pcm16, 
                                       SAMPLES_PER_BUF * CHANNELS_PER_SAMPLE);
       ctrAudioMixTicks += svcGetSystemTick() - t0;
+      u32 sounds = 0;
+      for (int c = 0; c < CHANNEL_COUNT; c++)
+        sounds += channels[c].state == CHANNEL_SFX || channels[c].state == CHANNEL_STREAM;
+      ctrAudioMixSounds = sounds;
       wbuf[i].nsamples = SAMPLES_PER_BUF;
       ndspChnWaveBufAdd(0, &wbuf[i]);
       DSP_FlushDataCache(wbuf[i].data_pcm16, WAVEBUF_SIZE);
     }
 
+    const u32 burst = (u32)(ctrAudioMixTicks - mixed);
+    if (burst > ctrAudioMixWorst)
+      ctrAudioMixWorst = burst;
     svcWaitSynchronization(audioThreadRequest, UINT64_MAX);
     svcClearEvent(audioThreadRequest);
   }

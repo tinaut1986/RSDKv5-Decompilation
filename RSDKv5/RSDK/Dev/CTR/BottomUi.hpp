@@ -44,7 +44,10 @@ void LoadArtAtBoot();
 void Touch(int x, int y);
 // The FPS counter of OPTIONS > SHOW FPS on the top screen: drawn with citro2d into the top target at the end of a
 // GPU frame, or into the software picture (RGB565) before it is presented.
-void DrawTopOverlayGpu(void *target); // C3D_RenderTarget*
+void DrawTopOverlayGpu(void *target, bool counter = true); // C3D_RenderTarget*; `counter`: the FPS too
+// The FPS counter (OPTIONS > SHOW FPS) as rectangles in top-screen pixels: 0xRRGGBB and alpha. Returns its version (never
+// 0); nothing is given when that is `have`, the version the caller holds already.
+unsigned CounterRects(void (*rect)(int x, int y, int w, int h, unsigned rgb, unsigned alpha), unsigned have);
 // While a video too big for the console plays (not converted on a PC): a line under its picture saying so
 void SetVideoNotice(bool on);
 void DrawTopOverlaySoft(unsigned short *fb, int pitch);
@@ -68,7 +71,8 @@ namespace BottomUi
 inline void Init() {}
 inline bool Ready() { return false; }
 inline void Update() {}
-inline void DrawTopOverlayGpu(void *) {}
+inline void DrawTopOverlayGpu(void *, bool = true) {}
+inline unsigned CounterRects(void (*)(int, int, int, int, unsigned, unsigned), unsigned) { return 1; }
 inline void DrawTopOverlaySoft(unsigned short *, int) {}
 inline void DrawInTopFrame() {}
 #if RETRO_PLATFORM == RETRO_VITA

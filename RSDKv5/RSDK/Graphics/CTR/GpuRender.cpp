@@ -94,6 +94,7 @@ struct Batch {
     uint8 fade;            // faded to the floor's fog colour by the vertex alpha's complement (as TEX_FLOOR*)
     uint8 proj;            // drawn with the rotozoom planes' program (sRotoProg): w and disparity in the vertex colour
     uint8 wave;            // Wave slot + 1: tile quads drawn into that slot's texture before the frame (0: on the screen)
+    uint8 clean;           // no pixel of the mask colour in it (SplitMaskBatches): no second pass
 };
 
 // Scissor rectangles (screen pixels x0, y0, x1, y1) of this frame: a rotated sprite or a 3D scene under a clip smaller
@@ -107,7 +108,7 @@ uint8 sScissor;
 bool ScissorFor(const int16 *clip)
 {
     sScissor = 0;
-    if (clip[0] <= 0 && clip[1] <= 0 && clip[2] >= screens[0].size.x && clip[3] >= screens[0].size.y)
+    if (clip[0] <= 0 && clip[1] <= 0 && clip[2] >= screens[viewScreen].size.x && clip[3] >= screens[viewScreen].size.y)
         return true;
     for (unsigned i = 1; i < sScissorCount; ++i)
         if (!memcmp(sScissors[i], clip, sizeof(sScissors[i]))) {
@@ -127,6 +128,7 @@ bool sDepths;  // this frame works out depths: stereo, or DEPTH TINT (which show
 bool sUfoStage; // a Special Stage (scene folder UFO*): depths of its own
 bool sUfoScene; // a Special Stage, depths or not (the floor window)
 bool sTitleScene; // the title screen (scene folder Title): depths of its own (TitleDepth)
+bool sMenuScene;   // the main menu and its pages (MenuDepth)
 float sSlider; // 0..1
 int8 sDepth;   // depth of the command being emitted (0 when not stereo: no extra batches)
 float sEyeShift; // the eye being drawn: half the full disparity, signed (- left eye), times the slider (0: no 3D)
@@ -147,7 +149,8 @@ int8 ParallaxDepth(int32 f)
 {
     if (f < 0)
         f = 0;
-    const int d    = (int)roundf((0x100 - f) * STEREO_FAR / 256.0f);
+    const int n    = (0x100 - f) * STEREO_FAR;
+    const int d    = n < 0 ? -((128 - n) >> 8) : (n + 128) >> 8; // rounded; in integers: asked for on every line
     const int front = -(STEREO_FAR / 2);
     return (int8)(d < front ? front : d);
 }
@@ -235,12 +238,15 @@ void FreeRotoTex(RotoTex &r)
 }
 
 struct SprSlot {
-    uint64 key; // 0 = free
+    uint64 key; // 0 = free, SPR_DEAD = given back (EvictSprites): a probe goes on past it
     uint16 x, y, w, h; // atlas position and padded (multiple of 8) size
     uint16 srcW, srcH;
     uint32 stamp;  // sGen when converted (0: never)
     uint32 groups; // palette groups its pixels use (see sGroupGen)
     uint32 conv;   // sGen of the cell's content (0: none): a reconversion rewrites only the colours changed since
+    uint32 used;   // sFrameNo of the last frame that drew it
+    uint16 maskTexel; // the mask colour its content was looked at for, and whether a pixel of it was ever that colour
+    uint8 hasMask;
 };
 
 struct Pending {
@@ -303,6 +309,8 @@ unsigned sDraw3DCount;
 unsigned sQuadCount;
 Batch sBatches[MAX_BATCHES];
 unsigned sBatchCount;
+uint16 sQuadSlot[MAX_QUADS]; // TEX_SPRITE quads: the atlas slot drawn (NO_SLOT: none, or not known)
+enum { NO_SLOT = 0xFFFF };
 Pending sPending[MAX_PENDING];
 unsigned sPendingCount;
 unsigned sSeenContent = ~0u;
@@ -330,6 +338,7 @@ unsigned sVirtUsed;
 int16 sTileCell[BANKS][TILE_IDS];
 uint32 sTileStamp[BANKS][TILE_IDS];
 uint32 sTileGroups[TILE_IDS];  // palette groups the tile's pixels use
+uint8 sTileColors[TILE_COUNT][32]; // the colours they use, a bit each; the four flips of a tile have the same ones
 uint8 sTileGroupsOk[TILE_IDS]; // sTileGroups is known (computed once per tile content, not per conversion)
 uint32 sTileHash[TILE_COUNT];  // content of each base tile when DrawAniTile last touched it (it rewrites unchanged frames too)
 bool sSprFull;                 // the last ATLAS_FULL came from the sprite atlas
@@ -339,6 +348,10 @@ unsigned sFreeCount;
 
 // Sprite cache: shelves of 8-pixel granularity
 SprSlot sSlots[SPR_SLOTS];
+const uint64 SPR_DEAD = 2; // no real key: those are odd
+uint32 sFrameNo;           // frames built, for SprSlot::used
+uint16 sLive[SPR_SLOTS];   // the slots in use, in no order (EvictSprites: the table is 200 KB to walk)
+unsigned sLiveCount;
 struct Shelf {
     uint16 y, h, xUsed;
 };
@@ -393,7 +406,7 @@ inline void Dirty(unsigned &lo, unsigned &hi, unsigned atlasW, unsigned X, unsig
 void ResetSprites()
 {
     memset(sSlots, 0, sizeof(sSlots));
-    sShelfCount = sSlotsUsed = 0;
+    sShelfCount = sSlotsUsed = sLiveCount = 0;
     sShelfNextY = 0;
     // The solid-colour block at the atlas origin (8x8, opaque white) and the shelf it opens.
     sShelves[0] = { 0, 8, 8 };
@@ -660,10 +673,16 @@ void EvictTiles()
 // cycles 232-239 each frame: groups are 8 colours, most tiles use only some of them).
 bool TileColorsChanged(unsigned bank, unsigned id, uint32 stamp)
 {
-    const uint8 *px = &tilesetPixels[TILE_DATASIZE * id];
-    for (unsigned i = 0; i < TILE_DATASIZE; ++i)
-        if (px[i] && sColorGen[bank][px[i]] > stamp)
-            return true;
+    const uint8 *used = sTileColors[id % TILE_COUNT];
+    for (uint32 groups = sTileGroups[id]; groups; groups &= groups - 1) {
+        const unsigned g = __builtin_ctz(groups);
+        if (sGroupGen[bank][g] <= stamp)
+            continue;
+        const uint32 *gen = &sColorGen[bank][g << 3];
+        for (unsigned c = used[g]; c; c &= c - 1)
+            if (gen[__builtin_ctz(c)] > stamp)
+                return true;
+    }
     return false;
 }
 
@@ -737,10 +756,57 @@ bool AllocSprite(unsigned w8, unsigned h8, unsigned *x, unsigned *y)
         sShelfNextY += (uint16)h8;
         best = (int)sShelfCount++;
     }
+    if (!sShelves[best].xUsed && sShelves[best].h > h8 && sShelfCount < SPR_ATLAS_H / 8) {
+        // An empty shelf (EvictSprites joins the neighbouring ones): only the height needed, the rest is another one
+        sShelves[sShelfCount++] = { (uint16)(sShelves[best].y + h8), (uint16)(sShelves[best].h - h8), 0 };
+        sShelves[best].h = (uint16)h8;
+    }
     *x = sShelves[best].xUsed;
     *y = sShelves[best].y;
     sShelves[best].xUsed += (uint16)w8;
     return true;
+}
+
+// The sprite atlas is full: give back the cells of the sprites not drawn in the last `frames` frames (0: in this one).
+// The others stay where they are, so what the frame has built so far stays good. Emptying the whole atlas instead had
+// every sprite on screen converted again in one frame: 30 ms in the main menu on an Old 3DS at each few options.
+void EvictSprites(uint32 frames)
+{
+    uint16 shelfUsed[SPR_ATLAS_H / 8] = {}; // by the shelf's y / 8: how far its sprites reach
+    shelfUsed[0] = 8;                       // the solid block
+    for (unsigned k = 0; k < sLiveCount;) {
+        const unsigned i = sLive[k];
+        SprSlot &s       = sSlots[i];
+        if (sFrameNo - s.used <= frames) {
+            uint16 &reach = shelfUsed[s.y >> 3];
+            if (s.x + s.w > reach)
+                reach = (uint16)(s.x + s.w);
+            ++k;
+            continue;
+        }
+        s.key    = SPR_DEAD;
+        sLive[k] = sLive[--sLiveCount];
+        // Dead slots before a free one end no probe: free too
+        for (unsigned j = i; sSlots[j].key == SPR_DEAD && !sSlots[(j + 1) % SPR_SLOTS].key; j = (j + SPR_SLOTS - 1) % SPR_SLOTS) {
+            sSlots[j].key = 0;
+            --sSlotsUsed;
+        }
+    }
+    // The shelves from the top down, the empty ones in a row as one
+    uint16 height[SPR_ATLAS_H / 8] = {};
+    for (unsigned k = 0; k < sShelfCount; ++k)
+        height[sShelves[k].y >> 3] = sShelves[k].h;
+    sShelfCount = 0;
+    for (unsigned y = 0; y < sShelfNextY; y += height[y >> 3]) {
+        const uint16 used = shelfUsed[y >> 3], h = height[y >> 3];
+        if (!used && sShelfCount && !sShelves[sShelfCount - 1].xUsed)
+            sShelves[sShelfCount - 1].h += h;
+        else
+            sShelves[sShelfCount++] = { (uint16)y, h, used };
+    }
+    if (!sShelves[sShelfCount - 1].xUsed)
+        sShelfNextY = sShelves[--sShelfCount].y;
+    ++sStats.spriteEvictions;
 }
 
 unsigned sBadData;   // which check of EnsureSprite failed (GpuRender::ReasonName)
@@ -755,7 +821,7 @@ struct ConvEntry {
     bool fresh;
 };
 ConvEntry sConvTop[6];
-unsigned sConvTopCount, sConvTiles, sConvTilesSame, sConvSprites, sConvSpritesSame, sConvSpritePixels, sConvSpriteChanged;
+unsigned sConvTopCount, sConvTiles, sConvSprites, sConvSpritesSame, sConvSpritePixels, sConvSpriteChanged;
 char sConvReport[600] = "-";
 #endif
 
@@ -776,6 +842,7 @@ SprSlot *EnsureSprite(unsigned sheet, unsigned bank, int sprX, int sprY, int w, 
     }
     const uint64 key = SprKey(sheet, bank, sprX, sprY, w, h);
     unsigned i       = (unsigned)((key ^ (key >> 29) ^ (key >> 13)) * 2654435761u) % SPR_SLOTS;
+    int dead         = -1; // the first dead slot passed: a new sprite goes there
     for (unsigned probe = 0; probe < SPR_SLOTS; ++probe, i = (i + 1) % SPR_SLOTS) {
         SprSlot &s = sSlots[i];
         if (s.key == key) {
@@ -789,8 +856,11 @@ SprSlot *EnsureSprite(unsigned sheet, unsigned bank, int sprX, int sprY, int w, 
                 s.stamp = sGen;
                 sPending[sPendingCount++] = { 1, (uint8)bank, (uint16)i, 0 };
             }
+            s.used = sFrameNo;
             return &s;
         }
+        if (s.key == SPR_DEAD && dead < 0)
+            dead = (int)i;
         if (!s.key) {
             if (sSlotsUsed >= SPR_SLOTS * 3 / 4 || sPendingCount >= MAX_PENDING) {
                 sSprFull = true;
@@ -799,18 +869,37 @@ SprSlot *EnsureSprite(unsigned sheet, unsigned bank, int sprX, int sprY, int w, 
             }
             const unsigned w8 = (w + 7) & ~7u, h8 = (h + 7) & ~7u;
             unsigned ax, ay;
-            if (!AllocSprite(w8, h8, &ax, &ay)) {
+            bool room = AllocSprite(w8, h8, &ax, &ay);
+            if (!room) {
+                EvictSprites(60);
+                if (!(room = AllocSprite(w8, h8, &ax, &ay))) {
+                    EvictSprites(0);
+                    room = AllocSprite(w8, h8, &ax, &ay);
+                }
+                // The slots given back: the search for this one's place once more, now there is a cell for it
+                dead = -1;
+                i    = (unsigned)((key ^ (key >> 29) ^ (key >> 13)) * 2654435761u) % SPR_SLOTS;
+                while (sSlots[i].key & 1)
+                    i = (i + 1) % SPR_SLOTS;
+            }
+            if (!room) {
                 sSprFull = true;
                 *refuse  = GpuRender::REASON_ATLAS_FULL;
                 return NULL;
             }
+            if (dead >= 0)
+                i = (unsigned)dead;
+            SprSlot &s = sSlots[i];
+            if (!s.key)
+                ++sSlotsUsed;
             s.key  = key;
+            s.used = sFrameNo;
+            sLive[sLiveCount++] = (uint16)i;
             s.x    = (uint16)ax, s.y = (uint16)ay, s.w = (uint16)w8, s.h = (uint16)h8;
             s.srcW = (uint16)w, s.srcH = (uint16)h;
             s.stamp  = sGen;
             s.groups = 0;
             s.conv   = 0;
-            ++sSlotsUsed;
             sPending[sPendingCount++] = { 1, (uint8)bank, (uint16)i, 0 };
             return &s;
         }
@@ -826,33 +915,41 @@ void ConvertTile(const Pending &p)
     const u16 *tex   = sTexPal[p.bank];
     if (!sTileGroupsOk[p.id]) {
         uint32 groups = 0;
+        uint8 *used   = sTileColors[p.id % TILE_COUNT];
+        memset(used, 0, 32);
         for (unsigned i = 0; i < TILE_DATASIZE; ++i)
-            groups |= (src[i] ? 1u : 0u) << (src[i] >> 3);
+            used[src[i] >> 3] |= 1 << (src[i] & 7);
+        used[0] &= ~1; // index 0 is transparent in every palette
+        for (unsigned g = 0; g < 32; ++g)
+            groups |= (used[g] ? 1u : 0u) << g;
         sTileGroups[p.id]   = groups;
         sTileGroupsOk[p.id] = 1;
     }
     // Four 8x8 blocks, each 64 texels in Morton order: Morton(x, y) = mx[x] | my[y] (the bits interleave).
     static const uint8 my[8] = { 0, 2, 8, 10, 32, 34, 40, 42 };
-#if MANIA_DEV_TOOLS
-    unsigned changed = 0;
-#endif
+    // Two texels a write, and four pixels like the last four are not looked up again.
+    uint32 last = 0, out0 = 0, out2 = 0; // (four transparent pixels)
     for (unsigned by = 0; by < 2; ++by)
         for (unsigned bx = 0; bx < 2; ++bx) {
             u16 *blk        = &sTileData[(((Y >> 3) + by) * (TILE_ATLAS_W >> 3) + (X >> 3) + bx) << 6];
             const uint8 *sp = src + by * 8 * 16 + bx * 8;
             for (unsigned y = 0; y < 8; ++y, sp += 16) {
                 u16 *b = blk + my[y];
-#if MANIA_DEV_TOOLS
-                changed |= (b[0] ^ tex[sp[0]]) | (b[1] ^ tex[sp[1]]) | (b[4] ^ tex[sp[2]]) | (b[5] ^ tex[sp[3]]) | (b[16] ^ tex[sp[4]])
-                           | (b[17] ^ tex[sp[5]]) | (b[20] ^ tex[sp[6]]) | (b[21] ^ tex[sp[7]]);
-#endif
-                b[0] = tex[sp[0]], b[1] = tex[sp[1]], b[4] = tex[sp[2]], b[5] = tex[sp[3]];
-                b[16] = tex[sp[4]], b[17] = tex[sp[5]], b[20] = tex[sp[6]], b[21] = tex[sp[7]];
+                for (unsigned half = 0; half < 2; ++half, b += 16) {
+                    uint32 px;
+                    memcpy(&px, sp + half * 4, 4);
+                    if (px != last) {
+                        last = px;
+                        out0 = tex[px & 0xFF] | ((uint32)tex[(px >> 8) & 0xFF] << 16);
+                        out2 = tex[(px >> 16) & 0xFF] | ((uint32)tex[px >> 24] << 16);
+                    }
+                    uint32 *out = (uint32 *)b; // texels 0, 1 and 4, 5
+                    out[0] = out0, out[2] = out2;
+                }
             }
         }
 #if MANIA_DEV_TOOLS
     ++sConvTiles;
-    sConvTilesSame += !changed;
 #endif
     Dirty(sTileDirtyLo, sTileDirtyHi, TILE_ATLAS_W, X, Y, 16, 16);
     ++sStats.tileConversions;
@@ -874,6 +971,7 @@ void ConvertSprite(const Pending &p)
     static const uint8 my[8] = { 0, 2, 8, 10, 32, 34, 40, 42 };
     static const uint8 mx[8] = { 0, 1, 4, 5, 16, 17, 20, 21 };
     unsigned written = 0;
+    const u16 mask   = ToTexel((uint16)maskColor);
     if (s.conv) {
         // The cell holds the conversion of generation s.conv: rewrite only the texels of the colours changed since.
         // Studiopolis' shop windows (256x256) share a group with a pulsing colour: ~100 of their texels change.
@@ -890,13 +988,16 @@ void ConvertSprite(const Pending &p)
                 for (unsigned x = 0; x < w; ++x)
                     if (dirty[src[x]]) {
                         row[((x >> 3) << 6) + mx[x & 7]] = tex[src[x]];
+                        s.hasMask |= tex[src[x]] == mask;
                         ++written;
                     }
             }
     }
     else {
         // A whole conversion, by 8x8 blocks of the atlas (the PICA's Morton order inside each)
-        uint32 groups = 0;
+        // Four pixels at a time: they are 0 (transparent) or the same as the last four most of the time.
+        uint8 seen[PALETTE_BANK_SIZE] = {};
+        uint32 last = 0;
         for (unsigned by = 0; by < s.h; by += 8)
             for (unsigned bx = 0; bx < s.w; bx += 8) {
                 u16 *blk = &sSprData[(((s.y + by) >> 3) * (SPR_ATLAS_W >> 3) + ((s.x + bx) >> 3)) << 6];
@@ -908,14 +1009,42 @@ void ConvertSprite(const Pending &p)
                         continue;
                     }
                     const uint8 *src = &g.pixels[(sprY + by + y) * g.width + sprX + bx];
-                    for (unsigned x = 0; x < 8; ++x) {
-                        const unsigned idx = bx + x < w ? src[x] : 0;
-                        groups |= (idx ? 1u : 0u) << (idx >> 3);
-                        b[mx[x]] = tex[idx];
+                    if (bx + 8 > w) {
+                        for (unsigned x = 0; x < 8; ++x) {
+                            const unsigned idx = bx + x < w ? src[x] : 0;
+                            seen[idx]          = 1;
+                            b[mx[x]]           = tex[idx];
+                        }
+                        continue;
+                    }
+                    if (!(bx & 24))
+                        __builtin_prefetch(src + 32);
+                    for (unsigned half = 0; half < 2; ++half, src += 4, b += 16) {
+                        uint32 px;
+                        memcpy(&px, src, 4);
+                        uint32 *out = (uint32 *)b; // texels 0, 1 and 4, 5
+                        if (!px) {
+                            out[0] = out[2] = 0;
+                            continue;
+                        }
+                        const unsigned p0 = px & 0xFF, p1 = (px >> 8) & 0xFF, p2 = (px >> 16) & 0xFF, p3 = px >> 24;
+                        if (px != last) {
+                            last     = px;
+                            seen[p0] = seen[p1] = seen[p2] = seen[p3] = 1;
+                        }
+                        out[0] = tex[p0] | ((uint32)tex[p1] << 16);
+                        out[2] = tex[p2] | ((uint32)tex[p3] << 16);
                     }
                 }
             }
-        s.groups = groups;
+        uint32 groups = 0;
+        for (unsigned idx = 1; idx < PALETTE_BANK_SIZE; ++idx)
+            groups |= (uint32)seen[idx] << (idx >> 3);
+        s.hasMask = 0;
+        for (unsigned idx = 1; idx < PALETTE_BANK_SIZE; ++idx)
+            s.hasMask |= seen[idx] && tex[idx] == mask;
+        s.maskTexel = mask;
+        s.groups    = groups;
         written  = s.w * s.h;
     }
     s.conv = sGen;
@@ -960,6 +1089,7 @@ bool AddQuad(uint8 tex, uint8 blend, float x0, float y0, float x1, float y1, flo
     }
     ++sBatches[sBatchCount - 1].count;
     Vtx *v = &sVbo[sCur][sQuadCount * 4];
+    sQuadSlot[sQuadCount] = NO_SLOT;
     ++sQuadCount;
     (void)atlasW, (void)atlasH; // the shader's uvscale, set per texture, normalises the texel coordinates
     const int16 X0 = Quarter(x0), X1 = Quarter(x1), Y0 = Quarter(y0), Y1 = Quarter(y1);
@@ -1127,9 +1257,10 @@ bool SpriteInk(int32 ink, int32 *alpha, uint8 *blend, bool *skip)
     }
 }
 
-// A sprite too big for one atlas entry (menu pictures, wide parallax pieces): the part on screen is cut into chunks of
-// CHUNK x CHUNK sheet pixels aligned on the sheet, each cached as a sprite of its own, so frames reuse them.
-enum { CHUNK = 128 };
+// A big sprite, or one too big for an atlas entry (menu pictures, wide parallax pieces): the part on screen is cut into chunks of
+// CHUNK x CHUNK sheet pixels aligned on the sheet, each cached as a sprite of its own, so frames reuse them. (Of 128,
+// more than was in sight got converted: the main menu's pictures, on an Old 3DS.)
+enum { CHUNK = 64, CHUNK_OVER = 128 * 128 };
 
 bool EmitSpriteChunked(const Cmd &c, int32 X0, int32 Y0, int32 W0, int32 H0, int32 sprX0, int32 sprY0, int32 direction, int32 sheetID, uint8 blend,
                        int32 alpha)
@@ -1153,8 +1284,8 @@ bool EmitSpriteChunked(const Cmd &c, int32 X0, int32 Y0, int32 W0, int32 H0, int
     const GFXSurface &g = gfxSurface[sheetID < SURFACE_COUNT ? sheetID : 0];
     for (int32 cv = sv0 - (sv0 % CHUNK); cv < sv1; cv += CHUNK) {
         for (int32 cu = su0 - (su0 % CHUNK); cu < su1; cu += CHUNK) {
-            // The chunk cached is the grid cell cut to the sprite's frame and the sheet (a 512x32 strip takes 128x32
-            // chunks, not 128x128: the menu's diorama filled the atlas); the visible part of it is drawn.
+            // The chunk cached is the grid cell cut to the sprite's frame and the sheet (a 512x32 strip takes 64x32
+            // chunks, not 64x64: the menu's diorama filled the atlas); the visible part of it is drawn.
             int32 ku0 = cu > sprX0 ? cu : sprX0, ku1 = cu + CHUNK < sprX0 + W0 ? cu + CHUNK : sprX0 + W0;
             int32 kv0 = cv > sprY0 ? cv : sprY0, kv1 = cv + CHUNK < sprY0 + H0 ? cv + CHUNK : sprY0 + H0;
             ku1 = ku1 < g.width ? ku1 : g.width;
@@ -1181,6 +1312,7 @@ bool EmitSpriteChunked(const Cmd &c, int32 X0, int32 Y0, int32 W0, int32 H0, int
             }
             if (!AddQuad(TEX_SPRITE, blend, dx0, dy0, dx1, dy1, tu0, tv0, tu1, tv1, SPR_ATLAS_W, SPR_ATLAS_H, 255, 255, 255, (uint8)alpha))
                 return Refuse(GpuRender::REASON_QUAD_LIMIT);
+            sQuadSlot[sQuadCount - 1] = (uint16)(slot - sSlots);
         }
     }
     return true;
@@ -1223,7 +1355,7 @@ bool EmitSprite(const Cmd &c)
         default: return Refuse(GpuRender::REASON_INK, (unsigned)ink);
     }
 
-    if (w0 * h0 > SPR_MAX_PIXELS || w0 > 512 || h0 > 256)
+    if (w0 * h0 > CHUNK_OVER || w0 > 512 || h0 > 256)
         return EmitSpriteChunked(c, x, y, w0, h0, sprX0, sprY0, direction, sheetID, blend, alpha);
 
     int32 widthFlip = width, heightFlip = height;
@@ -1280,6 +1412,7 @@ bool EmitSprite(const Cmd &c)
     if (!AddQuad(TEX_SPRITE, blend, (float)x, (float)y, (float)(x + width), (float)(y + height), su0, sv0, su1, sv1, SPR_ATLAS_W, SPR_ATLAS_H, 255, 255, 255,
                  (uint8)alpha))
         return Refuse(GpuRender::REASON_QUAD_LIMIT);
+    sQuadSlot[sQuadCount - 1] = (uint16)(slot - sSlots);
     return true;
 }
 
@@ -1337,7 +1470,7 @@ bool EmitRoto(const Cmd &c)
         return PerBankRun(c, by0, by1, [](const Cmd &cc) { return EmitRoto(cc); });
     // A sprite crossing a clip rectangle smaller than the screen is scissored to it.
     const bool crosses = (minX < c.clip[0] && c.clip[0] > 0) || (minY < c.clip[1] && c.clip[1] > 0) ||
-                         (maxX > c.clip[2] && c.clip[2] < screens[0].size.x) || (maxY > c.clip[3] && c.clip[3] < screens[0].size.y);
+                         (maxX > c.clip[2] && c.clip[2] < screens[viewScreen].size.x) || (maxY > c.clip[3] && c.clip[3] < screens[viewScreen].size.y);
     if (crosses && !ScissorFor(c.clip))
         return Refuse(GpuRender::REASON_UNSUPPORTED, CMD_ROTO);
     int refuse;
@@ -1352,6 +1485,7 @@ bool EmitRoto(const Cmd &c)
     sScissor         = 0;
     if (!added)
         return Refuse(GpuRender::REASON_QUAD_LIMIT);
+    sQuadSlot[sQuadCount - 1] = (uint16)(slot - sSlots);
     return true;
 }
 
@@ -1386,8 +1520,8 @@ bool EmitPolygon(const Cmd &c, const Vector2 *v, int32 n, const uint32 *colors, 
     const int32 cx1 = c.clip[0] << 16, cy1 = c.clip[1] << 16, cx2 = c.clip[2] << 16, cy2 = c.clip[3] << 16;
     if (maxX <= cx1 || minX >= cx2 || maxY <= cy1 || minY >= cy2)
         return true;
-    if ((minX < cx1 && c.clip[0] > 0) || (minY < cy1 && c.clip[1] > 0) || (maxX > cx2 && c.clip[2] < screens[0].size.x)
-        || (maxY > cy2 && c.clip[3] < screens[0].size.y))
+    if ((minX < cx1 && c.clip[0] > 0) || (minY < cy1 && c.clip[1] > 0) || (maxX > cx2 && c.clip[2] < screens[viewScreen].size.x)
+        || (maxY > cy2 && c.clip[3] < screens[viewScreen].size.y))
         return Refuse(GpuRender::REASON_UNSUPPORTED, colors ? CMD_BLENDED_FACE : CMD_FACE);
 
     for (int32 i = 1; i + 1 < n; i += 2) {
@@ -1460,8 +1594,8 @@ bool EmitRing(const Cmd &c, int32 x, int32 y, int32 inner, int32 outer, uint32 c
     }
     if (x + outer < c.clip[0] || x - outer >= c.clip[2] || y + outer < c.clip[1] || y - outer >= c.clip[3])
         return true;
-    if ((x - outer < c.clip[0] && c.clip[0] > 0) || (y - outer < c.clip[1] && c.clip[1] > 0) || (x + outer >= c.clip[2] && c.clip[2] < screens[0].size.x)
-        || (y + outer >= c.clip[3] && c.clip[3] < screens[0].size.y))
+    if ((x - outer < c.clip[0] && c.clip[0] > 0) || (y - outer < c.clip[1] && c.clip[1] > 0) || (x + outer >= c.clip[2] && c.clip[2] < screens[viewScreen].size.x)
+        || (y + outer >= c.clip[3] && c.clip[3] < screens[viewScreen].size.y))
         return Refuse(GpuRender::REASON_UNSUPPORTED, inner > 0 ? CMD_CIRCLE_OUTLINE : CMD_CIRCLE);
     uint8 r, g, b;
     Widen565(color, &r, &g, &b);
@@ -1847,7 +1981,7 @@ bool EmitFill(const Cmd &c)
     const uint16 rr = rgb32To16_B[(color >> 0x10) & 0xFF], gg = rgb32To16_B[(color >> 0x08) & 0xFF], bb = rgb32To16_B[(color >> 0x00) & 0xFF];
     // rgb32To16_B gives a 5-bit value for each channel (the software uses it for all three).
     const uint8 r = (uint8)((rr << 3) | (rr >> 2)), g = (uint8)((gg << 3) | (gg >> 2)), b = (uint8)((bb << 3) | (bb >> 2));
-    if (!AddQuad(TEX_SPRITE, BLEND_FILL, 0.0f, 0.0f, (float)screens[0].size.x, (float)screens[0].size.y, 4.0f, 4.0f, 4.0f, 4.0f, SPR_ATLAS_W, SPR_ATLAS_H,
+    if (!AddQuad(TEX_SPRITE, BLEND_FILL, 0.0f, 0.0f, (float)screens[viewScreen].size.x, (float)screens[viewScreen].size.y, 4.0f, 4.0f, 4.0f, 4.0f, SPR_ATLAS_W, SPR_ATLAS_H,
                  r, g, b, 255, (uint32)aR | ((uint32)aG << 8) | ((uint32)aB << 16) | (0xFFu << 24)))
         return Refuse(GpuRender::REASON_QUAD_LIMIT);
     return true;
@@ -2063,7 +2197,7 @@ bool EmitSoftLayer(const Cmd &c, TileLayer *layer, const ScanlineInfo *sl, int k
 {
     if (!sSoftData || !C3DPresent::Staging())
         return Refuse(GpuRender::REASON_UNSUPPORTED, 100 + kind);
-    const int x1 = c.clip[0] < 0 ? 0 : c.clip[0], x2 = c.clip[2] > screens[0].pitch ? screens[0].pitch : c.clip[2];
+    const int x1 = c.clip[0] < 0 ? 0 : c.clip[0], x2 = c.clip[2] > screens[viewScreen].pitch ? screens[viewScreen].pitch : c.clip[2];
     const int y1 = c.clip[1] < 0 ? 0 : c.clip[1], y2 = c.clip[3] > SCREEN_YSIZE ? SCREEN_YSIZE : c.clip[3];
     if (x1 >= x2 || y1 >= y2)
         return true;
@@ -2073,9 +2207,9 @@ bool EmitSoftLayer(const Cmd &c, TileLayer *layer, const ScanlineInfo *sl, int k
 
     // The engine's function, on screen 1, with the state the layer was recorded with.
     ScreenInfo &scr  = screens[1];
-    scr.size         = screens[0].size;
-    scr.center       = screens[0].center;
-    scr.pitch        = screens[0].pitch;
+    scr.size         = screens[viewScreen].size;
+    scr.center       = screens[viewScreen].center;
+    scr.pitch        = screens[viewScreen].pitch;
     scr.position.x   = c.pos[0];
     scr.position.y   = c.pos[1];
     scr.clipBound_X1 = x1, scr.clipBound_Y1 = y1, scr.clipBound_X2 = x2, scr.clipBound_Y2 = y2;
@@ -3435,7 +3569,7 @@ bool EmitDeformed(const Cmd &c, const ScanlineInfo *sl)
         return true;
     const RotoSrc src = { NULL, &g };
     bool handled;
-    if (!EmitRotoTex(src, w, h, sl + (y1 - c.clip[1]), 0, screens[0].pitch, y1, y2, 0.0f, &handled, blend, 0x00FFFFFFu | ((uint32)a << 24)))
+    if (!EmitRotoTex(src, w, h, sl + (y1 - c.clip[1]), 0, screens[viewScreen].pitch, y1, y2, 0.0f, &handled, blend, 0x00FFFFFFu | ((uint32)a << 24)))
         return false;
     return handled ? true : Refuse(GpuRender::REASON_UNSUPPORTED, c.type);
 }
@@ -3715,7 +3849,7 @@ void UploadStrips()
 
 bool EmitLayerRotozoom(const Cmd &c, TileLayer *layer, const ScanlineInfo *sl)
 {
-    const int x1 = c.clip[0] < 0 ? 0 : c.clip[0], x2 = c.clip[2] > screens[0].pitch ? screens[0].pitch : c.clip[2];
+    const int x1 = c.clip[0] < 0 ? 0 : c.clip[0], x2 = c.clip[2] > screens[viewScreen].pitch ? screens[viewScreen].pitch : c.clip[2];
     const int y1 = c.clip[1] < 0 ? 0 : c.clip[1], y2 = c.clip[3] > SCREEN_YSIZE ? SCREEN_YSIZE : c.clip[3];
     if (x1 >= x2 || y1 >= y2)
         return true;
@@ -3942,9 +4076,12 @@ bool EmitLayerRotozoom(const Cmd &c, TileLayer *layer, const ScanlineInfo *sl)
 // the frame (DrawWaves), once for both eyes.
 // The Phantom Ruby's warp (FXRuby_HandleLayerDeform: Green Hill 2's outro and others) moves the lines of every layer up
 // to some 160 pixels each way (issue #41): such a layer takes a texture twice as wide.
+// A background whose lines each have a parallax of their own (Green Hill 1's water: 2400 quads, 4.6 of an Old 3DS's 16.7
+// ms) goes into the narrow one: its runs are cut where their lines would no longer fit.
 enum { WAVE_SLOTS = 8, WAVE_W = 512, WAVE_WIDE_W = 1024, WAVE_H = 256,
        WAVE_SPAN = 8,             // how far from the first line's x a run's lines may be (the texture has that much on each side)
        WAVE_WIDE_SPAN = 280,      // the same for the wide texture
+       WAVE_FIT_SPREAD = WAVE_W - 424 - 32, // the narrow texture's columns past the screen's 400 (424: its pitch, rounded up) and the margins
        WAVE_MIN_QUADS = 1500,     // layers that take fewer as tile runs stay so
        WAVE_WIDE_MIN_QUADS = 4000 }; // and those that take fewer than this never get a wide texture
 struct Wave {
@@ -4015,20 +4152,22 @@ template <typename Depth> bool EmitWave(TileLayer *layer, const ScanlineInfo *sl
         int32 x;
         int16 row;
         int8 depth;
+        int16 lo, hi; // how far its lines go from x
     };
     static Run runs[SCREEN_YSIZE];
     static int16 shift[SCREEN_YSIZE]; // each line's x from its run's
-    const int width = TILE_SIZE * layer->xsize, pitch = screens[0].pitch;
+    const int width = TILE_SIZE * layer->xsize, pitch = screens[viewScreen].pitch;
     const unsigned columns = (unsigned)pitch / TILE_SIZE + 1;
     const int8 keepDepth   = sDepth;
     unsigned count = 0;
-    int off = 0, stripW = 0, texW = 0; // the texture column of screen column 0, the columns used, the texture's width
-    // Small waves first; then, for a layer moved much more, the wide texture.
-    for (int wide = 0; wide < 2 && !texW; ++wide) {
-        const int span  = wide ? WAVE_WIDE_SPAN : WAVE_SPAN;
+    int maxMargin = 0, texW = 0; // the texture's width (0: not worth one)
+    // Small waves first; then, for a layer moved much more, the wide texture; then the narrow one with runs cut to fit it.
+    enum { SMALL, WIDE, FIT, WAYS };
+    for (int way = SMALL; way < WAYS && !texW; ++way) {
+        const int span  = way == SMALL ? WAVE_SPAN : WAVE_WIDE_SPAN;
         unsigned pieces = 0; // the tile runs the layer takes without this
-        int maxMargin = 0, prevX = 0, prevRow = 0, lo = wide ? 0 : -span, hi = wide ? 0 : span;
-        count = 0;
+        int prevX = 0, prevRow = 0;
+        count = 0, maxMargin = 0;
         for (int y = y1; y < y2; ++y) {
             int x = FROM_FIXED(sl[y - y1].position.x);
             x     = x >= width ? x - width : x < 0 ? x + width : x;
@@ -4038,27 +4177,35 @@ template <typename Depth> bool EmitWave(TileLayer *layer, const ScanlineInfo *sl
             const bool next  = r && row == prevRow + 1 && (row & 15) && depth == r->depth;
             pieces += !next || x != prevX;
             prevX = x, prevRow = row;
-            if (wide && r) // the layer repeats: the copy of the line nearest to the run's first one
+            if (way != SMALL && r) // the layer repeats: the copy of the line nearest to the run's first one
                 x += x - r->x > width / 2 ? -width : r->x - x > width / 2 ? width : 0;
-            if (!next || x - r->x > span || r->x - x > span) {
+            const int d = r ? x - r->x : 0;
+            if (!next || d > span || -d > span || (way == FIT && (d > r->hi ? d : r->hi) - (d < r->lo ? d : r->lo) > WAVE_FIT_SPREAD)) {
                 r      = &runs[count++];
-                *r     = { (int16)y, 0, x, (int16)row, depth };
+                *r     = { (int16)y, 0, x, (int16)row, depth, 0, 0 };
                 sDepth = depth;
                 const int margin = EdgeMargin();
                 maxMargin        = margin > maxMargin ? margin : maxMargin;
             }
             ++r->n;
             shift[y] = (int16)(x - r->x);
-            lo       = shift[y] < lo ? shift[y] : lo;
-            hi       = shift[y] > hi ? shift[y] : hi;
+            r->lo    = shift[y] < r->lo ? shift[y] : r->lo;
+            r->hi    = shift[y] > r->hi ? shift[y] : r->hi;
         }
         sDepth = keepDepth;
-        off    = maxMargin - lo;
-        stripW = pitch + 2 * maxMargin + hi - lo;
-        if (pieces * columns < (wide ? WAVE_WIDE_MIN_QUADS : WAVE_MIN_QUADS))
+        if (pieces * columns < WAVE_MIN_QUADS)
             return true;
-        if (count * ((unsigned)stripW / TILE_SIZE + 1) + pieces <= pieces * columns / 2 && stripW <= (wide ? WAVE_WIDE_W : WAVE_W))
-            texW = wide ? WAVE_WIDE_W : WAVE_W;
+        if (way == WIDE && pieces * columns < WAVE_WIDE_MIN_QUADS)
+            continue;
+        int widest     = 0;
+        unsigned tiles = 0;
+        for (unsigned k = 0; k < count; ++k) {
+            const int w = pitch + 2 * maxMargin + runs[k].hi - runs[k].lo;
+            widest      = w > widest ? w : widest;
+            tiles += (unsigned)w / TILE_SIZE + 1;
+        }
+        if (tiles + pieces <= pieces * columns / 2 && widest <= (way == WIDE ? WAVE_WIDE_W : WAVE_W))
+            texW = way == WIDE ? WAVE_WIDE_W : WAVE_W;
     }
     if (!texW || sBatchCount >= MAX_BATCHES)
         return true;
@@ -4078,7 +4225,8 @@ template <typename Depth> bool EmitWave(TileLayer *layer, const ScanlineInfo *sl
     ++sBatchCount;
     bool ok = true;
     for (unsigned k = 0; k < count && ok; ++k)
-        ok = EmitTileRun(layer, bank, runs[k].row >> 4, runs[k].row & 15, runs[k].y, runs[k].n, 0, stripW, runs[k].x - off);
+        ok = EmitTileRun(layer, bank, runs[k].row >> 4, runs[k].row & 15, runs[k].y, runs[k].n, 0, pitch + 2 * maxMargin + runs[k].hi - runs[k].lo,
+                         runs[k].x + runs[k].lo - maxMargin);
     sScissor = keepScissor;
 
     // Its lines on the screen
@@ -4094,7 +4242,7 @@ template <typename Depth> bool EmitWave(TileLayer *layer, const ScanlineInfo *sl
             int end = y + 1;
             while (end < r.y + r.n && shift[end] == shift[y])
                 ++end;
-            const float u = (float)(off + shift[y]);
+            const float u = (float)(maxMargin - r.lo + shift[y]); // the texture column of screen column 0
             if (!AddQuad((uint8)(TEX_WAVE0 + slot), BLEND_NORMAL, (float)-margin, (float)y, (float)(pitch + margin), (float)end, u - margin, (float)y,
                          u + pitch + margin, (float)end, texW, WAVE_H, 255, 255, 255, 255))
                 ok = Refuse(GpuRender::REASON_QUAD_LIMIT);
@@ -4115,7 +4263,7 @@ bool EmitLayerHScroll(const Cmd &c, TileLayer *layer, const ScanlineInfo *sl)
         return PerBankRun(c, y1, y2, [&](const Cmd &cc) { return EmitLayerHScroll(cc, layer, sl + (cc.clip[1] - y1)); });
     // screens[0], not currentScreen: the draw loop has moved that on to screen 1 (never set up on the 3DS, pitch 0,
     // which left every tile run empty).
-    const int pitch = screens[0].pitch;
+    const int pitch = screens[viewScreen].pitch;
     // Stereo: each band of lines takes the depth of its own scroll info's horizontal parallax (a background's clouds,
     // mountains and water at their own distances), not one depth for the whole layer.
     const int pixelHeight = TILE_SIZE * layer->ysize;
@@ -4139,18 +4287,19 @@ bool EmitLayerHScroll(const Cmd &c, TileLayer *layer, const ScanlineInfo *sl)
             x = TO_FIXED(tileX - TILE_SIZE * layer->xsize);
         else if (tileX < 0)
             x = TO_FIXED(tileX + TILE_SIZE * layer->xsize);
-        const int yPix = FROM_FIXED(sl[line - y1].position.y);
-        int end        = line + 1;
+        const int yPix   = FROM_FIXED(sl[line - y1].position.y);
+        int end          = line + 1;
+        const int8 depth = bands ? bandDepth(yPix) : sDepth;
         while (end < y2) {
             const ScanlineInfo &n = sl[end - y1];
             if (n.position.x != sl[line - y1].position.x || FROM_FIXED(n.position.y) != yPix + (end - line))
                 break;
-            if (bands && bandDepth(yPix + (end - line)) != bandDepth(yPix))
+            if (bands && bandDepth(yPix + (end - line)) != depth)
                 break;
             ++end;
         }
         if (bands) {
-            sDepth = bandDepth(yPix);
+            sDepth     = depth;
             sLayerNear = sDepth < sLayerNear ? sDepth : sLayerNear;
             sLayerFar  = sDepth > sLayerFar ? sDepth : sLayerFar;
         }
@@ -4187,6 +4336,68 @@ u32 MaskConstant()
     const unsigned r5 = t >> 11, g5 = (t >> 6) & 31, b5 = (t >> 1) & 31;
     const unsigned r = (r5 << 3) | (r5 >> 2), g = (g5 << 3) | (g5 >> 2), b = (b5 << 3) | (b5 >> 2);
     return 0xFF000000u | (b << 16) | (g << 8) | r;
+}
+
+// Whether a quad of the sprite atlas may draw the mask colour: what its slot's pixels hold, or a flat colour.
+bool QuadMayMask(unsigned q, u16 mask, u32 maskConst)
+{
+    if (sQuadSlot[q] != NO_SLOT) {
+        const SprSlot &s = sSlots[sQuadSlot[q]];
+        return s.hasMask || s.maskTexel != mask;
+    }
+    const Vtx *v = &sVbo[sCur][q * 4];
+    for (int i = 0; i < 4; ++i)
+        if (v[i].u != 4 || v[i].v != 4 || v[i].r != v[0].r || v[i].g != v[0].g || v[i].b != v[0].b)
+            return true;
+    return abs((int)v[0].r - (int)(maskConst & 0xFF)) <= 8 && abs((int)v[0].g - (int)((maskConst >> 8) & 0xFF)) <= 8
+           && abs((int)v[0].b - (int)((maskConst >> 16) & 0xFF)) <= 8;
+}
+
+// A flat quad of the mask colour itself.
+bool IsMaskColour(unsigned q, u32 maskConst)
+{
+    const Vtx *v = &sVbo[sCur][q * 4];
+    for (int i = 0; i < 4; ++i)
+        if (v[i].u != 4 || v[i].v != 4 || v[i].a != 255 || (v[i].r | v[i].g << 8 | v[i].b << 16) != (int)(maskConst & 0xFFFFFF))
+            return false;
+    return true;
+}
+
+// A mask frame's sprite batches, cut where their quads change between those that may draw the mask colour and those that
+// cannot (Batch::clean). Only the first need the second pass, and clean masked quads go in one draw: the menu's diorama
+// took 3.9 of the menu's 5.6 ms on an Old 3DS, most of it in second passes that found nothing.
+void SplitMaskBatches(u32 maskConst)
+{
+    static Batch in[MAX_BATCHES];
+    const unsigned n = sBatchCount;
+    const u16 mask   = ToTexel((uint16)maskColor);
+    memcpy(in, sBatches, n * sizeof(Batch));
+    sBatchCount = 0;
+    for (unsigned b = 0; b < n; ++b) {
+        const Batch &bt = in[b];
+        if (bt.tex != TEX_SPRITE || bt.wave || !bt.count || (bt.blend != BLEND_NORMAL && bt.blend != BLEND_MASKED && bt.blend != BLEND_UNMASKED)) {
+            sBatches[sBatchCount++] = bt;
+            continue;
+        }
+        const unsigned end = bt.first + bt.count;
+        for (unsigned q = bt.first; q < end;) {
+            const bool may = QuadMayMask(q, mask, maskConst);
+            if (may && bt.blend == BLEND_MASKED && sQuadSlot[q] == NO_SLOT && IsMaskColour(q, maskConst)) {
+                ++q; // the mask colour over the mask colour (the diorama's first rectangle) changes nothing
+                continue;
+            }
+            unsigned e     = q + 1;
+            while (e < end && QuadMayMask(e, mask, maskConst) == may)
+                ++e;
+            const bool room = sBatchCount + (n - b) < MAX_BATCHES; // else the rest in one, judged as a whole
+            Batch &o        = sBatches[sBatchCount++];
+            o               = bt;
+            o.first         = q;
+            o.count         = (room ? e : end) - q;
+            o.clean         = room && !may;
+            q += o.count;
+        }
+    }
 }
 
 // `texOnly`: the texture alone (the floor windows' lines carry their fade in the vertex alpha, not a transparency;
@@ -4505,10 +4716,35 @@ static int8 TitleDepth(const Cmd &c)
     }
 }
 
+// The menus have no camera either. The rings and circles of the background (group 0) are far behind; what is read and
+// pressed, on the screen plane; the main menu's diorama is a window: its frame on the screen plane, what is seen through
+// it (INK_MASKED) behind. It is drawn from front to back: the characters, the ground they stand on (the first wide
+// piece), then the scenery, each piece farther than the one before.
+static int sDioramaLevel;
+static int32 sDioramaPiece;
+
+static int8 MenuDepth(const Cmd &c)
+{
+    if (!c.group)
+        return c.type == CMD_CIRCLE || c.type == CMD_CIRCLE_OUTLINE ? STEREO_FAR : 0;
+    const bool sprite = c.type == CMD_SPRITE;
+    if ((!sprite && c.type != CMD_ROTO) || c.p[sprite ? 7 : 12] != INK_MASKED)
+        return 0;
+    const int32 piece = c.p[sprite ? 4 : 6] << 16 | (c.p[sprite ? 5 : 7] & 0xFFFF); // a piece repeated sideways is one level
+    if (c.p[sprite ? 2 : 4] >= 256 && piece != sDioramaPiece) {
+        ++sDioramaLevel;
+        sDioramaPiece = piece;
+    }
+    const int d = sDioramaLevel < 2 ? STEREO_FAR / 6 : STEREO_FAR / 6 + sDioramaLevel;
+    return (int8)(d > STEREO_FAR ? STEREO_FAR : d);
+}
+
 static int8 CmdDepth(const Cmd &c, unsigned index)
 {
     if (sTitleScene)
         return TitleDepth(c);
+    if (sMenuScene && c.group < 13)
+        return MenuDepth(c);
     if (c.type == CMD_LAYER) {
         const TileLayer *layer = (const TileLayer *)(uintptr_t)c.p[0];
         // The Special Stage: the sky layers scroll by deformation (parallax 1.0) but are the farthest thing; the floor
@@ -4534,7 +4770,7 @@ static int8 CmdDepth(const Cmd &c, unsigned index)
     if (c.type == CMD_RECT) {
         const bool sr = c.p[7] != 0;
         const int w = sr ? c.p[2] : FROM_FIXED(c.p[2]), h = sr ? c.p[3] : FROM_FIXED(c.p[3]);
-        const int x = sr ? c.p[0] : FROM_FIXED(c.p[0]) - screens[0].position.x;
+        const int x = sr ? c.p[0] : FROM_FIXED(c.p[0]) - screens[viewScreen].position.x;
         if (w >= 400 && h >= SCREEN_YSIZE && x <= 0)
             return 0;
     }
@@ -4586,6 +4822,50 @@ static void UfoDepths(const Stream &stream)
     }
 }
 
+// The FPS counter over all of it, with the frame's own quads, once for both eyes: through citro2d it cost an Old 3DS half
+// a millisecond an eye. Its quads are kept while its text is the same (some 140 with the dev tools' lines).
+static void EmitCounter()
+{
+    enum { MAX_KEPT = 256 };
+    static Vtx kept[MAX_KEPT * 4];
+    static unsigned keptCount, version;
+    sDepth = 0, sScissor = 0;
+    const unsigned first = sQuadCount;
+    const unsigned now   = BottomUi::CounterRects([](int x, int y, int w, int h, unsigned rgb, unsigned alpha) {
+        AddQuad(TEX_SPRITE, BLEND_NORMAL, (float)x, (float)y, (float)(x + w), (float)(y + h), 4.0f, 4.0f, 4.0f, 4.0f, SPR_ATLAS_W, SPR_ATLAS_H,
+                (uint8)(rgb >> 16), (uint8)(rgb >> 8), (uint8)rgb, (uint8)alpha);
+    }, version);
+    if (now != version) {
+        const unsigned n = sQuadCount - first;
+        const bool all   = n <= MAX_KEPT && sQuadCount < MAX_QUADS; // else not whole, or too many to keep: built again next time
+        if (all)
+            memcpy(kept, &sVbo[sCur][first * 4], n * 4 * sizeof(Vtx));
+        keptCount = all ? n : 0;
+        version   = all ? now : 0;
+        return;
+    }
+    if (!keptCount || sQuadCount + keptCount > MAX_QUADS
+        || !AddQuad(TEX_SPRITE, BLEND_NORMAL, 0, 0, 0, 0, 0, 0, 0, 0, SPR_ATLAS_W, SPR_ATLAS_H, 0, 0, 0, 0)) // (its batch)
+        return;
+    memcpy(&sVbo[sCur][first * 4], kept, keptCount * 4 * sizeof(Vtx));
+    for (unsigned q = first; q < first + keptCount; ++q)
+        sQuadSlot[q] = NO_SLOT;
+    sQuadCount += keptCount - 1;
+    sBatches[sBatchCount - 1].count += keptCount - 1;
+}
+
+// Whether the eyes see different pictures of this frame's batches: a 3D scene, a rotozoom plane (a disparity per vertex)
+// or a batch moved by a pixel or more at this slider.
+static bool FrameHasDepth()
+{
+    for (unsigned b = 0; b < sBatchCount; ++b) {
+        const Batch &bt = sBatches[b];
+        if (!bt.wave && (bt.tex == TEX_3D || bt.proj || roundf(0.5f * bt.depth * sSlider) != 0.0f))
+            return true;
+    }
+    return false;
+}
+
 // Inside the frame, before the first eye: the waved layers' tiles into their textures.
 static void DrawWaves()
 {
@@ -4622,6 +4902,7 @@ static void DrawWaves()
 bool GpuRender::Render(const Stream &stream)
 {
     const u64 tStart = svcGetSystemTick();
+    ++sFrameNo;
     sStats.reason = REASON_OK;
     sStats.layerCmds = sStats.tileQuads = sStats.emptyTiles = sStats.rowsOut = 0;
     if (!Setup()) {
@@ -4682,7 +4963,10 @@ bool GpuRender::Render(const Stream &stream)
     ++sRotoFrame;
     // Both eyes when the 3D slider is up or DEBUG FORCE 3D is on (as if the slider were at the top: on a 2DS it
     // measures what 3D would cost; the right eye is drawn and never seen).
+    // Nearly down counts as down: a worn slider may never read 0, and the second eye would be drawn for nothing.
     sSlider = osGet3DSliderState();
+    if (sSlider < 0.05f)
+        sSlider = 0.0f;
     if (DEV_SW_FORCE3D)
         sSlider = 1.0f;
     sStereo = sSlider > 0.0f && C3DPresent::TargetRight();
@@ -4695,6 +4979,8 @@ bool GpuRender::Render(const Stream &stream)
     sUfoScene = sceneInfo.listData && !strncmp(sceneInfo.listData[sceneInfo.listPos].folder, "UFO", 3);
     sUfoStage = sDepths && sceneInfo.listData && !strncmp(sceneInfo.listData[sceneInfo.listPos].folder, "UFO", 3);
     sTitleScene = sDepths && sceneInfo.listData && !strcmp(sceneInfo.listData[sceneInfo.listPos].folder, "Title");
+    sDioramaLevel = 0, sDioramaPiece = -1;
+    sMenuScene  = sDepths && sceneInfo.listData && !strcmp(sceneInfo.listData[sceneInfo.listPos].folder, "Menu");
     if (sUfoStage)
         UfoDepths(stream);
     sPlayfieldEnd = 0;
@@ -4870,6 +5156,8 @@ bool GpuRender::Render(const Stream &stream)
         return false;
     }
 
+    EmitCounter();
+
     // ---- the frame is decided: textures, then geometry
     if (i)
         emitTicks[stream.cmds[i - 1].type < CMD_TYPES_MAX ? stream.cmds[i - 1].type : 0] += svcGetSystemTick() - tCmd;
@@ -4897,7 +5185,7 @@ bool GpuRender::Render(const Stream &stream)
     sTileDirtyLo = sSprDirtyLo = ~0u;
     sTileDirtyHi = sSprDirtyHi = 0;
 #if MANIA_DEV_TOOLS
-    sConvTopCount = sConvTiles = sConvTilesSame = sConvSprites = sConvSpritesSame = sConvSpritePixels = sConvSpriteChanged = 0;
+    sConvTopCount = sConvTiles = sConvSprites = sConvSpritesSame = sConvSpritePixels = sConvSpriteChanged = 0;
     const u64 tConv = svcGetSystemTick();
 #endif
     for (unsigned i = 0; i < sPendingCount; ++i) {
@@ -4908,8 +5196,8 @@ bool GpuRender::Render(const Stream &stream)
     }
 #if MANIA_DEV_TOOLS
     {
-        int n = snprintf(sConvReport, sizeof(sConvReport), "%.2f ms | tiles %u (%u unchanged) | sprites %u (%u with nothing to rewrite), %u px, %u written | groups changed bank 0:",
-                         (svcGetSystemTick() - tConv) * (1000.0f / SYSCLOCK_ARM11), sConvTiles, sConvTilesSame, sConvSprites, sConvSpritesSame, sConvSpritePixels, sConvSpriteChanged);
+        int n = snprintf(sConvReport, sizeof(sConvReport), "%.2f ms | tiles %u | sprites %u (%u with nothing to rewrite), %u px, %u written | groups changed bank 0:",
+                         (svcGetSystemTick() - tConv) * (1000.0f / SYSCLOCK_ARM11), sConvTiles, sConvSprites, sConvSpritesSame, sConvSpritePixels, sConvSpriteChanged);
         for (unsigned g = 0; g < 32 && n < (int)sizeof(sConvReport); ++g)
             if (sGroupGen[0][g] == sGen)
                 n += snprintf(sConvReport + n, sizeof(sConvReport) - n, " %u-%u", g * 8, g * 8 + 7);
@@ -4941,6 +5229,20 @@ bool GpuRender::Render(const Stream &stream)
     if (GpuRender::depthMode & 16) // debug: masked inks drawn as plain sprites
         maskFrame = false;
     const u32 maskConst = maskFrame ? MaskConstant() : 0;
+    // The stencil is kept from the first batch that may draw the mask colour (nothing is marked before it) to the last
+    // masked one (nothing looks at it after); the rest is drawn plainly.
+    unsigned maskStart = ~0u, maskEnd = 0;
+    if (maskFrame) {
+        SplitMaskBatches(maskConst);
+        for (unsigned b = 0; b < sBatchCount; ++b) {
+            const Batch &bt   = sBatches[b];
+            const bool masked = bt.blend == BLEND_MASKED || bt.blend == BLEND_UNMASKED;
+            if (maskStart == ~0u && !bt.wave && (masked || (bt.blend == BLEND_NORMAL && bt.tex != TEX_3D && !bt.clean)))
+                maskStart = b;
+            if (masked)
+                maskEnd = b + 1;
+        }
+    }
     // Depth matters to the 3D scenes, the stencil to the mask frame. Clear: depth to its far end for the depth mode in
     // use (24 low bits), stencil 0 (8 high bits).
     u32 cmd3dWords = 0, cmdEye0Start = 0; // SITE TIMES: the left eye's command words, and those of its 3D scenes
@@ -4950,11 +5252,17 @@ bool GpuRender::Render(const Stream &stream)
         GPUCMD_GetBuffer(&cb, &csz, &cmdEye0Start);
     }
     DrawWaves();
+    // Nothing off the screen plane (a text screen, a title card): the right eye would be the left one again, and one eye
+    // drawn is shown to both (C3DPresent::SetStereo). The Old 3DS's GPU did not reach 60 with a menu drawn twice (#44).
+    if (sStereo && !FrameHasDepth())
+        sStereo = false;
     C3D_RenderTarget *const eyeTarget[2] = { target, sStereo ? (C3D_RenderTarget *)C3DPresent::TargetRight() : NULL };
     C3DPresent::SetStereo(sStereo);
+    const bool maskedFrame = maskFrame;
     for (int eye = 0; eye < (sStereo ? 2 : 1); ++eye) {
     const u64 tEye = svcGetSystemTick();
     target    = eyeTarget[eye];
+    maskFrame = false; // from maskStart on
     sEyeShift = sStereo ? (eye ? 0.5f : -0.5f) * sSlider : 0.0f;
     if (eye) {
         // Never overflow the command buffer (a panic, a frozen console): the right eye only when it fits again.
@@ -4968,7 +5276,7 @@ bool GpuRender::Render(const Stream &stream)
             break;
         }
     }
-    C3D_RenderTargetClear(target, (sDraw3DCount || maskFrame) ? C3D_CLEAR_ALL : C3D_CLEAR_COLOR, 0x000000FF,
+    C3D_RenderTargetClear(target, (sDraw3DCount || maskedFrame) ? C3D_CLEAR_ALL : C3D_CLEAR_COLOR, 0x000000FF,
                           (GpuRender::depthMode & 4) ? 0 : 0x00FFFFFF);
     C3D_FrameDrawOn(target);
     C3D_CullFace(GPU_CULL_NONE);
@@ -4998,6 +5306,12 @@ bool GpuRender::Render(const Stream &stream)
     C3D_SetScissor(GPU_SCISSOR_DISABLE, 0, 0, 0, 0);
     for (unsigned b = 0; b < sBatchCount; ++b) {
         const Batch &bt = sBatches[b];
+        if (maskedFrame && maskFrame != (b >= maskStart && b < maskEnd)) {
+            maskFrame = !maskFrame;
+            C3D_StencilTest(false, GPU_ALWAYS, 0, 0xFF, 0xFF);
+            C3D_DepthTest(maskFrame, GPU_ALWAYS, GPU_WRITE_COLOR);
+            C3D_AlphaTest(maskFrame, GPU_GREATER, 0);
+        }
         if (bt.wave) // drawn into its texture already (DrawWaves)
             continue;
         if (in3D && bt.tex != TEX_3D) {
@@ -5280,6 +5594,13 @@ bool GpuRender::Render(const Stream &stream)
             C3D_AlphaTest(true, GPU_GREATER, 0);
             C3D_DepthTest(true, GPU_ALWAYS, GPU_WRITE_COLOR);
         };
+        if (maskFrame && bt.clean) {
+            // What it draws is not the mask colour, so a masked quad finds what the ones before it covered already at 0.
+            if (bt.blend == BLEND_MASKED)
+                C3D_StencilOp(GPU_STENCIL_KEEP, GPU_STENCIL_KEEP, GPU_STENCIL_ZERO);
+            C3D_DrawElements(GPU_TRIANGLES, (int)(bt.count * 6), C3D_UNSIGNED_SHORT, sIdx + bt.first * 6);
+            continue;
+        }
         if (maskFrame && bt.blend == BLEND_MASKED && !bt.disjoint) {
             // Quad by quad: inside one draw call a later quad would see the stencil an earlier one changed (1 -> 2)
             // before the second pass settled it, and draw nothing. (Disjoint quads, one a line, go in one draw: 240
@@ -5307,7 +5628,7 @@ bool GpuRender::Render(const Stream &stream)
     C3D_AlphaTest(false, GPU_ALWAYS, 0);
     ResetTexEnv();
     const u64 tOverlay = svcGetSystemTick();
-    BottomUi::DrawTopOverlayGpu(target); // OPTIONS > SHOW FPS
+    BottomUi::DrawTopOverlayGpu(target, false); // (the FPS counter is among the frame's quads)
     sStats.overlayMs += (svcGetSystemTick() - tOverlay) * tickMs;
     sStats.eyeMs[eye] = (tOverlay - tEye) * tickMs;
     } // eye

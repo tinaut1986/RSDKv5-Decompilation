@@ -41,6 +41,7 @@ public:
     static void InitFPSCap();
     static bool CheckFPSCap();
     static void UpdateFPSCap();
+    static void HoldPass(uint64 us); // netplay: the next pass, that much later
     static bool CheckForFrameSkip(); // OPTIONS > FRAME SKIP: this pass is not drawn
 
     static void GetWindowSize(int32 *width, int32 *height);

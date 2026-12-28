@@ -84,6 +84,12 @@ void ApplyPlus();
 bool PlusApplied();
 bool DataHasPlus();
 
+// Netplay (Net/NetPlay.cpp), as the 3DS port's
+bool NetAcquire(); // SceNet up
+void NetRelease();
+bool WifiConnected();
+float Fps(); // pictures drawn in the last second
+
 } // namespace Port
 } // namespace RSDK
 

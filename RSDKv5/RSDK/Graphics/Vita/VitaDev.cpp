@@ -2,6 +2,7 @@
 #include "RSDK/Dev/CTR/DevTools.hpp"
 #include "RSDK/Graphics/CTR/GpuFrame.hpp"
 #include "RSDK/Dev/Vita/VitaPort.hpp"
+#include "RSDK/Net/NetPlay.hpp"
 #include "RSDK/Dev/CTR/Updater.hpp"
 #include "RSDK/Dev/CTR/GameInfo.h"
 #include "VitaVersion.h" // PORT_IS_BETA, PORT_IS_RELEASE (platforms/Vita.cmake)
@@ -222,11 +223,8 @@ void ReadSceneJump()
     const int32 got = fscanf(f, "%d %d", &cat, &pos);
     fclose(f);
     remove(path);
-    if (got == 2 && cat >= 0 && cat < sceneInfo.categoryCount) {
-        sceneInfo.activeCategory = cat;
-        sceneInfo.listPos        = sceneInfo.listCategory[cat].sceneOffsetStart + pos;
-        sceneInfo.state          = ENGINESTATE_LOAD;
-    }
+    if (got == 2)
+        Port::LoadScene(cat, pos);
 }
 
 // debug/ach.txt: an achievement's identifier (ACH_GHZ...): unlocked as the game does (the notice, the tab, the trophy;
@@ -374,7 +372,7 @@ static void KeepAwake()
 
 // Whether any of the files that Poll reads is there, looked for from a thread of its own: opening them all in the main
 // loop, four times a second, cost up to a refresh each time (Encore's Lava Reef 1 in the wide view: 58 fps, 59.9 without).
-static volatile bool sFilesSeen;
+static volatile bool sFilesSeen, sNetSeen;
 
 static int WatchFiles(SceSize, void *)
 {
@@ -388,6 +386,9 @@ static int WatchFiles(SceSize, void *)
             if (sceIoGetstat(path, &stat) >= 0)
                 sFilesSeen = true;
         }
+        DataPath(path, sizeof(path), "debug/net.txt");
+        if (sceIoGetstat(path, &stat) >= 0)
+            sNetSeen = true;
         int32 keys = 0;
         DataPath(path, sizeof(path), "debug/input.txt");
         if (FILE *f = fopen(path, "r")) {
@@ -399,6 +400,67 @@ static int WatchFiles(SceSize, void *)
         sceKernelDelayThread(250 * 1000);
     }
     return 0;
+}
+
+// debug/net.txt, one command a line (the file is deleted once read): "host", "join" (SAME WI-FI), "hostnet", "joinnet CODE" (INTERNET), "choose N", "pick MODE
+// ZONE ACT ITEMS" (the host's: 0 versus / 1 co-op, 0-11, 0-1, 0-2), "char N", "start", "finish [here|special|bonus]" (NetPlay::TestOrder), "leavematch", "leave", "state" (the link
+// to debug/net-state.txt; every other command writes it too)
+void VitaDev::NetPoll()
+{
+#if RETRO_NETPLAY
+    if (!sNetSeen)
+        return;
+    sNetSeen = false;
+    char path[0x100];
+    DataPath(path, sizeof(path), "debug/net.txt");
+    FILE *f = fopen(path, "r");
+    if (!f)
+        return;
+    char text[256];
+    text[fread(text, 1, sizeof(text) - 1, f)] = 0;
+    fclose(f);
+    remove(path);
+    char *rest = NULL;
+    for (char *line = strtok_r(text, "\r\n", &rest); line; line = strtok_r(NULL, "\r\n", &rest)) {
+        char cmd[16] = "";
+        int a[4]     = {};
+        sscanf(line, "%15s %d %d %d %d", cmd, &a[0], &a[1], &a[2], &a[3]);
+        if (strcmp(cmd, "state"))
+            Log("net: %s", line);
+        if (!strcmp(cmd, "host"))
+            NetPlay::Host(NetPlay::WAY_WIFI);
+        else if (!strcmp(cmd, "join"))
+            NetPlay::Join(NetPlay::WAY_WIFI);
+        else if (!strcmp(cmd, "hostnet"))
+            NetPlay::Host(NetPlay::WAY_INTERNET);
+        else if (!strcmp(cmd, "joinnet"))
+            NetPlay::Join(NetPlay::WAY_INTERNET, strlen(line) > 8 ? line + 8 : "");
+        else if (!strcmp(cmd, "choose"))
+            NetPlay::ChooseFound(a[0]);
+        else if (!strcmp(cmd, "pick") && a[0] >= 0 && a[0] < 2 && a[1] >= 0 && a[1] < NetPlay::ZONES && a[2] >= 0 && a[2] < 2 && a[3] >= 0 && a[3] < 3)
+            NetPlay::Pick() = { a[0], a[1], a[2], a[3] };
+        else if (!strcmp(cmd, "char"))
+            for (int i = 0; i < 5 && NetPlay::Character(NetPlay::IsHost() ? 0 : 1) != a[0]; ++i) NetPlay::NextCharacter();
+        else if (!strcmp(cmd, "start"))
+            NetPlay::StartMatch();
+        else if (!strcmp(cmd, "finish"))
+            NetPlay::TestOrder(strlen(line) > 7 ? line + 7 : "");
+        else if (!strcmp(cmd, "leavematch"))
+            NetPlay::LeaveMatch();
+        else if (!strcmp(cmd, "leave"))
+            NetPlay::Leave();
+    }
+    DataPath(path, sizeof(path), "debug/net-state.txt");
+    if (FILE *o = fopen(path, "w")) {
+        char state[256];
+        NetPlay::Describe(state, sizeof(state));
+        fprintf(o, "%s\naddress %s, found %d", state, NetPlay::Address(), NetPlay::FoundCount());
+        for (int i = 0; i < NetPlay::FoundCount(); ++i) fprintf(o, ", %d: %s", i, NetPlay::FoundName(i));
+        fprintf(o, "\nscene %d/%d state %d, screen %dx%d, screens %d, shown %d, %.1f fps\n", sceneInfo.activeCategory, sceneInfo.listPos, sceneInfo.state,
+                screens[0].size.x, screens[0].size.y, videoSettings.screenCount, (int)viewScreen, Port::Fps());
+        fclose(o);
+    }
+#endif
 }
 
 bool VitaDev::Poll()

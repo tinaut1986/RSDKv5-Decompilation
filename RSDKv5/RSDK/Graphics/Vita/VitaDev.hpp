@@ -102,6 +102,8 @@ struct StageScope {
 // Once a frame (the render device's FlipScreen): every 30 calls the files above are looked at. True when a screenshot
 // was asked for: the caller writes it (WriteShot) from what it presents.
 bool Poll();
+// Every main loop turn: debug/net.txt, the netplay from a PC (docs/vita.md)
+void NetPoll();
 // The screenshot (RGB565 rows, `pitch` pixels apart) and the state line.
 void WriteShot(const uint16 *pixels, int32 width, int32 height, int32 pitch);
 

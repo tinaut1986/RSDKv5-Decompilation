@@ -1,4 +1,6 @@
 #include "RSDK/Core/RetroEngine.hpp"
+#include "RSDK/Net/NetPlay.hpp"
+#include "RSDK/Dev/CTR/Updater.hpp"
 #include "RSDK/Dev/Vita/VitaPort.hpp"
 #include "RSDK/Dev/Vita/VitaUi.hpp"
 #include "RSDK/Dev/CTR/DevTools.hpp"
@@ -9,6 +11,7 @@
 
 #include <psp2/apputil.h>
 #include <psp2/io/stat.h>
+#include <psp2/net/netctl.h>
 #include <psp2/system_param.h>
 #include <stdio.h>
 #include <string.h>
@@ -23,6 +26,10 @@ int32 Port::pictureScale = 1;
 bool Port::frameSkip    = false;
 void Port::GameSize(int32 *w, int32 *h)
 {
+    if (NetPlay::Playing()) { // the 3DS's screen, on both consoles: which objects are awake depends on it
+        *w = 400, *h = 240;
+        return;
+    }
     const bool wide = stageView && wideView;
     // WIDE VIEW with SHARP, SMOOTH or PIXEL: 640x362, scaled 1.5x to fill the screen (more around than 424x240, less
     // small than PIXEL PERFECT's 960x544)
@@ -35,7 +42,8 @@ int32 Port::WholeScale(int32 w, int32 h)
     if (scale != SCALE_PERFECT && scale != SCALE_PERFECT2)
         return 0;
     // WIDE VIEW: only a stage, which took the screen's size at that scale; off: every scene's 424x240
-    if (wideView && !stageView)
+    // (a netplay match too: the 3DS's 400x240 at the player's own scaling)
+    if (wideView && !stageView && !NetPlay::Playing())
         return 0;
     const int32 k = scale == SCALE_PERFECT ? 1 : 2;
     return w * k <= 960 && h * k <= 544 ? k : 0;
@@ -45,6 +53,8 @@ void Port::PictureRect(int32 *x, int32 *y, int32 *w, int32 *h)
     const int32 k = videoSettings.screenCount ? WholeScale(screens[0].size.x, screens[0].size.y) : 0;
     *w = k ? screens[0].size.x * k : 960;
     *h = k ? screens[0].size.y * k : 544;
+    if (!k && NetPlay::Playing() && videoSettings.screenCount) // 400x240 with its own shape, a thin black border at the sides
+        *w = 906;
     *x = (960 - *w) / 2;
     *y = (544 - *h) / 2;
 }
@@ -81,7 +91,19 @@ bool Port::SystemCircleAccepts()
     return circle != 0;
 }
 bool Port::CircleAccepts() { return acceptButton == ACCEPT_AUTO ? SystemCircleAccepts() : acceptButton == ACCEPT_CIRCLE; }
-void Port::ApplyAccept() { engine.confirmFlip = CircleAccepts(); }
+void Port::ApplyAccept()
+{
+    if (!NetPlay::Playing()) // a match has the same buttons on both consoles
+        engine.confirmFlip = CircleAccepts();
+}
+bool Port::NetAcquire() { return Updater_NetUp(); }
+void Port::NetRelease() {} // SceNet stays up (VitaUpdater.cpp)
+bool Port::WifiConnected()
+{
+    int state = 0;
+    return sceNetCtlInetGetState(&state) >= 0 && state == SCE_NETCTL_STATE_CONNECTED;
+}
+float Port::Fps() { return VitaUi::Fps(); }
 
 static void SettingsPath(char *out, size_t size) { snprintf(out, size, "%sport-settings.ini", BASE_PATH); }
 
@@ -169,6 +191,8 @@ int Port_HasSecondPad(void) { return SDL_NumJoysticks() > 1; }
 
 void Port::ApplyExtras()
 {
+    if (NetPlay::Playing()) // a match is the same game on both consoles
+        return;
     PortGame_Immortal(immortal);
     PortGame_AirJump(airJump);
     PortGame_ssSpeed = ssSpeed; // read by GameInfo.c's Port_UFO_HUD_Update
@@ -178,8 +202,13 @@ void Port::ApplyExtras()
 
 void Port::LoadScene(int category, int scene)
 {
+    if (NetPlay::Playing())
+        return;
     if (category < 0 || category >= sceneInfo.categoryCount || scene < 0 || scene >= sceneInfo.listCategory[category].sceneCount)
         return;
+    StopFullScreen();
+    // The game stops its sound before it leaves a stage; a scene with no music of its own kept the last one's
+    for (int32 ch = 0; ch < CHANNEL_COUNT; ++ch) StopChannel(ch);
     const SceneListInfo *l   = &sceneInfo.listCategory[category];
     sceneInfo.activeCategory = (uint8)category;
     sceneInfo.listPos        = (uint16)(l->sceneOffsetStart + scene);
@@ -201,6 +230,8 @@ static bool32 IntroSkip()
 
 void Port::PlayIntro(bool altMusic)
 {
+    if (NetPlay::Playing())
+        return;
     for (int c = 0; c < sceneInfo.categoryCount; ++c) {
         const SceneListInfo *l = &sceneInfo.listCategory[c];
         for (int s = 0; s < l->sceneCount; ++s) {

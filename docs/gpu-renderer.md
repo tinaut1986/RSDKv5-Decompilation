@@ -404,6 +404,11 @@ assembled with `tools/gen-shader.sh x.v.pica` (picasso) into a committed `x_shbi
 - Masked batches are drawn quad by quad (draw where 1, raise to 2, second pass lowers to 1 where the colour drawn is the
   mask colour): within one draw call a later quad saw the stencil an earlier one had raised and drew nothing (the menu's
   diorama: a masked rectangle first, the scene's sprites after it). A 2 means "drawn over".
+- Only what may draw the mask colour gets the second pass (2026-12-28, `SplitMaskBatches`): each sprite slot knows whether
+  one of its pixels has that colour, so batches are cut into those that may and "clean" ones. Clean masked quads go in one
+  draw; the stencil is off before the first batch that may mark and after the last masked one. Old 2DS, one eye: main menu
+  5.6 -> 4.0 ms of GPU, the autosave notice 7.2 -> 4.6. The menus have depth since then (`MenuDepth`): with 3D the main
+  menu takes ~6.5-7.5 ms and holds 60.
 - Debug: `SITE SET depthmode` bit 3 paints the comparison (unblended), bit 7 its alpha as grey, bit 4 draws masked inks
   as plain sprites, bit 5 adds a red masked rectangle over the screen (shows where the stencil ends at 1), bit 6 tries
   the reverse alpha test.
@@ -570,6 +575,11 @@ without FORCE 3D, sampled 15 s after the load, `tools/site.sh STATE`):
 - Old 2DS, frame skip off, running right: 27-29 fps -> 56-60 (frame 36 ms -> 17-18), the picture identical there too. The
   other 26 Encore scenes, three samples each near their start: 55-60 fps, no CPU frame.
 - Debug: `SITE REFUSED` says `waved layers N`; `SITE SET depthmode 2048` draws them as tile runs again.
+- Parallax backgrounds take it too (2026-12-28, #44): Green Hill 1's water moves every line at its own speed, ~2400 quads and
+  4.6 ms of an Old 3DS. The third way (`FIT`) cuts the runs where their lines no longer fit the 512 texture, and each run draws
+  only the columns it needs. Moving frames of Green Hill 1 go from ~2900 quads to 1000-1500, Green Hill 2 from 2110 to 1184; the
+  picture is identical to the tile runs' in both eyes. Old 2DS, 3D forced, one route right and jumping for 25 s (immortal):
+  131-164 repeated pictures before, 25-29 now. (A recording that stood still at the spikes had said 8: look at the route.)
 
 ## The Phantom Ruby's effects (2026-12-23, #41)
 
@@ -726,6 +736,15 @@ Released as betas `v0.1.0`, `v0.1.1`, `v0.1.2` (GitHub releases, `.github/workfl
   emission 5.0 -> 1.7 ms; 30-35 -> 57-60 fps (2D stays 60). Frozen frame against the CPU: fewer differing pixels than
   one quad a line. Debug: `SET depthmode 32768` one quad a line, `2048` no hot-colour passes.
 - Only layers (not sheets, not the Special Stage's faded lines) take this path.
+
+## The sound mixer's bursts (perf/cpu-bursts, 2026-12-28, #44)
+
+- The mixer's thread runs over the game on its core, and it filled a buffer of 60 ms at a time with float loops: with five sounds
+  at once it kept the core for 9-11 ms, every 60 ms. In `SITE SLOW` it showed as 9 ms more in whichever stage it fell on.
+- Now: the same 180 ms queued as nine buffers of 20 ms, and integer loops (`Audio/CTR/CTRMix.hpp`; `tools/mixer-test/run.sh`
+  compares them with the float ones on the PC: at most 3 of 32767 apart). At most 1.1 ms in one go.
+- Old 2DS, Green Hill 1, the same route, passes over 25 ms in ~22 s: 28 -> 2; repeated pictures 8 -> 2-4, with 3D forced 37 -> 5.
+- `SITE PACE` says the mixer's longest burst, `SITE SLOW` its time in each pass and the sounds playing. Measure with `SET csv 0`.
 
 ## Next steps (suggested order)
 

@@ -20,7 +20,7 @@ void PortGame_GetInfo(PortGameInfo *out)
     if (SaveGame && SaveGame->saveRAM)
         out->emeralds = SaveGame_GetSaveRAM()->collectedEmeralds;
     if (Player && Player->classID) {
-        EntityPlayer *p = RSDK_GET_ENTITY(SLOT_PLAYER1, Player);
+        EntityPlayer *p = RSDK_GET_ENTITY(SLOT_PLAYER1 + PortGame_netPlayer, Player);
         if (p && p->classID == Player->classID) {
             out->playerValid = 1;
             out->character   = p->characterID;
@@ -93,8 +93,21 @@ void PortGame_Immortal(int on)
             p->collisionFlagH = 0;
         if (p->collisionFlagV == (1 | 2))
             p->collisionFlagV = 0;
-        if (p->invincibleTimer < 600) { // topped up (the item box gives 1260)
+        // Topped up just before it runs out (the item box gives 1260), and before the stars fade (its last 32 frames).
+        // The player's update never sees it end, so the item box's music is ended here, when its time is over: it
+        // played on until the stage was left.
+        if (p->invincibleTimer < 40) {
             p->invincibleTimer = 1260;
+#if MANIA_USE_PLUS
+            bool32 stopPlaying = Music && Music->classID;
+            for (int i = SLOT_PLAYER1 + 1; i < PLAYER_COUNT; ++i) {
+                EntityPlayer *other = RSDK_GET_ENTITY(i, Player);
+                if (other->classID == Player->classID && other->invincibleTimer > 0)
+                    stopPlaying = false;
+            }
+            if (stopPlaying)
+                Music_JingleFadeOut(TRACK_INVINCIBLE, true);
+#endif
             if (stars && !starsLive && p->superState == SUPERSTATE_NONE)
                 RSDK.ResetEntity(stars, InvincibleStars->classID, p);
         }
@@ -170,6 +183,8 @@ static void CameraAhead(void)
 
     if (!Camera || !Camera->classID || !Player || !Player->classID)
         return;
+    if (PortGame_netMatch) // an option of one console, and it moves what is in range: the game's own camera in a match
+        return;
     foreach_all(Camera, camera)
     {
         const int s = camera->screenID;
@@ -232,7 +247,8 @@ int PortGame_ssSpeed = 0;
 static void Port_UFO_HUD_Update(void)
 {
     const bool32 press = ControllerInfo->keyY.press;
-    if (!PortGame_ssSpeed && !(globals->medalMods & MEDAL_DEBUGMODE))
+    // (not in a netplay match: one console's option)
+    if ((!PortGame_ssSpeed || PortGame_netMatch) && !(globals->medalMods & MEDAL_DEBUGMODE))
         ControllerInfo->keyY.press = false;
     UFO_HUD_Update();
     ControllerInfo->keyY.press = press;
@@ -457,8 +473,110 @@ static void MedalAchievements(void)
     }
 }
 
+// ---- Press Garden's paper rollers (PaperRoller.c). The paper is six rows of up to 64 short lines, the same two curves
+// three times, and the game worked every point of them out twice: 1.4 ms a frame on the Old 3DS, for rollers out of sight
+// too. Here each point is worked out once, and only for a paper on the screen. The lines are the same; nothing but lines
+// is drawn, and no variable of the game changes.
+static void Fast_PaperRoller_Curve(Vector2 *pts, int32 count, int32 startX, int32 startY, int32 endX, int32 endY, Vector2 deform)
+{
+    RSDK_THIS(PaperRoller);
+    const int32 moveX = (endX - startX) / count, moveY = (endY - startY) / count;
+    if (!deform.y) {
+        for (int32 i = 0; i <= count; ++i, startX += moveX, startY += moveY) pts[i].x = startX, pts[i].y = startY;
+        return;
+    }
+    const int32 sinA = RSDK.Sin256(self->angle), cosA = RSDK.Cos256(self->angle);
+    const int32 sinN = RSDK.Sin256(-self->angle & 0xFF), cosN = RSDK.Cos256(-self->angle & 0xFF);
+    const int32 half   = self->length << 15;
+    const int32 right  = abs(half - deform.x), left = abs(half + deform.x);
+    const int32 rightN = right >> 16, leftN = left >> 16, deformY = deform.y >> 8;
+    for (int32 i = 0; i <= count; ++i, startX += moveX, startY += moveY) {
+        const int32 dx = (startX - self->position.x) >> 8, dy = (startY - self->position.y) >> 8;
+        const int32 ax = dy * sinA + dx * cosA, ay = dy * cosA - dx * sinA;
+        int32 lenY     = 0;
+        if (ax >= deform.x) {
+            if (rightN > 0)
+                lenY = deformY * ((right + deform.x - ax) >> 8) / rightN;
+        }
+        else if (leftN > 0)
+            lenY = deformY * ((half + ax) >> 8) / leftN;
+        const int32 ox = ax >> 8, oy = (lenY + ay) >> 8;
+        pts[i].x       = self->position.x + oy * sinN + ox * cosN;
+        pts[i].y       = self->position.y - ox * sinN + oy * cosN;
+    }
+}
+
+static void Fast_PaperRoller_Lines(const Vector2 *pts, int32 count, int32 offsetX, int32 offsetY, const color *fixed)
+{
+    RSDK_THIS(PaperRoller);
+    const RSDKScreenInfo *screen = &ScreenInfo[SceneInfo->currentScreenID];
+    const int32 x1 = screen->position.x - 4, x2 = screen->position.x + screen->size.x + 4;
+    const int32 y1 = screen->position.y - 4, y2 = screen->position.y + screen->size.y + 4;
+    int32 id = (Zone->timer + (self->direction ? 0 : count - 1)) % count;
+    for (int32 i = 0; i < count; ++i) {
+        const Vector2 a = pts[i], b = pts[i + 1];
+        const int32 ax = FROM_FIXED(a.x), ay = FROM_FIXED(a.y), bx = FROM_FIXED(b.x), by = FROM_FIXED(b.y);
+        if (!((ax < x1 && bx < x1) || (ax > x2 && bx > x2) || (ay < y1 && by < y1) || (ay > y2 && by > y2)))
+            RSDK.DrawLine(offsetX + a.x, offsetY + a.y, offsetX + b.x, offsetY + b.y, fixed ? *fixed : PaperRoller->colors[id], 0x7F, INK_NONE, false);
+        if (self->direction)
+            id = id + 1 == count ? 0 : id + 1;
+        else
+            id = id ? id - 1 : count - 1;
+    }
+}
+
+int PortGame_slowPaper; // SITE SET slowpaper 1: the game's own drawing, to compare
+
+static void Fast_PaperRoller_Draw(void)
+{
+    RSDK_THIS(PaperRoller);
+    const int32 count = self->length / 4 + (self->length % 4 > 0);
+    if (count > 64 || Zone->timer < 0 || PortGame_slowPaper) {
+        PaperRoller_Draw();
+        return;
+    }
+    if (count > 0 && !Port_DrawMuted()) {
+        const int32 armX = (RSDK.Cos256(self->angle) << 7) * self->length, armY = (RSDK.Sin256(self->angle) << 7) * self->length;
+        const int32 upX = 0x1800 * RSDK.Cos256(self->angle - 64), upY = 0x1800 * RSDK.Sin256(self->angle - 64);
+        const int32 downX = 0x1800 * RSDK.Cos256(self->angle + 64), downY = 0x1800 * RSDK.Sin256(self->angle + 64);
+        const int32 x1 = self->position.x - armX, y1 = self->position.y - armY, x2 = self->position.x + armX, y2 = self->position.y + armY;
+
+        // Out of sight whole: its length either way, the rollers and how far the players push the paper
+        const RSDKScreenInfo *screen = &ScreenInfo[SceneInfo->currentScreenID];
+        const int32 reach = 64 + (MAX(abs(self->deformPosTop.y), abs(self->deformPosBottom.y)) >> 16);
+        const int32 rx = (abs(armX) >> 16) + reach, ry = (abs(armY) >> 16) + reach;
+        const int32 px = FROM_FIXED(self->position.x) - screen->position.x, py = FROM_FIXED(self->position.y) - screen->position.y;
+        if (px + rx >= 0 && px - rx <= screen->size.x && py + ry >= 0 && py - ry <= screen->size.y) {
+            static Vector2 top[65], bottom[65];
+            Fast_PaperRoller_Curve(top, count, x1 + upX, y1 + upY, x2 + upX, y2 + upY, self->deformPosTop);
+            Fast_PaperRoller_Curve(bottom, count, x2 + downX, y2 + downY, x1 + downX, y1 + downY, self->deformPosBottom);
+
+            int32 angle = self->angle + 32;
+            if (angle < 0)
+                angle = ((-1 - (self->angle + 32)) & 0xFFFFFF00) + self->angle + 288;
+            int32 ox = 0, oy = 0;
+            switch (angle >> 6) {
+                case 0: oy = 0x10000; break;
+                case 1: ox = -0x10000; break;
+                case 2: oy = -0x10000; break;
+                case 3: ox = 0x10000; break;
+            }
+            const color edge = 0xD0B898;
+            for (int32 row = 0; row < 3; ++row) {
+                Fast_PaperRoller_Lines(top, count, ox * row, oy * row, row == 2 ? &edge : NULL);
+                Fast_PaperRoller_Lines(bottom, count, -ox * row, -oy * row, row == 2 ? &edge : NULL);
+            }
+        }
+    }
+    PaperRoller_DrawRollers(); // (sprites: they also tell the game whether it is on the screen)
+}
+
 void PortGame_Tick(void)
 {
+#ifdef __3DS__
+    if (PaperRoller && PaperRoller->classID)
+        Port_SetDraw(PaperRoller->classID, Fast_PaperRoller_Draw);
+#endif
     MedalAchievements();
     CameraAhead();
 #if MANIA_USE_PLUS
@@ -584,3 +702,245 @@ int PortGame_PollItems(int *types, int max, int reset)
     }
     return n;
 }
+
+// ---------------------------------------------------------------- netplay (GameInfo.h, Net/NetPlay.cpp)
+
+#undef time // the Makefile gives the game Port_GameTime in its place
+#include <stddef.h>
+#include <time.h>
+
+int PortGame_netMatch;
+int PortGame_netPlayer;
+unsigned PortGame_netTime;
+
+time_t Port_GameTime(time_t *out)
+{
+    const time_t now = PortGame_netMatch ? (time_t)PortGame_netTime : time(NULL);
+    if (out)
+        *out = now;
+    return now;
+}
+
+// The game's variables but the 4 MB of the Time Attack replays, which a match does not touch. Nearly all zeros: kept as
+// the words that are not.
+typedef struct {
+    int32 count;
+    int32 *words; // place, value
+} NetVars;
+static NetVars netBoot, netMine;
+
+#define NET_WORDS ((int32)(sizeof(GlobalVariables) / sizeof(int32)))
+#if MANIA_USE_PLUS
+#define NET_SKIP_FROM ((int32)(offsetof(GlobalVariables, replayWriteBuffer) / sizeof(int32)))
+#define NET_SKIP_TO   ((int32)(offsetof(GlobalVariables, replayTableID) / sizeof(int32)))
+#else
+#define NET_SKIP_FROM NET_WORDS
+#define NET_SKIP_TO   NET_WORDS
+#endif
+
+static int NetKeep(NetVars *v)
+{
+    const int32 *g = (const int32 *)globals;
+    int32 n        = 0;
+    for (int32 i = 0; i < NET_WORDS; ++i) {
+        if (i == NET_SKIP_FROM)
+            i = NET_SKIP_TO;
+        if (i < NET_WORDS && g[i])
+            ++n;
+    }
+    free(v->words);
+    v->count = 0;
+    v->words = (int32 *)malloc((size_t)(n + 1) * 2 * sizeof(int32));
+    if (!v->words)
+        return 0;
+    for (int32 i = 0; i < NET_WORDS; ++i) {
+        if (i == NET_SKIP_FROM)
+            i = NET_SKIP_TO;
+        if (i < NET_WORDS && g[i]) {
+            v->words[v->count * 2]     = i;
+            v->words[v->count * 2 + 1] = g[i];
+            ++v->count;
+        }
+    }
+    return 1;
+}
+
+static void NetPut(const NetVars *v)
+{
+    int32 *g = (int32 *)globals;
+    memset(g, 0, (size_t)NET_SKIP_FROM * sizeof(int32));
+    if (NET_SKIP_TO < NET_WORDS)
+        memset(g + NET_SKIP_TO, 0, (size_t)(NET_WORDS - NET_SKIP_TO) * sizeof(int32));
+    for (int32 i = 0; i < v->count; ++i) g[v->words[i * 2]] = v->words[i * 2 + 1];
+}
+
+void PortGame_NetBoot(void)
+{
+    if (globals)
+        NetKeep(&netBoot);
+}
+
+int PortGame_NetBackup(void) { return globals && netBoot.words && NetKeep(&netMine); }
+
+void PortGame_NetRestore(void)
+{
+    if (!netMine.words)
+        return;
+    NetPut(&netMine);
+    free(netMine.words);
+    netMine.words = NULL;
+    netMine.count = 0;
+}
+
+void PortGame_NetBegin(const PortNetStart *s)
+{
+    NetPut(&netBoot);
+    globals->saveSlotID = NO_SAVE_SLOT;
+    globals->medalMods  = 0;
+    globals->continues  = 0;
+    globals->playerID   = s->character[0] | s->character[1] << 8;
+    globals->itemMode   = ITEMS_FIXED;
+#if MANIA_USE_PLUS
+    globals->lastHasPlus    = s->plus; // else the game thinks the DLC was just bought (or lost) and says so
+    globals->hasPlusInitial = s->plus;
+    globals->characterFlags = 0;
+    globals->stock          = 0;
+#endif
+    EntityCompetitionSession *session = CompetitionSession_GetSession();
+    if (s->versus) {
+        // CompetitionMenu_RulesButton_ActionCB and CompetitionMenu_StartMatch, without the menu
+        globals->gameMode    = MODE_COMPETITION;
+        globals->itemMode    = s->items;
+        session->inMatch     = true;
+        session->playerCount = 2;
+        session->matchCount  = 1;
+        session->itemMode    = s->items;
+        session->zoneID      = s->zone;
+        session->actID       = s->act;
+        session->stageIndex  = s->zone < COMPETITION_STAGE_COUNT ? s->zone : 0;
+        for (int32 p = 0; p < 2; ++p) {
+            session->playerID[p] = s->character[p];
+            session->lives[p]    = 1;
+#if MANIA_USE_PLUS
+            session->inputSlots[p]       = (int32)s->input;
+            session->screenBorderType[p] = VS_BORDER_NONE; // each console shows one player's screen, whole
+#endif
+        }
+    }
+    else {
+        globals->gameMode  = MODE_MANIA;
+        globals->continues = s->continues;
+        SaveRAM *ram           = (SaveRAM *)globals->noSaveSlot;
+        ram->lives             = s->lives;
+        ram->continues         = s->continues;
+        ram->score             = s->score;
+        ram->collectedEmeralds = s->emeralds;
+        ram->nextSpecialStage  = s->nextSpecial;
+        ram->storedStageID     = s->storedStage;
+    }
+}
+
+void PortGame_NetResult(PortNetResult *out)
+{
+    memset(out, 0, sizeof(*out));
+    EntityCompetitionSession *session = CompetitionSession_GetSession();
+    out->winner                       = session->matchWinner[0] & 3;
+    for (int32 p = 0; p < 2; ++p) {
+        out->finished[p] = session->finishState[p] == FINISHTYPE_PASSEDSIGNPOST;
+        out->minutes[p]  = session->time[p].minutes;
+        out->seconds[p]  = session->time[p].seconds;
+        out->centis[p]   = session->time[p].milliseconds;
+        out->rings[p]    = session->rings[p];
+        out->score[p]    = session->score[p];
+    }
+}
+
+void PortGame_NetProgress(PortNetStart *out)
+{
+    const SaveRAM *ram = (const SaveRAM *)globals->noSaveSlot;
+    out->continues     = globals->continues;
+    out->emeralds      = ram->collectedEmeralds;
+    out->nextSpecial   = ram->nextSpecialStage;
+    out->storedStage   = ram->storedStageID;
+    out->lives         = ram->lives;
+    out->score         = ram->score;
+    if (Player && Player->classID) {
+        const EntityPlayer *p = RSDK_GET_ENTITY(SLOT_PLAYER1, Player);
+        if (p->classID == Player->classID)
+            out->lives = p->lives, out->score = p->score;
+    }
+    if (out->lives < 1)
+        out->lives = 1;
+}
+
+static void NetMovePlayers(int32 x, int32 y)
+{
+    for (int32 p = 0; p < Player->playerCount; ++p) {
+        EntityPlayer *player = RSDK_GET_ENTITY(p, Player);
+        if (player->classID != Player->classID)
+            continue;
+        player->position.x = x - TO_FIXED(24 * p);
+        player->position.y = y;
+        player->velocity.x = player->velocity.y = player->groundVel = 0;
+        player->onGround   = false;
+        if (player->camera) {
+            player->camera->position.x = player->camera->lastPos.x = x;
+            player->camera->position.y = player->camera->lastPos.y = y;
+        }
+    }
+}
+
+void PortGame_NetStage(int bonus)
+{
+    if (SceneInfo->state != ENGINESTATE_REGULAR || globals->gameMode != MODE_MANIA || !Player || !Player->classID || !Zone || !Zone->classID)
+        return;
+    SaveGame_SaveGameState();
+    SaveRAM *saveRAM       = SaveGame_GetSaveRAM();
+    saveRAM->storedStageID = SceneInfo->listPos;
+    if (bonus) {
+        RSDK.SetEngineState(ENGINESTATE_FROZEN);
+        RSDK.SetScene("Blue Spheres", "");
+        SceneInfo->listPos += globals->blueSpheresID;
+    }
+    else {
+        RSDK.SetScene("Special Stage", "");
+        SceneInfo->listPos += saveRAM->nextSpecialStage;
+    }
+    Zone_StartFadeOut(10, 0xF0F0F0);
+    Music_Stop();
+}
+
+void PortGame_NetFinish(int here)
+{
+    if (SceneInfo->state == ENGINESTATE_REGULAR && UFO_Setup && UFO_Setup->classID) {
+        UFO_Setup_Finish_Win();
+        return;
+    }
+    if (SceneInfo->state != ENGINESTATE_REGULAR || !Player || !Player->classID || !SignPost || !SignPost->classID || !Zone || !Zone->classID)
+        return;
+    if (ActClear && ActClear->classID && RSDK_GET_ENTITY(SLOT_ACTCLEAR, ActClear)->classID == ActClear->classID)
+        return;
+    EntitySignPost *post = NULL;
+    foreach_all(SignPost, it)
+    {
+        if (!post && it->type != SIGNPOST_DECOR)
+            post = it;
+    }
+    if (globals->gameMode == MODE_COMPETITION) {
+        if (post)
+            NetMovePlayers(post->position.x - TO_FIXED(120), post->position.y - TO_FIXED(24));
+        return;
+    }
+    EntityPlayer *player1 = RSDK_GET_ENTITY(SLOT_PLAYER1, Player);
+    if (post && !here)
+        NetMovePlayers(post->position.x - TO_FIXED(64), post->position.y - TO_FIXED(24));
+    else {
+        post                     = CREATE_ENTITY(SignPost, NULL, player1->position.x + TO_FIXED(48), player1->position.y - TO_FIXED(32));
+        post->spawnedByDebugMode = true;
+    }
+    post->active     = ACTIVE_NORMAL;
+    post->velocity.x = post->velocity.y = 0;
+    post->state      = SignPost_State_Falling;
+}
+
+int PortGame_ZoneListPos(int zone, int act, int knuckles) { return TimeAttackData_GetManiaListPos(zone, act, knuckles ? CHAR_KNUX : CHAR_SONIC); }

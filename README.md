@@ -45,6 +45,8 @@ On both consoles:
 
 ### Nintendo 3DS
 
+* **Two players** over local wireless, the same Wi-Fi or the internet (peer to peer, with a room code): races, each player on
+  their own screen, or the game in co-op. The ONLINE tab; see [docs/netplay.md](docs/netplay.md).
 * GPU renderer on citro3d.
 * **Stereoscopic 3D**: the layers are set in depth by their parallax, with the HUD in front; the Special Stages' models
   too. Lower the 3D slider for the flat picture.
@@ -84,6 +86,8 @@ The bottom screen's themes (CLASSIC, OPTIONS, PAUSE, MAIN MENU) and the notice o
 
 ### PS Vita
 
+* **Two players** over the same Wi-Fi or the internet, with another Vita or a 3DS: the ONLINE tab; see
+  [docs/netplay.md](docs/netplay.md).
 * GPU renderer on SceGxm, with the CPU, bus and GPU clocks raised: 60 fps in the stages and the Special Stages.
 * **Pause menu** on SELECT, over the game (the 3DS's bottom screen, on the Vita's screen), driven with the buttons or
   the touch screen:

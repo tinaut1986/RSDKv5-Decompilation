@@ -1,7 +1,9 @@
 #include "RSDK/Core/RetroEngine.hpp"
+#include "RSDK/Net/NetPlay.hpp"
 #include "RSDK/Dev/CTR/DevTools.hpp"
 #include "RSDK/Dev/CTR/BottomUi.hpp"
 #include "RSDK/Dev/CTR/GameInfo.h"
+#include "RSDK/Dev/CTR/PortVersion.h"
 #include "RSDK/Graphics/CTR/GpuFrame.hpp"
 #include "RSDK/Graphics/CTR/GpuRender.hpp"
 #include "RSDK/Graphics/CTR/C3DPresent.hpp"
@@ -26,7 +28,12 @@
 using namespace RSDK;
 
 // The audio device's counters (CTRAudioDevice.cpp), for SITE C3D and the recorded runs.
+extern volatile u32 ctrPaceVblanks, ctrPaceRepeats, ctrPaceMaxRun;
+extern bool ctrPaceAlign;
+extern float ctrPaceOff;
+extern volatile int ctrPacePhase, ctrPacePhaseNow;
 extern volatile u64 ctrAudioMixTicks, ctrAudioDecodeTicks;
+extern volatile u32 ctrAudioMixWorst, ctrAudioMixSounds;
 extern volatile u32 ctrAudioUnderruns, ctrMusicStarved;
 extern int ctrAudioCore;
 extern u32 ctrAudioCore1Limit;
@@ -79,6 +86,12 @@ static bool Allowed(const char *vpath)
 }
 
 #if MANIA_DEV_TOOLS
+enum { SLOW_KEPT = 6 };
+static char sSlow[SLOW_KEPT][224];
+static unsigned sSlowCount;
+u64 ctrSlowT[3]; // audio (not shown: the mixer is), input, csv and log
+static bool sNoCsv = PORT_IS_BETA != 0; // its flush stops the game 18-96 ms every 5 s: not for the players of a beta
+static void OpenCsv();
 static float sLastFps, sLastFrameMs, sLastStageMs[DevTools::STAGE_COUNT];
 static unsigned sLastSkipped;
 
@@ -879,12 +892,22 @@ static void HandleSession(int ctrl)
                 }
                 else if (!strncmp(path, "floorfog", 8))
                     GpuRender::floorFogPercent = v < 0 ? 0 : v > 100 ? 100 : v;
+                else if (!strncmp(path, "csv", 3)) // the perf-NNNN.csv rows; not saved
+                {
+                    if (v)
+                        OpenCsv(); // not opened at boot in a beta
+                    sNoCsv = v == 0;
+                }
+                else if (!strncmp(path, "pacealign", 9)) // the passes aligned with the refresh (UpdateFPSCap); not saved
+                    ctrPaceAlign = v != 0;
                 else if (!strncmp(path, "ufotime", 7))
                     sUfoTime = v != 0;
                 else if (!strncmp(path, "modelcheck", 10))
                     sModelCheck = v != 0;
                 else if (!strncmp(path, "gifcheck", 8))
                     gifCheck = v != 0;
+                else if (!strncmp(path, "slowpaper", 9))
+                    PortGame_slowPaper = v != 0;
                 else if (!strncmp(path, "ufonofall", 9))
                     sUfoNoFall = v != 0;
                 else if (!strncmp(path, "depthtint", 9))
@@ -989,6 +1012,13 @@ static void HandleSession(int ctrl)
                 ach.identifier = id;
                 SKU::TryUnlockAchievement(&ach);
                 Reply(s, "200 achievement %s", id);
+            }
+            else if (!strcmp(sub, "NETTEST")) // matches that play themselves (NetPlay.cpp)
+                Reply(s, NetPlay::SelfTest(path) ? "200 nettest" : "501 host|join way mode zone matches seconds");
+            else if (!strcmp(sub, "NET")) { // netplay: the link, the pass, the waits (drive the ONLINE tab with TOUCH)
+                char line[256];
+                NetPlay::Describe(line, sizeof(line));
+                Reply(s, "200 %s", line);
             }
             else if (!strcmp(sub, "CHAR")) {
                 // SITE CHAR [N]: EXTRAS > CHARACTER (0 default, 1 Sonic .. 5 Ray), EXTRAS on with it; the game mode and
@@ -1116,11 +1146,11 @@ static void HandleSession(int ctrl)
                 Reply(s, "200 vblank wait %d", (int)DevTools::swVblankWait);
             }
             else if (!strcmp(sub, "GOTO") && path) {
-                // SITE GOTO <ObjectName> [dx]: moves the player (slot 0) next to the first entity of that class (dx
+                // SITE GOTO <ObjectName> [dx [n]]: moves the player (slot 0) next to the n-th entity of that class (0 by default; dx
                 // pixels to its left, 160 by default), e.g. GOTO DDWrecker for Green Hill 1's boss. Next frame.
                 char name[48];
-                int dx = 160;
-                if (sscanf(path, "%47s %d", name, &dx) < 1)
+                int dx = 160, nth = 0;
+                if (!path || sscanf(path, "%47s %d %d", name, &dx, &nth) < 1)
                     name[0] = 0;
                 uint32 hash[4];
                 GEN_HASH_MD5(name, hash);
@@ -1128,7 +1158,7 @@ static void HandleSession(int ctrl)
                 for (int32 i = 0; i < sceneInfo.classCount && found < 0; ++i)
                     if (HASH_MATCH_MD5(objectClassList[stageObjectIDs[i]].hash, hash))
                         for (int32 e = 0; e < ENTITY_COUNT; ++e)
-                            if (objectEntityList[e].classID == i) {
+                            if (objectEntityList[e].classID == i && nth-- <= 0) {
                                 found = e;
                                 break;
                             }
@@ -1206,6 +1236,23 @@ static void HandleSession(int ctrl)
                     Reply(s, "200 %s +%d:%s", name, off, line);
                 }
             }
+            else if (!strcmp(sub, "EVAR") && path) {
+                // SITE EVAR <slot> <byte offset> [n]: n int32 of an entity (debug; the class's own fields start at 88)
+                int slot = -1, off = 0, n = 8;
+                sscanf(path, "%d %d %d", &slot, &off, &n);
+                n = n < 1 ? 1 : n > 24 ? 24 : n;
+                if (slot < 0 || slot >= ENTITY_COUNT || off < 0 || (off & 3) || off + n * 4 > (int)sizeof(EntityBase))
+                    Reply(s, "501 EVAR slot offset [n]");
+                else {
+                    const EntityBase &e = objectEntityList[slot];
+                    char line[320];
+                    int len = 0;
+                    line[0] = 0;
+                    for (int k = 0; k < n && len < (int)sizeof(line) - 16; ++k)
+                        len += snprintf(line + len, sizeof(line) - len, " %ld", (long)*(const int32 *)((const uint8 *)&e + off + k * 4));
+                    Reply(s, "200 class %d at %ld %ld +%d:%s", e.classID, (long)(e.position.x >> 16), (long)(e.position.y >> 16), off, line);
+                }
+            }
             else if (!strcmp(sub, "REFUSED")) {
                 // The last command the GPU executor refused (SITE STATE's line is cut by the FTP line limit)
                 Reply(s, "200 %s | why %s | roto to software: runs %u quads %u, soft layers %u, roto texture %s, vram free %u KB", GpuRender::LastRefusal(), sLastWhy ? sLastWhy : "-", GpuRender::GetStats().rotoSoftRuns, GpuRender::GetStats().rotoSoftQuads, GpuRender::GetStats().softLayers, GpuRender::RotoTexWhy(), (unsigned)(vramSpaceFree() >> 10));
@@ -1268,6 +1315,26 @@ static void HandleSession(int ctrl)
                     snprintf(sRunResult, sizeof(sRunResult), "playing %u passes", sRunCount);
                     Reply(s, "200 playing %u passes of category %d list %d", sRunCount, sRunCategory, sRunListPos);
                 }
+            }
+            else if (!strcmp(sub, "PACE")) {
+                // SITE PACE [phase %]: the last seconds' pictures shown twice (see PaceThread), then from zero again
+                if (path && *path)
+                    ctrPacePhase = atoi(path);
+                const u32 v = ctrPaceVblanks, r = ctrPaceRepeats, m = ctrPaceMaxRun;
+                const u32 mixWorst = ctrAudioMixWorst;
+                ctrPaceVblanks = ctrPaceRepeats = ctrPaceMaxRun = ctrAudioMixWorst = 0;
+                Reply(s, "200 vblanks %lu repeated %lu (longest %lu) phase %d%% fps %.1f game %.1f frame %.1f wait %.1f gpu %.1f off %.2f mixer %.1f ms at worst", (unsigned long)v, (unsigned long)r,
+                      (unsigned long)m, ctrPacePhaseNow, Port::Fps(), Port::GameFps(), sLastFrameMs, sLastStageMs[DevTools::STAGE_WAIT],
+                      GpuRender::GetStats().gpuDrawMs, ctrPaceOff, mixWorst * 1000.0 / SYSCLOCK_ARM11);
+            }
+            else if (!strcmp(sub, "SLOW")) {
+                char out[SLOW_KEPT * 228];
+                int n = 0;
+                out[0] = 0;
+                const unsigned count = sSlowCount;
+                for (unsigned i = count > SLOW_KEPT ? count - SLOW_KEPT : 0; i < count; ++i)
+                    n += snprintf(out + n, sizeof(out) - n, " | %s", sSlow[i % SLOW_KEPT]);
+                Reply(s, "200 %u%s", count, out);
             }
             else if (!strcmp(sub, "TIMES")) {
                 // The frame's costs in one short line (ms; STATE's is cut by the FTP limit): logic, recording, flip
@@ -1984,7 +2051,8 @@ void DevTools::Init()
         StartServer();
     else
         snprintf(sStatus, sizeof(sStatus), "OFF");
-    OpenCsv();
+    if (!sNoCsv)
+        OpenCsv();
     BottomUi::Init(); // the graphical bottom screen; the text console menu stays as the fallback
     sSecondStart = sLastFrameTick = svcGetSystemTick();
     DrawStatus();
@@ -2232,15 +2300,11 @@ bool DevTools::FrameEnd()
         objectEntityList[0].velocity.x = objectEntityList[0].velocity.y = 0;
     }
     if (sPendingScene >= 0) {
-        const SceneListInfo *l   = &sceneInfo.listCategory[sPendingCategory];
-        sceneInfo.activeCategory = (uint8)sPendingCategory;
-        sceneInfo.listPos        = (uint16)(l->sceneOffsetStart + sPendingScene);
-        sceneInfo.state          = ENGINESTATE_LOAD;
+        Port::LoadScene(sPendingCategory, sPendingScene);
         if (sPendingHard) { // a recorded run: a full load, not a reload of the same scene
             ForceHardReset(true);
             sPendingHard = false;
         }
-        PortGame_SceneMode(l->name);
         DevTools::Log("scene request: category %d scene %d", sPendingCategory, sPendingScene);
         sPendingScene = sPendingCategory = -1;
     }
@@ -2258,13 +2322,32 @@ bool DevTools::FrameEnd()
     ++sFrames;
 
     const double toMs = 1000.0 / SYSCLOCK_ARM11;
+    // SITE SLOW: the passes over 25 ms and where the time went
+    static uint64 slowSeen[STAGE_COUNT];
+    float ms[STAGE_COUNT];
+    for (int i = 0; i < STAGE_COUNT; ++i) {
+        ms[i]       = (float)((sStageTicks[i] >= slowSeen[i] ? sStageTicks[i] - slowSeen[i] : sStageTicks[i]) * toMs);
+        slowSeen[i] = sStageTicks[i];
+    }
+    static uint32 slowPass;
+    static uint64 mixSeen; // the mixer runs over the game on its core
+    ++slowPass;
+    if (dt * toMs > 25.0) {
+        const float known = ms[STAGE_UPDATE] + ms[STAGE_DRAW] + ms[STAGE_FLIP] + ms[STAGE_WAIT] + ms[STAGE_BOTTOM];
+        snprintf(sSlow[sSlowCount++ % SLOW_KEPT], sizeof(sSlow[0]), "p%lu tick%d %.0fms u%.0f d%.0f f%.0f w%.0f b%.0f ?%.0f mix%.1f/%lu in%.0f csv%.0f (pc%.1f px%.1f pf%.1f pre%.1f retry%u evict%u %.110s)", (unsigned long)slowPass,
+                 (int)(sceneInfo.minutes * 60 + sceneInfo.seconds), dt * toMs, ms[STAGE_UPDATE], ms[STAGE_DRAW], ms[STAGE_FLIP], ms[STAGE_WAIT], ms[STAGE_BOTTOM],
+                 dt * toMs - known, (ctrAudioMixTicks - mixSeen) * toMs, (unsigned long)ctrAudioMixSounds, ctrSlowT[1] * toMs, ctrSlowT[2] * toMs, ms[STAGE_PCOPY], ms[STAGE_PXFER], ms[STAGE_PFRAME],
+                 GpuRender::GetStats().preMs, GpuRender::GetStats().atlasRetries, GpuRender::GetStats().spriteEvictions, GpuRender::ConvReport());
+    }
+    mixSeen = ctrAudioMixTicks;
+    ctrSlowT[2] = 0;
     if (now - sSecondStart >= SYSCLOCK_ARM11) {
         const double secs = (double)(now - sSecondStart) / SYSCLOCK_ARM11;
         sLastFps          = (float)(sFrames / secs);
         sLastFrameMs      = (float)(sFrameTicksSum * toMs / sFrames);
         for (int i = 0; i < STAGE_COUNT; ++i)
             sLastStageMs[i] = (float)(sStageTicks[i] * toMs / sFrames);
-        if (sCsv) {
+        if (sCsv && !sNoCsv) {
             static unsigned second;
             fprintf(sCsv, "%u,%.2f,%.2f,%.2f", ++second, sLastFps, sLastFrameMs, sFrameTicksMax * toMs);
             for (int i = 0; i < STAGE_COUNT; ++i)
@@ -2291,6 +2374,7 @@ bool DevTools::FrameEnd()
             sLogGpu = sLogCpu = 0;
             memset(sLogWhy, 0, sizeof(sLogWhy));
         }
+        ctrSlowT[2] = svcGetSystemTick() - now;
         sLastSkipped = skipCount;
         if (!BottomUi::Ready())
             DrawStatus();

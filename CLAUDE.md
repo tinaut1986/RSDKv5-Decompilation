@@ -24,6 +24,7 @@ with palette handling, bottom-screen UI and Old 3DS pacing.
 |---|---|
 | `RSDKv5/` | The engine (renderer, audio, input, storage). Where the port work happens. |
 | `RSDKv5/RSDK/Dev/CTR/` | Dev tools (FTP remote control, bottom-screen UI); the loading box is in every build. |
+| `RSDKv5/RSDK/Net/` | Netplay: read [`docs/netplay.md`](docs/netplay.md); run `tools/net-test/run.sh` after any change. |
 | `RSDKv5/RSDK/Graphics/CTR/` | 3DS render device (presentation, frame pacing). |
 | `dependencies/Sonic-Mania-Decompilation` | Game logic (submodule). `Game` is a symlink to its `SonicMania/` folder. |
 | `3ds/` | RSF, banner, icon, `makerom`/`bannertool`, `build_cia.sh`. |
@@ -122,6 +123,8 @@ tools/site.sh TIMES                         # one short line: frame, upd, draw, 
 tools/site.sh "RUNREC 1800" | RUNSTOP | "RUNPLAY [N] [F]" | RUN  # record keys from a full load of the current scene
                                             # (N passes, then frozen), save debug/run.bin, replay it (F: freeze at the end);
                                             # RUN: the result (real drawn fps). Saved runs and tools/runs/play.sh: tools/runs/
+tools/site.sh "GOTO StarPost 0 3"           # the 4th star post (dx 0): touch it, die, and the stage starts from there
+tools/site.sh "EVAR 552 108"                # 8 int32 of the entity in slot 552 from byte 108 (a class's own fields start at 88)
 tools/site.sh "SET ufonofall 1"             # debug: the Special Stage's holes are ground (blind test routes); not saved
 tools/site.sh VIDSHOT                       # the video's shown picture -> debug/shot-video.raw, and how much is lit; "SET y2r 0": CPU conversion (not saved)
 tools/site.sh MODELCHECK                    # 3D models' VRAM against what was uploaded -> debug/models.txt (damage, VRAM blocks)
@@ -131,6 +134,9 @@ tools/site.sh "MODELS 13"                   # the model list from model 13 (the 
 tools/site.sh READTEST                      # the SD card's read speed on Data.rsdk; each load logs "load phases" (ms per phase, reads, decrypt, box)
 tools/site.sh "SET gifcheck 1"              # every sprite sheet decoded by both GIF decoders, a difference to the log; "load inside" lines: GIF, anims, sfx; not saved
 tools/site.sh EMIT                          # pcopy split by command type (layers, sprites, 3D, lines...)
+tools/site.sh "PACE [phase %]"              # refreshes and how many showed the same picture again since the last PACE (judder the fps does not tell);
+                                            # with a number: put the passes there in the refresh; "SET pacealign 0": leave them there
+tools/site.sh SLOW                          # the last 6 passes over 25 ms, by stage (and what was converted); "SET csv 0" first (the perf CSV's flush is one every 5 s)
 tools/shot.sh top|bottom|right out.png      # screenshot (reads what the GPU drew too; right = right eye in 3D)
 tools/perf-sweep.sh "1 0 GHZ1" ...          # visit scenes, run right, log SITE STATE
 tools/site.sh "SET heapcheck 1"             # debug: walk the heap every frame and loading step, log the first broken chunk

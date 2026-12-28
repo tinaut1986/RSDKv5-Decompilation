@@ -87,7 +87,10 @@ target_compile_definitions(SonicMania PRIVATE
     PORT_TALL_SCREEN=1
 )
 # -fno-short-enums: the game's enums as ints, as in the original (makefiles/3DS.cfg, issue #34)
-target_compile_options(SonicMania PRIVATE -O3 -fsigned-char -fno-short-enums -Wno-everything)
+# -O2 and GameTime.h: as the 3DS build too, for netplay between the two (docs/netplay.md): the same code with the same
+# optimisations, and the match's clock for the random seeds
+target_compile_options(SonicMania PRIVATE -O2 -ffp-contract=off -fsigned-char -fno-short-enums -Wno-everything
+    -include ${CMAKE_CURRENT_SOURCE_DIR}/RSDKv5/RSDK/Net/GameTime.h)
 
 add_executable(RetroEngine ${RETRO_FILES})
 target_include_directories(RetroEngine PRIVATE ${MANIA_DIR} "$ENV{VITASDK}/arm-vita-eabi/include/SDL2" ${VITA_GENERATED})

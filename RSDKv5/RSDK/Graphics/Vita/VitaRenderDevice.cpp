@@ -6,6 +6,7 @@
 #include "RSDK/Dev/CTR/DevTools.hpp"
 #include "RSDK/Dev/Vita/VitaPort.hpp"
 #include "RSDK/Dev/Vita/VitaUi.hpp"
+#include "RSDK/Net/NetPlay.hpp"
 
 #include <psp2/display.h>
 #include <psp2/power.h>
@@ -205,8 +206,9 @@ void PresentTexture(SceGxmTexture *tex, int32 w, int32 h, bool sharp, float dim,
     int32 px = 0, py = 0, pw = Gxm::DISPLAY_W, ph = Gxm::DISPLAY_H;
     if (sharp)
         Port::PictureRect(&px, &py, &pw, &ph);
-    const bool k = sharp && Port::WholeScale(screens[0].size.x, screens[0].size.y) != 0;
-    if (k) {
+    const bool k      = sharp && Port::WholeScale(screens[0].size.x, screens[0].size.y) != 0;
+    const bool border = pw != Gxm::DISPLAY_W || ph != Gxm::DISPLAY_H; // (a netplay match's 400x240 has one at any scaling)
+    if (k || border) {
         const float dw = (float)pw, dh = (float)ph;
         const float x0 = (float)px, y0 = (float)py;
         u0 = -x0 / dw, u1 = (Gxm::DISPLAY_W - x0) / dw;
@@ -272,7 +274,7 @@ void PresentTexture(SceGxmTexture *tex, int32 w, int32 h, bool sharp, float dim,
     float sx = 1.0f, sy = 1.0f;
     // (the pixel-perfect scalings: whole pixels on a stage, SHARP on the other scenes)
     if (sharp && (Port::scale == 0 || (Port::scale >= Port::SCALE_PERFECT && !k)))
-        sx = (float)Gxm::DISPLAY_W / w, sy = (float)Gxm::DISPLAY_H / h;
+        sx = (float)pw / w, sy = (float)ph / h;
     else if (sharp && Port::scale >= 2)
         sx = sy = 64.0f; // nearest
     const float sharpness[4] = { sx, sy, 0, 0 };
@@ -294,8 +296,8 @@ bool SoftwareTexture(SceGxmTexture *tex)
     uint16 *data       = (uint16 *)Gxm::FrameAlloc((size_t)stride * h * 2, 128);
     if (!data)
         return false;
-    const uint16 *src = screens[0].frameBuffer;
-    for (int32 y = 0; y < h; ++y) memcpy(data + y * stride, src + y * screens[0].pitch, w * 2);
+    const uint16 *src = screens[viewScreen].frameBuffer;
+    for (int32 y = 0; y < h; ++y) memcpy(data + y * stride, src + y * screens[viewScreen].pitch, w * 2);
     sceGxmTextureInitLinearStrided(tex, data, SCE_GXM_TEXTURE_FORMAT_U5U6U5_RGB, w, h, stride * 2);
     return true;
 }
@@ -679,9 +681,9 @@ void RenderDevice::FlipScreen()
             }
         }
         else
-            CpuPresent565(screens[0].frameBuffer, screens[0].size.x, screens[0].size.y, screens[0].pitch, dim);
+            CpuPresent565(screens[viewScreen].frameBuffer, screens[0].size.x, screens[0].size.y, screens[0].pitch, dim);
         if (shot)
-            VitaDev::WriteShot(screens[0].frameBuffer, screens[0].size.x, screens[0].size.y, screens[0].pitch);
+            VitaDev::WriteShot(screens[viewScreen].frameBuffer, screens[0].size.x, screens[0].size.y, screens[0].pitch);
         lastFlipEnd = sceKernelGetProcessTimeWide();
         return;
     }
@@ -689,7 +691,7 @@ void RenderDevice::FlipScreen()
     sLastGpu = drawnByGpu;
     Gxm::BeginScene(Gxm::DisplayTarget());
     PresentGame(drawnByGpu, dim);
-    VitaUi::FrameShown();
+    VitaUi::FrameShown(true, (unsigned)(presentEnd - flipStart));
     const uint64_t endStart = sceKernelGetProcessTimeWide();
     Gxm::EndDisplayScene();
     lastFlipEnd = sceKernelGetProcessTimeWide();
@@ -707,7 +709,7 @@ void RenderDevice::FlipScreen()
             }
         }
         else
-            VitaDev::WriteShot(screens[0].frameBuffer, screens[0].size.x, screens[0].size.y, screens[0].pitch);
+            VitaDev::WriteShot(screens[viewScreen].frameBuffer, screens[0].size.x, screens[0].size.y, screens[0].pitch);
     }
 
     // OPTIONS > SCALING changed the game's size: from the next frame on (the game reads the screen size every frame)
@@ -735,10 +737,11 @@ void RenderDevice::SceneLoading()
     for (int32 c = 0; c < sceneInfo.categoryCount; ++c)
         if (sceneInfo.listPos >= sceneInfo.listCategory[c].sceneOffsetStart && sceneInfo.listPos <= sceneInfo.listCategory[c].sceneOffsetEnd)
             cat = &sceneInfo.listCategory[c];
-    Port::stageView          = cat && TakesWideView(cat->name, sceneInfo.listData[sceneInfo.listPos].name);
+    // (a netplay match has the 3DS's view on both consoles: Port::GameSize)
+    Port::stageView          = !NetPlay::Playing() && cat && TakesWideView(cat->name, sceneInfo.listData[sceneInfo.listPos].name);
     // the pinball's table (two rotozoom layers in perspective) and its 3D models at twice the game's size: sharp lines
     // and edges instead of 424x240 scaled up (its sprites stay whole game pixels)
-    Port::pictureScale = !strcmp(sceneInfo.listData[sceneInfo.listPos].folder, "Pinball") ? 2 : 1;
+    Port::pictureScale = !NetPlay::Playing() && !strcmp(sceneInfo.listData[sceneInfo.listPos].folder, "Pinball") ? 2 : 1;
     ApplyGameSize();
 }
 
@@ -793,7 +796,8 @@ bool RenderDevice::CheckFPSCap()
 void RenderDevice::UpdateFPSCap()
 {
     const unsigned long long late = curTicks > prevTicks ? curTicks - prevTicks : 0;
-    sSkipThisPass = Port::frameSkip && prevTicks && late > targetFreq / 2 && late < 4 * targetFreq && sSkipRun < 2;
+    // (a netplay match always catches up: the other console waits for this one's passes)
+    sSkipThisPass = (Port::frameSkip || NetPlay::Playing()) && prevTicks && late > targetFreq / 2 && late < 4 * targetFreq && sSkipRun < 2;
     if (sSkipThisPass) {
         ++sSkipRun;
         prevTicks += targetFreq;
@@ -803,6 +807,9 @@ void RenderDevice::UpdateFPSCap()
         prevTicks = curTicks + targetFreq;
     }
 }
+
+// Netplay: this console runs ahead of the other one; its passes come this much later from now on.
+void RenderDevice::HoldPass(uint64 us) { prevTicks += us; }
 
 bool RenderDevice::CheckForFrameSkip() { return sSkipThisPass; }
 
