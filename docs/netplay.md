@@ -12,9 +12,10 @@ The ONLINE tab (the 3DS's bottom screen, the PS Vita's SELECT menu) links two co
 | SAME WI-FI | UDP, ports 35016 (host) and 35017 (guest) (`Net/NetUdp.cpp`) | both sides call out: broadcast, their /24, then the usual home networks (an emulator may not know its own) |
 | INTERNET | UDP, straight from console to console | an 8-letter room code (below) |
 
-**State (2026-12-26):** played on a New 3DS with an emulator on a PC, over Wi-Fi and over the internet (a 5G phone line and a home
-router), either one hosting. **Not tried:** LOCAL WIRELESS on hardware, two real consoles, an Old 3DS or 2DS (its speed in VERSUS, where the
-objects around both players are updated, and its free memory). TURN has only run on a PC.
+**State (2026-12-28):** played between a New 3DS, an Old 2DS and a PS Vita on one home network: versus over Wi-Fi in the 12 zones, co-op,
+short matches by room code, and a minute over LOCAL WIRELESS between the two 3DS consoles, with no resyncs. Between two networks (a 5G
+phone line and a home router) only with a New 3DS and an emulator on a PC. **Not tried:** two consoles on two networks, the bosses,
+closing the lid in a match, a long LOCAL WIRELESS match. TURN has only run on a PC.
 
 ## How it works
 

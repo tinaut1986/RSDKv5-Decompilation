@@ -86,6 +86,8 @@ The bottom screen's themes (CLASSIC, OPTIONS, PAUSE, MAIN MENU) and the notice o
 
 ### PS Vita
 
+* **Two players** over the same Wi-Fi or the internet, with another Vita or a 3DS: the ONLINE tab; see
+  [docs/netplay.md](docs/netplay.md).
 * GPU renderer on SceGxm, with the CPU, bus and GPU clocks raised: 60 fps in the stages and the Special Stages.
 * **Pause menu** on SELECT, over the game (the 3DS's bottom screen, on the Vita's screen), driven with the buttons or
   the touch screen:
