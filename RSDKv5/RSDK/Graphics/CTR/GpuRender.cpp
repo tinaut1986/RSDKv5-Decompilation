@@ -128,7 +128,7 @@ bool sDepths;  // this frame works out depths: stereo, or DEPTH TINT (which show
 bool sUfoStage; // a Special Stage (scene folder UFO*): depths of its own
 bool sUfoScene; // a Special Stage, depths or not (the floor window)
 bool sTitleScene; // the title screen (scene folder Title): depths of its own (TitleDepth)
-bool sMenuScene;   // the main menu and its pages: no depths
+bool sMenuScene;   // the main menu and its pages (MenuDepth)
 float sSlider; // 0..1
 int8 sDepth;   // depth of the command being emitted (0 when not stereo: no extra batches)
 float sEyeShift; // the eye being drawn: half the full disparity, signed (- left eye), times the slider (0: no 3D)
@@ -4700,14 +4700,35 @@ static int8 TitleDepth(const Cmd &c)
     }
 }
 
+// The menus have no camera either. The rings and circles of the background (group 0) are far behind; what is read and
+// pressed, on the screen plane; the main menu's diorama is a window: its frame on the screen plane, what is seen through
+// it (INK_MASKED) behind. It is drawn from front to back: the characters, the ground they stand on (the first wide
+// piece), then the scenery, each piece farther than the one before.
+static int sDioramaLevel;
+static int32 sDioramaPiece;
+
+static int8 MenuDepth(const Cmd &c)
+{
+    if (!c.group)
+        return c.type == CMD_CIRCLE || c.type == CMD_CIRCLE_OUTLINE ? STEREO_FAR : 0;
+    const bool sprite = c.type == CMD_SPRITE;
+    if ((!sprite && c.type != CMD_ROTO) || c.p[sprite ? 7 : 12] != INK_MASKED)
+        return 0;
+    const int32 piece = c.p[sprite ? 4 : 6] << 16 | (c.p[sprite ? 5 : 7] & 0xFFFF); // a piece repeated sideways is one level
+    if (c.p[sprite ? 2 : 4] >= 256 && piece != sDioramaPiece) {
+        ++sDioramaLevel;
+        sDioramaPiece = piece;
+    }
+    const int d = sDioramaLevel < 2 ? STEREO_FAR / 6 : STEREO_FAR / 6 + sDioramaLevel;
+    return (int8)(d > STEREO_FAR ? STEREO_FAR : d);
+}
+
 static int8 CmdDepth(const Cmd &c, unsigned index)
 {
     if (sTitleScene)
         return TitleDepth(c);
-    // The menus are flat but for their dialogs (group 13 and up), which had the whole screen drawn twice to stand out by
-    // two pixels: 48 fps on an Old 3DS (#44). Flat too, so one eye is drawn for both (FrameHasDepth).
-    if (sMenuScene)
-        return 0;
+    if (sMenuScene && c.group < 13)
+        return MenuDepth(c);
     if (c.type == CMD_LAYER) {
         const TileLayer *layer = (const TileLayer *)(uintptr_t)c.p[0];
         // The Special Stage: the sky layers scroll by deformation (parallax 1.0) but are the farthest thing; the floor
@@ -4910,6 +4931,7 @@ bool GpuRender::Render(const Stream &stream)
     sUfoScene = sceneInfo.listData && !strncmp(sceneInfo.listData[sceneInfo.listPos].folder, "UFO", 3);
     sUfoStage = sDepths && sceneInfo.listData && !strncmp(sceneInfo.listData[sceneInfo.listPos].folder, "UFO", 3);
     sTitleScene = sDepths && sceneInfo.listData && !strcmp(sceneInfo.listData[sceneInfo.listPos].folder, "Title");
+    sDioramaLevel = 0, sDioramaPiece = -1;
     sMenuScene  = sDepths && sceneInfo.listData && !strcmp(sceneInfo.listData[sceneInfo.listPos].folder, "Menu");
     if (sUfoStage)
         UfoDepths(stream);
@@ -5180,7 +5202,7 @@ bool GpuRender::Render(const Stream &stream)
         GPUCMD_GetBuffer(&cb, &csz, &cmdEye0Start);
     }
     DrawWaves();
-    // Nothing off the screen plane (the menus, the title cards): the right eye would be the left one again, and one eye
+    // Nothing off the screen plane (a text screen, a title card): the right eye would be the left one again, and one eye
     // drawn is shown to both (C3DPresent::SetStereo). The Old 3DS's GPU did not reach 60 with a menu drawn twice (#44).
     if (sStereo && !FrameHasDepth())
         sStereo = false;
