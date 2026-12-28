@@ -4470,6 +4470,17 @@ static void DrawOnlineResult(float y)
     }
 }
 
+// The page's title; MAIN MENU: on a black tail, as pale letters are lost on its yellow
+static void OnlineTitle(const char *text, float y, float scale, u32 col)
+{
+    if (T().slant == 3) {
+        const float w = SysTextWAt(text, scale) + 16, x = (W - w) / 2;
+        SlantShape(x, y - 1, w, 17, 17, Rgb(0, 0, 0), 0.3f);
+        sShear.on = false;
+    }
+    Text(text, W / 2.0f, y, scale, col, C2D_AlignCenter, 0.33f);
+}
+
 static void DrawOnlineTab()
 {
     const float top = HEADER_H + 4;
@@ -4480,7 +4491,7 @@ static void DrawOnlineTab()
     switch (phase) {
         case NetPlay::OFF:
             if (sAddrPad) {
-                Text(Tr("THE SERVER'S ADDRESS"), W / 2.0f, top + 2, 0.45f, T().label, C2D_AlignCenter, 0.33f);
+                OnlineTitle(Tr("THE SERVER'S ADDRESS"), top + 2, 0.45f, T().label);
                 Panel(8, top + 20, 0.3f, W - 16, 30, T().boxEdge, T().boxFill, 1);
                 // The end of a long one, where the typing goes on
                 const size_t len = strlen(sAddr);
@@ -4489,11 +4500,11 @@ static void DrawOnlineTab()
                 break;
             }
             if (sNetPage && !sKeypad) {
-                Text(Tr("INTERNET"), W / 2.0f, top + 1, 0.5f, T().accent, C2D_AlignCenter, 0.33f);
+                OnlineTitle(Tr("INTERNET"), top + 1, 0.5f, T().accent);
                 break; // the two ways are written over their buttons, below
             }
             if (sKeypad) {
-                Text(Tr("TYPE THE HOST'S ROOM CODE"), W / 2.0f, top + 2, 0.45f, T().label, C2D_AlignCenter, 0.33f);
+                OnlineTitle(Tr("TYPE THE HOST'S ROOM CODE"), top + 2, 0.45f, T().label);
                 const size_t len = strlen(sTyped);
                 for (int i = 0; i < NetLink::CODE_LEN; ++i) {
                     const float x = 28 + i * 33.0f;
@@ -4505,7 +4516,7 @@ static void DrawOnlineTab()
                 }
                 break;
             }
-            Text(Tr("PLAY WITH ANOTHER CONSOLE"), W / 2.0f, top + 1, 0.5f, T().accent, C2D_AlignCenter, 0.33f);
+            OnlineTitle(Tr("PLAY WITH ANOTHER CONSOLE"), top + 1, 0.5f, T().accent);
             for (int w = 0; w < NetPlay::WAY_COUNT; ++w) {
                 const float y = top + 18 + w * 52;
                 Panel(4, y, 0.25f, W - 8, 46, CellEdge(w), CellFill(w), 1);

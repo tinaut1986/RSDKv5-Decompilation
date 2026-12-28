@@ -2920,8 +2920,9 @@ int32 AchUnlocked()
     return got;
 }
 
-// The name of what is shown: the tab, or the stage picker's list
-const char *ShownName() { return sPick == 1 ? "STAGES" : sPick == 2 ? sceneInfo.listCategory[sPickCat].name : kTabName[sTab]; }
+// The name of what is shown: the tab, the stage picker's list or the room code's page
+bool SubPage() { return sPick || sCodePad; } // no tabs to go to from here
+const char *ShownName() { return sCodePad ? "ROOM CODE" : sPick == 1 ? "STAGES" : sPick == 2 ? sceneInfo.listCategory[sPickCat].name : kTabName[sTab]; }
 
 // The hints of the tab shown (withTab: with L / R)
 const Hint *MenuHints(int32 *n, bool withTab)
@@ -2930,8 +2931,9 @@ const Hint *MenuHints(int32 *n, bool withTab)
     static const Hint kGame[] = { { BTN_L, BTN_R, "TAB" }, { BTN_BACK, BTN_BACK, "RESUME" } };
     static const Hint kAch[]  = { { BTN_L, BTN_R, "TAB" }, { BTN_DPAD, BTN_DPAD, "CHOOSE" }, { BTN_OK, BTN_OK, "OPEN" }, { BTN_BACK, BTN_BACK, "RESUME" } };
     static const Hint kRest[] = { { BTN_L, BTN_R, "TAB" }, { BTN_DPAD, BTN_DPAD, "CHOOSE" }, { BTN_OK, BTN_OK, "CHANGE" }, { BTN_BACK, BTN_BACK, "RESUME" } };
-    const Hint *h = sPick ? kPick : sTab == TAB_GAME ? kGame : sTab == TAB_ACH ? kAch : kRest;
-    *n            = sPick ? 3 : sTab == TAB_GAME ? 2 : 4;
+    static const Hint kPad[]  = { { BTN_DPAD, BTN_DPAD, "CHOOSE" }, { BTN_OK, BTN_OK, "TYPE" }, { BTN_SQUARE, BTN_SQUARE, "DELETE" }, { BTN_BACK, BTN_BACK, "BACK" } };
+    const Hint *h = sCodePad ? kPad : sPick ? kPick : sTab == TAB_GAME ? kGame : sTab == TAB_ACH ? kAch : kRest;
+    *n            = sCodePad ? 4 : sPick ? 3 : sTab == TAB_GAME ? 2 : 4;
     if (!withTab && h[0].b == BTN_L)
         ++h, --*n;
     return h;
@@ -2952,7 +2954,7 @@ void DrawPauseHeader()
     Text(M + 26, cy, title, kText, F_TITLE);
     // the tabs either side
     int32 x = bandW + 14;
-    if (!sPick) {
+    if (!SubPage()) {
         for (int32 side = 0; side < 2; ++side) {
             const int32 t = TabStep(side ? 1 : -1), x0 = x;
             x += DrawBtn(x, cy, side ? BTN_R : BTN_L) + 8;
@@ -3043,7 +3045,7 @@ void DrawManiaHeader()
     else
         Hints(W - M - HintsW(h, n) / 2, 34, h, n, kText);
 
-    if (sPick)
+    if (SubPage())
         return;
     if (sTab == TAB_ACH) {
         char line[32];
@@ -3650,51 +3652,64 @@ void DrawFooter()
     Hints(pause ? W - M - HintsW(h, n) / 2 : W / 2, cy, h, n, pause ? kText : kFooter);
 }
 
-// The room code's page (sCodePad), the same in every theme but for its cells
+// The room code's page (sCodePad), under the theme's own heading, as the 3DS's: the code so far, the characters, three buttons.
+// A slanted key keeps the whole of its width (SlantBox takes its lean out of it), its sides along its neighbours'.
+void PadKey(int32 x, int32 y, int32 w, int32 h, const char *label, int32 colour, bool on, bool live)
+{
+    if (Styled()) {
+        const int32 lean = LeanOf(h - 4);
+        if (on)
+            SlantBox(x - lean / 2, y, w + lean, h, kText, 4, -1, MenuTheme() ? MenuPulse() : kPulse);
+        else
+            SlantBox(x - lean / 2, y, w + lean, h, live ? CellEdge(colour) : kTabOffE);
+    }
+    else
+        Cell(x, y, w, h, colour, on, live);
+    Text(x + w / 2, y + h / 2, label, live ? kText : kDim, F_HEAD, CENTER);
+}
+
 void DrawCodePad()
 {
+    enum { KEY_W = 98, KEY_H = 54, GAP = 8, TITLE_H = 32, PART = 12, PAD_W = PAD_COLS * KEY_W + (PAD_COLS - 1) * GAP };
+    enum { BOX = 64, BOXES_W = NetLink::CODE_LEN * BOX + (NetLink::CODE_LEN - 1) * GAP, PAD_H = TITLE_H + 6 * KEY_H + 3 * GAP + 3 * PART };
     ShearNone still;
-    Backdrop(0, H, 245);
-    Text(W / 2, 36, "THE OTHER PLAYER'S ROOM CODE", kAccent, F_TITLE, CENTER, W - 2 * M);
-    const int32 len = (int32)strlen(sTyped);
-    enum { BOX = 58, BOX_GAP = 10, GROUP = 26, KEY_W = 96, KEY_H = 54, KEY_GAP = 10, KEYS_Y = 156, BTN_Y = KEYS_Y + 4 * (KEY_H + KEY_GAP) + 4 };
-    const int32 boxesW = NetLink::CODE_LEN * BOX + (NetLink::CODE_LEN - 1) * BOX_GAP + GROUP;
-    for (int32 i = 0; i < NetLink::CODE_LEN; ++i) {
-        const int32 x = (W - boxesW) / 2 + i * (BOX + BOX_GAP) + (i >= NetLink::CODE_LEN / 2 ? GROUP : 0), y = 72;
-        Fill(x, y, BOX, BOX, kNoteFill);
-        Fill(x, y + BOX - 4, BOX, 4, i == len ? kAccent : kNoteEdge);
-        const char c[2] = { i < len ? sTyped[i] : (char)0, 0 };
-        Text(x + BOX / 2, y + BOX / 2 - 2, c, kText, F_TITLE, CENTER);
+    const int32 top = ManiaTheme() ? 78 : HEADER_H, bottom = ManiaTheme() ? (int32)H : (int32)FOOTER_Y;
+    const int32 left = (W - PAD_W) / 2, titleY = top + (bottom - top - PAD_H) / 2, codeY = titleY + TITLE_H + PART, keysY = codeY + KEY_H + PART,
+                buttonsY = keysY + 4 * (KEY_H + GAP) - GAP + PART;
+    const int32 len         = (int32)strlen(sTyped);
+    const char *const title = "Type the code on the other player's screen";
+    if (Styled()) {
+        const int32 tw = TextW(title, F_BOLD) + 2 * TITLE_H + 24;
+        Slant((W - tw) / 2, titleY, tw, TITLE_H, TITLE_H, Rgba(0, 0, 0));
     }
-    const int32 left = (W - PAD_COLS * KEY_W - (PAD_COLS - 1) * KEY_GAP) / 2;
+    Text(W / 2, titleY + TITLE_H / 2, title, kText, F_BOLD, CENTER);
+    for (int32 i = 0; i < NetLink::CODE_LEN; ++i) {
+        const int32 x   = (W - BOXES_W) / 2 + i * (BOX + GAP);
+        const char c[2] = { i < len ? sTyped[i] : (char)0, 0 };
+        PadKey(x, codeY, BOX, KEY_H, "", i == len ? 2 : 0, false, i <= len);
+        Text(x + BOX / 2, codeY + KEY_H / 2, c, kAccent, F_TITLE, CENTER);
+    }
     for (int32 i = 0; i < PAD_KEYS; ++i) {
-        const int32 x = left + (i % PAD_COLS) * (KEY_W + KEY_GAP), y = KEYS_Y + (i / PAD_COLS) * (KEY_H + KEY_GAP);
-        Cell(x, y, KEY_W, KEY_H, i / PAD_COLS, i == sPadAt);
+        const int32 x = left + (i % PAD_COLS) * (KEY_W + GAP), y = keysY + (i / PAD_COLS) * (KEY_H + GAP);
         const char c[2] = { NetLink::kCodeChars[i], 0 };
-        Text(x + KEY_W / 2, y + KEY_H / 2, c, kText, F_HEAD, CENTER);
+        PadKey(x, y, KEY_W, KEY_H, c, 0, i == sPadAt, true);
         AddHit(x, y, KEY_W, KEY_H, HIT_ROW + i);
     }
     static const char *const kButton[3] = { "BACK", "DELETE", "JOIN" };
-    const int32 bw = (W - 2 * left - 2 * KEY_GAP) / 3;
+    static const int32 kColour[3]       = { 0, 1, 3 };
+    const int32 bw = (PAD_W - 2 * GAP) / 3;
     for (int32 b = 0; b < 3; ++b) {
-        const int32 x   = left + b * (bw + KEY_GAP);
+        const int32 x   = left + b * (bw + GAP);
         const bool live = b == 0 || (b == 1 ? len > 0 : len == NetLink::CODE_LEN);
-        Cell(x, BTN_Y, bw, KEY_H, b, PAD_KEYS + b == sPadAt, live);
-        Text(x + bw / 2, BTN_Y + KEY_H / 2, kButton[b], live ? kText : kDim, F_HEAD, CENTER);
-        AddHit(x, BTN_Y, bw, KEY_H, HIT_ROW + PAD_KEYS + b);
+        PadKey(x, buttonsY, bw, KEY_H, kButton[b], kColour[b], PAD_KEYS + b == sPadAt, live);
+        AddHit(x, buttonsY, bw, KEY_H, HIT_ROW + PAD_KEYS + b);
     }
-    static const Hint kHints[] = { { BTN_DPAD, BTN_DPAD, "CHOOSE" }, { BTN_OK, BTN_OK, "TYPE" }, { BTN_SQUARE, BTN_SQUARE, "DELETE" }, { BTN_BACK, BTN_BACK, "BACK" } };
-    Hints(W / 2, (BTN_Y + KEY_H + H) / 2, kHints, 4, kFooter);
 }
 
 void DrawMenu()
 {
     sHitCount = 0;
     sScrollBox.on = false;
-    if (sCodePad) {
-        DrawCodePad();
-        return;
-    }
     if (Port::theme == Port::THEME_PAUSE) { // the game stays in sight, dimmed
         Mark(0, H);
         for (int32 i = 0; i < W * H; ++i) sCanvas[i] = Rgba(0, 0, 0, 165);
@@ -3710,7 +3725,9 @@ void DrawMenu()
         Backdrop(HEADER_H, FOOTER_Y, 238);
         DrawTabBar();
     }
-    if (ListTheme() && (sPick || sTab != TAB_GAME))
+    if (sCodePad)
+        DrawCodePad();
+    else if (ListTheme() && (sPick || sTab != TAB_GAME))
         DrawListTab();
     else if (sPick)
         DrawPicker();
