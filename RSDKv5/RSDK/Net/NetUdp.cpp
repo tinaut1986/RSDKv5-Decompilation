@@ -1,5 +1,5 @@
-// The 3DS, and the host test (tools/net-test)
-#if defined(__3DS__) || defined(NET_TEST)
+// The 3DS, the PS Vita, and the host test (tools/net-test)
+#if defined(__3DS__) || defined(__vita__) || defined(NET_TEST)
 
 #include "NetConnect.hpp"
 #include "Sha256.hpp"
@@ -21,8 +21,12 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
-#ifdef __3DS__
+#if defined(__3DS__) || defined(__vita__)
+#ifdef __vita__
+#include "RSDK/Net/VitaCompat.hpp"
+#else
 #include <3ds.h>
+#endif
 #include "RSDK/Core/RetroEngine.hpp"
 #include "RSDK/Dev/CTR/DevTools.hpp"
 #define NET_LOG(...) DEV_LOG("netplay: " __VA_ARGS__)
@@ -40,7 +44,7 @@ const char NetLink::kCodeChars[33] = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 namespace
 {
 
-#ifdef __3DS__
+#if defined(__3DS__) || defined(__vita__)
 uint32_t NowMs() { return (uint32_t)(svcGetSystemTick() / (SYSCLOCK_ARM11 / 1000)); }
 void SleepMs(int ms) { svcSleepThread(ms * 1000000LL); }
 void Noise(Sha256 &h)
@@ -159,6 +163,10 @@ uint32_t LocalIp() // network order
 {
 #ifdef __3DS__
     return (uint32_t)gethostid();
+#elif defined(__vita__)
+    SceNetCtlInfo info;
+    memset(&info, 0, sizeof(info));
+    return sceNetCtlInetGetInfo(SCE_NETCTL_INFO_GET_IP_ADDRESS, &info) >= 0 ? (uint32_t)inet_addr(info.ip_address) : 0;
 #else
     const int fd = socket(AF_INET, SOCK_DGRAM, 0);
     Addr a       = MakeAddr(inet_addr("8.8.8.8"), htons(53)); // nothing is sent: only the route's own address is asked for

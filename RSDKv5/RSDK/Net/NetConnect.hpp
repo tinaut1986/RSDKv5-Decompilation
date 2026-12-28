@@ -58,6 +58,8 @@ bool Internet(Connector &c, bool host);
 // is not there: peer to peer instead (noServer).
 bool Server(Connector &c, bool host);
 void MakeCode(char out[CODE_LEN + 1]);
+// The same link, its calls to the system made by a thread (Dev/CTR/NetPump.cpp); `link` belongs to it from then on.
+Transport *Pumped(Transport *link);
 
 } // namespace NetLink
 

@@ -23,10 +23,14 @@ enum { PACKET_MAX = 256, NAME_MAX = 12, VERSION_MAX = 40 };
 
 struct Identity {
     char name[NAME_MAX + 1];
-    char version[VERSION_MAX + 1]; // the build: both consoles must run the same one
+    char version[VERSION_MAX + 1]; // the build: both consoles must run the same one (SameGame)
     uint32_t dataHash;             // the game data: the same
     uint8_t plus;                  // Sonic Mania Plus is on
 };
+
+// Whether two builds (Identity::version) play the same game. The same text; or, a 3DS and a Vita development build
+// ("VERSION cHASH", "VERSION vHASH": the hash of the code, which only two consoles of one kind can share), the same VERSION.
+bool SameGame(const char *a, const char *b);
 
 enum Mode : uint8_t { MODE_VERSUS, MODE_COOP };
 

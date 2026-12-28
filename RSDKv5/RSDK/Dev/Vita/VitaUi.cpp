@@ -1,4 +1,6 @@
 #include "RSDK/Core/RetroEngine.hpp"
+#include "RSDK/Net/NetPlay.hpp"
+#include "RSDK/Net/NetLink.hpp"
 #include "RSDK/Dev/Vita/VitaUi.hpp"
 #include "RSDK/Dev/Vita/VitaPort.hpp"
 #include "RSDK/Dev/CTR/DevTools.hpp"
@@ -1232,7 +1234,7 @@ void GameTouch(bool menuOpen)
     touchInfo.count = 0;
     if (!down)
         sGameTouchHeld = false;
-    if (menuOpen || sGameTouchHeld || !down)
+    if (menuOpen || sGameTouchHeld || !down || NetPlay::Playing()) // (a match: only the keys both consoles have)
         return;
     int32 px, py, pw, ph;
     Port::PictureRect(&px, &py, &pw, &ph);
@@ -1545,8 +1547,8 @@ void ExpireItems(const PortGameInfo &gi)
 
 // ---------------------------------------------------------------- the menu
 
-enum Tab { TAB_GAME, TAB_ACH, TAB_OPTIONS, TAB_UPDATES, TAB_EXTRAS, TAB_DEBUG, TAB_COUNT };
-const char *const kTabName[TAB_COUNT] = { "GAME", "ACHIEVEMENTS", "OPTIONS", "UPDATES", "EXTRAS", "DEBUG" };
+enum Tab { TAB_GAME, TAB_ACH, TAB_OPTIONS, TAB_ONLINE, TAB_UPDATES, TAB_EXTRAS, TAB_DEBUG, TAB_COUNT };
+const char *const kTabName[TAB_COUNT] = { "GAME", "ACHIEVEMENTS", "OPTIONS", "ONLINE", "UPDATES", "EXTRAS", "DEBUG" };
 
 bool sOpen;
 int32 sTab;
@@ -1584,9 +1586,59 @@ void NextTab(int32 dir)
     sTab = t;
 }
 
+// ---- ONLINE: two players over the same Wi-Fi (Net/NetPlay.hpp), another Vita or a 3DS. The rows follow what the link does.
+
+enum OnlineRow { ON_STATUS, ON_HOST, ON_JOIN, ON_CANCEL, ON_MODE, ON_ZONE, ON_ACT, ON_ITEMS, ON_CHAR, ON_START, ON_LEAVE, ON_LEAVEMATCH, ON_FOUND };
+enum { ONLINE_MAX = 10 };
+bool sWantOnline; // a match ended: the menu opens on this tab once the title screen is there
+int32 sOnlinePhase = -1;
+
+int32 OnlineRows(int32 *ids)
+{
+    int32 n  = 0;
+    ids[n++] = ON_STATUS;
+    switch (NetPlay::GetPhase()) {
+        case NetPlay::CONNECTING:
+            if (!NetPlay::IsHost() && NetPlay::Chosen() < 0)
+                for (int32 i = 0; i < NetPlay::FoundCount() && i < 5; ++i) ids[n++] = ON_FOUND + i;
+            ids[n++] = ON_CANCEL;
+            break;
+        case NetPlay::LOBBY:
+            if (NetPlay::IsHost())
+                ids[n++] = ON_START;
+            ids[n++] = ON_CHAR;
+            ids[n++] = ON_MODE;
+            ids[n++] = ON_ZONE;
+            ids[n++] = ON_ACT;
+            if (NetPlay::HostPick().mode == NetLink::MODE_VERSUS)
+                ids[n++] = ON_ITEMS;
+            ids[n++] = ON_LEAVE;
+            break;
+        case NetPlay::PLAYING:
+            ids[n++] = ON_LEAVEMATCH;
+            ids[n++] = ON_LEAVE;
+            break;
+        default: // OFF, FAILED
+            ids[n++] = ON_HOST;
+            ids[n++] = ON_JOIN;
+            break;
+    }
+    return n;
+}
+int32 OnlineRowAt(int32 row)
+{
+    int32 ids[ONLINE_MAX];
+    const int32 n = OnlineRows(ids);
+    return row >= 0 && row < n ? ids[row] : -1;
+}
+
 int32 RowCount(int32 tab)
 {
     switch (tab) {
+        case TAB_ONLINE: {
+            int32 ids[ONLINE_MAX];
+            return OnlineRows(ids);
+        }
         case TAB_OPTIONS: return 12;
         case TAB_UPDATES: return 4;
         case TAB_ACH: return AchCount();
@@ -1627,6 +1679,155 @@ struct CellText {
 const int32 kOptRow[12] = { 1, 10, 6, 0, 3, 4, 2, 9, 7, 8, 11, 5 };
 int32 OptRow(int32 tab, int32 row) { return tab == TAB_OPTIONS && row >= 0 && row < 12 ? kOptRow[row] : row; }
 
+const char *const kNetCharName[5] = { "SONIC", "TAILS", "KNUCKLES", "MIGHTY", "RAY" };
+const char *const kNetItems[3]    = { "FIXED", "RANDOM", "TELEPORT" };
+
+// The status row's help: the whole of what is going on, or how the last match ended
+const char *OnlineHelp()
+{
+    static char s[256];
+    const NetPlay::Phase phase = NetPlay::GetPhase();
+    const char *status         = NetPlay::Status();
+    if (phase == NetPlay::CONNECTING)
+        snprintf(s, sizeof(s), "%s This console: %s", status, NetPlay::Address());
+    else if (phase == NetPlay::PLAYING)
+        snprintf(s, sizeof(s), "The match goes on behind this menu. With %s: ping %d ms, delay %d.", NetPlay::PeerName(), NetPlay::PingMs(), NetPlay::InputDelay());
+    else if (phase == NetPlay::LOBBY) {
+        const NetPlay::MatchResult &r = NetPlay::LastResult();
+        const int32 me                = NetPlay::IsHost() ? 0 : 1;
+        int32 at = snprintf(s, sizeof(s), "%s%sWith %s, ping %d ms. ", status, status[0] ? ". " : "", NetPlay::PeerName(), NetPlay::PingMs());
+        if (r.valid && r.finished && r.mode == NetLink::MODE_VERSUS)
+            snprintf(s + at, sizeof(s) - at, "Last match: %s, %d'%02d\"%02d against %d'%02d\"%02d. Matches won: %d to %d.",
+                     r.winner == 3 ? "a draw" : r.winner & (1 << me) ? "you won" : "you lost", r.p[me].minutes, r.p[me].seconds, r.p[me].centis,
+                     r.p[1 - me].minutes, r.p[1 - me].seconds, r.p[1 - me].centis, NetPlay::Wins(me), NetPlay::Wins(1 - me));
+        else
+            snprintf(s + at, sizeof(s) - at, "%s", NetPlay::IsHost() ? "Choose the stage and start." : "The other player chooses the stage and starts.");
+    }
+    else if (phase == NetPlay::FAILED && status[0])
+        snprintf(s, sizeof(s), "%s.", status);
+    else
+        snprintf(s, sizeof(s), "Two players over the same Wi-Fi, each on their own console: another Vita or a 3DS with the same version of the port.");
+    return s;
+}
+
+void OnlineRowText(int32 id, CellText *t)
+{
+    const int32 cap             = sizeof(t->value);
+    const NetPlay::Choice pick  = NetPlay::HostPick();
+    const bool host             = NetPlay::IsHost();
+    const char *const hostsOnly = "The player who hosts the game chooses this.";
+    t->count                    = 0;
+    switch (id) {
+        case ON_STATUS: {
+            static const char *const kPhase[] = { "NOT CONNECTED", "CONNECTING...", "", "PLAYING", "NOT CONNECTED" };
+            const NetPlay::Phase phase        = NetPlay::GetPhase();
+            t->name                           = "STATUS";
+            t->count                          = 1;
+            if (phase == NetPlay::LOBBY)
+                snprintf(t->value, cap, "WITH %s", NetPlay::PeerName());
+            else
+                snprintf(t->value, cap, "%s", phase == NetPlay::CONNECTING && host ? "WAITING..." : kPhase[phase]);
+            t->help = OnlineHelp();
+            break;
+        }
+        case ON_HOST:
+            t->name = "HOST A GAME";
+            snprintf(t->value, cap, "SAME WI-FI");
+            t->help = "The other console, on the same Wi-Fi, finds this one with JOIN A GAME.";
+            break;
+        case ON_JOIN:
+            t->name = "JOIN A GAME";
+            snprintf(t->value, cap, "SAME WI-FI");
+            t->help = "Looks for a console on the same Wi-Fi that hosts a game.";
+            break;
+        case ON_CANCEL:
+            t->name = "CANCEL";
+            snprintf(t->value, cap, "STOP");
+            t->help = OnlineHelp();
+            break;
+        case ON_CHAR: {
+            const int32 c = NetPlay::Character(host ? 0 : 1);
+            t->name       = "YOUR CHARACTER";
+            t->index      = c;
+            t->count      = NetPlay::PlusHere() ? 5 : 3;
+            snprintf(t->value, cap, "%s", kNetCharName[c]);
+            static char help[96];
+            snprintf(help, sizeof(help), "%s plays as %s.", NetPlay::PeerName(), kNetCharName[NetPlay::Character(host ? 1 : 0)]);
+            t->help = help;
+            break;
+        }
+        case ON_MODE:
+            t->name  = "MODE";
+            t->index = pick.mode, t->count = host ? 2 : 1;
+            snprintf(t->value, cap, "%s", pick.mode == NetLink::MODE_COOP ? "CO-OP" : "VERSUS");
+            t->help = !host ? hostsOnly : pick.mode == NetLink::MODE_COOP ? "Mania Mode, the second player as the first one's partner." : "The game's Competition: a race through one act.";
+            break;
+        case ON_ZONE:
+            t->name  = "ZONE";
+            t->index = pick.zone, t->count = host ? (int32)NetPlay::ZONES : 1;
+            snprintf(t->value, cap, "%s", NetPlay::kZoneName[pick.zone]);
+            t->help = host ? "The zone the match starts in." : hostsOnly;
+            break;
+        case ON_ACT:
+            t->name  = "ACT";
+            t->index = pick.act, t->count = host ? 2 : 1;
+            snprintf(t->value, cap, "%d", pick.act + 1);
+            t->help = host ? "" : hostsOnly;
+            break;
+        case ON_ITEMS:
+            t->name  = "ITEM BOXES";
+            t->index = pick.items, t->count = host ? 3 : 1;
+            snprintf(t->value, cap, "%s", kNetItems[pick.items]);
+            t->help = host ? "What the item boxes hold, as in the game's Competition." : hostsOnly;
+            break;
+        case ON_START:
+            t->name = "START";
+            snprintf(t->value, cap, "%s", NetPlay::Starting() ? "STARTING..." : "GO");
+            t->help = OnlineHelp();
+            break;
+        case ON_LEAVE:
+            t->name = "DISCONNECT";
+            snprintf(t->value, cap, "LEAVE");
+            t->help = "Ends the connection with the other console.";
+            break;
+        case ON_LEAVEMATCH:
+            t->name = "LEAVE THE MATCH";
+            snprintf(t->value, cap, "END IT");
+            t->help = "Ends the match for both players; the consoles stay connected.";
+            break;
+        default:
+            if (id >= ON_FOUND && id - ON_FOUND < NetPlay::FoundCount()) {
+                t->name = NetPlay::FoundName(id - ON_FOUND);
+                snprintf(t->value, cap, "JOIN");
+                t->help = "A game found on this Wi-Fi: the accept button joins it.";
+            }
+            break;
+    }
+}
+
+void OnlineActivate(int32 id)
+{
+    NetPlay::Choice &pick = NetPlay::Pick();
+    const bool host       = NetPlay::IsHost();
+    switch (id) {
+        case ON_HOST: NetPlay::Host(NetPlay::WAY_WIFI); break;
+        case ON_JOIN: NetPlay::Join(NetPlay::WAY_WIFI); break;
+        case ON_CANCEL:
+        case ON_LEAVE: NetPlay::Leave(); break;
+        case ON_LEAVEMATCH: NetPlay::LeaveMatch(); break;
+        case ON_CHAR: NetPlay::NextCharacter(); break;
+        case ON_START: NetPlay::StartMatch(); break;
+        case ON_MODE: pick.mode = host ? 1 - pick.mode : pick.mode; break;
+        case ON_ZONE: pick.zone = host ? (pick.zone + 1) % NetPlay::ZONES : pick.zone; break;
+        case ON_ACT: pick.act = host ? 1 - pick.act : pick.act; break;
+        case ON_ITEMS: pick.items = host ? (pick.items + 1) % 3 : pick.items; break;
+        default:
+            if (id >= ON_FOUND)
+                NetPlay::ChooseFound(id - ON_FOUND);
+            break;
+    }
+}
+
 void RowText(int32 tab, int32 row, CellText *t)
 {
     row = OptRow(tab, row);
@@ -1640,6 +1841,7 @@ void RowText(int32 tab, int32 row, CellText *t)
         t->index = v ? 1 : 0;
     };
     switch (tab) {
+        case TAB_ONLINE: OnlineRowText(OnlineRowAt(row), t); break;
         case TAB_OPTIONS:
             switch (row) {
                 case 0:
@@ -1847,6 +2049,7 @@ void ActivateRow(int32 tab, int32 row)
     sSound = SFX_ACCEPT;
     row    = OptRow(tab, row);
     switch (tab) {
+        case TAB_ONLINE: OnlineActivate(OnlineRowAt(row)); break;
         case TAB_OPTIONS:
             switch (row) {
                 case 0: Port::fps = (Port::fps + 1) % 5; break;
@@ -1949,9 +2152,12 @@ void OpenMenu()
         sTab = TAB_GAME;
     // as the game's own pause: playing, everything stands still (the menu's own sounds still play); in the game's
     // menus the music goes on and only the sound effects stop
+    // (nothing of it in a netplay match: it goes on)
     const bool all = InGame();
     for (int32 c = 0; c < CHANNEL_COUNT; ++c) {
         sPausedChannel[c] = false;
+        if (NetPlay::Playing())
+            continue;
         if (all ? channels[c].state != CHANNEL_IDLE && !(channels[c].state & CHANNEL_PAUSED) : channels[c].state == CHANNEL_SFX) {
             PauseChannel(c);
             sPausedChannel[c] = true;
@@ -2002,6 +2208,15 @@ void TabIcon(int32 tab, int32 cx, int32 cy, uint32 col)
             F(6, -6, 2, 4);
             F(-1, 1, 3, 3);
             F(-4, 4, 9, 2);
+            break;
+        case TAB_ONLINE: // two players and what joins them
+            for (int32 i = 0; i < 2; ++i) {
+                F(-7 + i * 10, -6, 4, 4);
+                F(-8 + i * 10, -1, 6, 4);
+            }
+            F(-5, 5, 10, 1);
+            F(-5, 4, 1, 1);
+            F(4, 4, 1, 1);
             break;
         case TAB_UPDATES:
             F(-1, -7, 3, 8);
@@ -2742,7 +2957,7 @@ void WarmManiaBackdrop()
     sDrawnLo = lo, sDrawnHi = hi;
 }
 
-const char *const kTabShort[TAB_COUNT] = { "GAME", "ACH.", "OPT.", "UPD.", "EXTRAS", "DEBUG" };
+const char *const kTabShort[TAB_COUNT] = { "GAME", "ACH.", "OPT.", "ONLINE", "UPD.", "EXTRAS", "DEBUG" };
 enum { MANIA_TABS_Y = 88, MANIA_TOP = 138, MENU_TABS_Y = 104, MENU_TOP = 152 };
 
 // UIButtonPrompt (THEME MAIN MENU): the button, its word on a black slanted tail. Returns its width.
@@ -3419,6 +3634,7 @@ void DrawMenu()
             case TAB_GAME: DrawGameTab(); break;
             case TAB_ACH: DrawAchievementsTab(); break;
             case TAB_OPTIONS: DrawGrid(TAB_OPTIONS, HEADER_H + 18, true); break;
+            case TAB_ONLINE: DrawGrid(TAB_ONLINE, HEADER_H + 18, true); break;
             case TAB_UPDATES: DrawUpdatesTab(); break;
             case TAB_EXTRAS: DrawGrid(TAB_EXTRAS, HEADER_H + 18, true); break;
             case TAB_DEBUG: DrawDebugTab(); break;
@@ -3894,7 +4110,18 @@ void VitaUi::LoadArtAtBoot()
             sArt[ART_PSBTN].pix ? "ready" : "NOT READY", sArt[ART_HEADBAR].pix ? "ready" : "NOT READY", (int)sSpinCount);
 }
 
-bool VitaUi::Paused() { return sOpen; }
+bool VitaUi::Paused() { return sOpen && !NetPlay::Playing(); }
+bool VitaUi::Open() { return sOpen; }
+float VitaUi::Fps() { return (float)sFps; }
+void VitaUi::OpenOnline() { sWantOnline = true; }
+void VitaUi::CloseForMatch()
+{
+    sWantOnline = false;
+    if (sOpen) {
+        sPending = PENDING_NONE;
+        CloseMenu();
+    }
+}
 
 bool VitaUi::Frame()
 {
@@ -3949,14 +4176,32 @@ bool VitaUi::Frame()
             OpenMenu();
             MenuSound(SFX_ACCEPT);
         }
+        else if (sWantOnline && sceneInfo.state == ENGINESTATE_REGULAR && videoSettings.screenCount != 0 && !NetPlay::Playing()) {
+            OpenMenu();
+            sTab = TAB_ONLINE;
+        }
+        if (sOpen) {
+            sWantOnline = false;
+            if (NetPlay::Playing())
+                sTab = TAB_ONLINE;
+        }
         GameTouch(sOpen);
-        return sOpen;
+        return Paused();
     }
+
+    // the ONLINE tab's rows changed under the cursor: on to the first one that does something
+    if (NetPlay::GetPhase() != sOnlinePhase) {
+        sOnlinePhase       = NetPlay::GetPhase();
+        sRow[TAB_ONLINE]    = sOnlinePhase == NetPlay::FAILED ? 0 : 1; // (what went wrong is the status's help)
+        sScroll[TAB_ONLINE] = 0;
+        sDirty              = true;
+    }
+    const bool hold = Paused();
 
     if (sClosing || sClosingTouch) { // waiting for the button (or the finger) to be let go
         if (!(sHeld & sClosing) && !sTouchDown)
             CloseMenu();
-        return true;
+        return hold;
     }
     const int32 tab = sTab, row = sRow[sTab], pick = sPick, pickRow = sPickRow, detail = sAchDetail;
     sSound = SFX_NONE;
@@ -3977,10 +4222,12 @@ bool VitaUi::Frame()
     }
     // the HUD's blinking labels on the GAME tab; the clock and the battery elsewhere
     // THEME MAIN MENU: the pulsing colour (a step every two frames) and the bounces
+    // (none of it over a netplay match: a redraw takes time from a game the other console waits for)
     const bool pulse = MenuTheme() && (sPick || sTab != TAB_GAME);
-    if (NowUs() - sLastRedraw > (pulse ? 33000 : sTab == TAB_GAME && !sPick ? 125000 : sTab == TAB_UPDATES ? 250000 : 1000000))
+    if (NowUs() - sLastRedraw
+        > (!hold ? 2000000 : pulse ? 33000 : sTab == TAB_GAME && !sPick ? 125000 : sTab == TAB_UPDATES || sTab == TAB_ONLINE ? 250000 : 1000000))
         sDirty = true;
-    return true;
+    return hold;
 }
 
 void VitaUi::FrameShown(bool drawn)
@@ -4061,6 +4308,7 @@ void VitaUi::LoadBegin(const char *title)
 
 void VitaUi::LoadPhase(const char *step, float lo, float hi)
 {
+    NetPlay::KeepAlive(); // a load takes seconds: the other console hears from this one
     if (!sLoad.active)
         return;
     snprintf(sLoad.step, sizeof(sLoad.step), "%s", step);
@@ -4073,6 +4321,7 @@ void VitaUi::LoadPhase(const char *step, float lo, float hi)
 
 void VitaUi::LoadItem(int i, int n)
 {
+    NetPlay::KeepAlive();
     if (!sLoad.active || n <= 0)
         return;
     sLoad.frac = sLoad.lo + (sLoad.hi - sLoad.lo) * (float)i / (float)n;
@@ -4081,6 +4330,7 @@ void VitaUi::LoadItem(int i, int n)
 
 void VitaUi::LoadDetail(const char *file)
 {
+    NetPlay::KeepAlive();
     if (!sLoad.active)
         return;
     const char *slash = strrchr(file, '/');

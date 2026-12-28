@@ -163,6 +163,7 @@ RSDK_SOURCES += \
 	RSDKv5/RSDK/Dev/CTR/UpdateManifest 		\
 	RSDKv5/RSDK/Dev/CTR/VideoFiles 		\
 	RSDKv5/RSDK/Dev/CTR/NetUds 			\
+	RSDKv5/RSDK/Dev/CTR/NetPump 			\
 	RSDKv5/RSDK/Net/NetLink 			\
 	RSDKv5/RSDK/Net/NetUdp 				\
 	RSDKv5/RSDK/Net/NetPlay 			\

@@ -3,15 +3,30 @@
 
 #if RETRO_NETPLAY
 
+#if RETRO_PLATFORM == RETRO_VITA
+#include "RSDK/Net/VitaCompat.hpp"
+#else
 #include <3ds.h>
+#endif
 #include <stdio.h>
 #include <string.h>
 
 #include "RSDK/Dev/CTR/BottomUi.hpp"
 #include "RSDK/Dev/CTR/DevTools.hpp"
 #include "RSDK/Dev/CTR/GameInfo.h"
+#if RETRO_PLATFORM == RETRO_VITA
+#include "RSDK/Dev/Vita/VitaPort.hpp"
+#include "VitaVersion.h" // platforms/Vita.cmake
+#define NET_DATA     BASE_PATH
+#define NET_PLATFORM 'v'
+#define NET_STATS    1 // the link's numbers in the log
+#else
 #include "RSDK/Dev/CTR/Port.hpp"
 #include "RSDK/Dev/CTR/PortVersion.h"
+#define NET_DATA     "sdmc:/3ds/Sonic Mania 3DS/"
+#define NET_PLATFORM 'c'
+#define NET_STATS    MANIA_DEV_TOOLS
+#endif
 
 #ifndef NETPLAY_TURN
 #define NETPLAY_TURN ""
@@ -42,7 +57,7 @@ const char *sStatus = "";
 
 char sServer[SERVER_MAX + 1];
 bool sUseServer;
-const char kServerFile[] = "sdmc:/3ds/Sonic Mania 3DS/netplay-server.txt"; // the address, then "server" or "p2p"
+const char kServerFile[] = NET_DATA "netplay-server.txt"; // the address, then "server" or "p2p"
 
 NetLink::Connector sConn;
 Thread sThread;
@@ -63,6 +78,9 @@ NetLink::MatchConfig sHeld; // a start both sides agreed on (sStartHeld), until 
 int sResyncs;
 uint16 sKeys[2];
 u64 sWaitSince;
+#if NET_STATS
+u64 sNetTicks, sGateTicks; // since the last line on the link: the socket calls, and the whole of Gate
+#endif
 int32 sKeepPlus, sKeepNoSave;
 bool32 sKeepConfirm, sKeepXY;
 
@@ -85,17 +103,26 @@ void Identify(NetLink::Identity *id)
     for (; n < name.length && n < NetLink::NAME_MAX; ++n) id->name[n] = (char)name.chars[n];
     if (!n)
         strcpy(id->name, "PLAYER");
-    // A development build's version says little: two of them only play together when their code is the same
+    // A development build's version says little: two of them only play together when their code is the same. The two platforms'
+    // code never is, so between a 3DS and a Vita the version alone decides (NetLink::SameGame): build both from the same source.
     static uint32 code;
     if (strstr(PORT_VERSION, "dev") && !code) {
+        code = 1;
+#if RETRO_PLATFORM == RETRO_VITA
+        SceKernelMemBlockInfo mem;
+        memset(&mem, 0, sizeof(mem));
+        mem.size = sizeof(mem);
+        if (sceKernelGetMemBlockInfoByAddr((void *)&Identify, &mem) >= 0)
+            code = Fnv(2166136261u, mem.mappedBase, mem.mappedSize / 4);
+#else
         MemInfo mem;
         PageInfo page;
-        code = 1;
         if (R_SUCCEEDED(svcQueryMemory(&mem, &page, (u32)&Identify)))
             code = Fnv(2166136261u, (const void *)mem.base_addr, mem.size / 4);
+#endif
     }
     if (code)
-        snprintf(id->version, sizeof(id->version), "%.24s %08lx", PORT_VERSION, (unsigned long)code);
+        snprintf(id->version, sizeof(id->version), "%.30s %c%08lx", PORT_VERSION, NET_PLATFORM, (unsigned long)code);
     else
         snprintf(id->version, sizeof(id->version), "%.40s", PORT_VERSION);
     static uint32 data;
@@ -115,7 +142,9 @@ void ConnectThread(void *)
 {
     bool ok = false;
     switch (sWay) {
+#if RETRO_PLATFORM == RETRO_3DS
         case WAY_WIRELESS: ok = sHost ? NetLink::HostUds(sConn) : NetLink::JoinUds(sConn); break;
+#endif
         case WAY_WIFI: ok = sHost ? NetLink::HostLan(sConn) : NetLink::JoinLan(sConn); break;
         default: ok = NetPlay::UseServer() ? NetLink::Server(sConn, sHost) : NetLink::Internet(sConn, sHost); break;
     }
@@ -140,7 +169,10 @@ void Connect(Way way, bool host, const char *code)
     Identify(&me);
     strcpy(sConn.name, me.name);
     if (way == WAY_WIRELESS) {
-#if MANIA_DEV_TOOLS
+#if RETRO_PLATFORM != RETRO_3DS
+        sStatus = "NO LOCAL WIRELESS HERE"; // the 3DS's own
+        return;
+#elif MANIA_DEV_TOOLS
         DevTools::SetFtp(false); // the wireless chip leaves the access point
 #endif
     }
@@ -163,7 +195,7 @@ void Connect(Way way, bool host, const char *code)
         // A TURN account, for the routers that let nobody through: the player's own, else the one this build was made with
         if (way == WAY_INTERNET) {
             snprintf(sConn.turn, sizeof(sConn.turn), "%s", NETPLAY_TURN);
-            if (FILE *f = fopen("sdmc:/3ds/Sonic Mania 3DS/netplay-turn.txt", "r")) {
+            if (FILE *f = fopen(NET_DATA "netplay-turn.txt", "r")) {
                 char where[80], user[64], pass[64];
                 if (fscanf(f, "%79s %63s %63s", where, user, pass) == 3 && strlen(where) + strlen(user) + strlen(pass) + 3 < sizeof(sConn.turn))
                     snprintf(sConn.turn, sizeof(sConn.turn), "%s %s %s", where, user, pass);
@@ -250,7 +282,12 @@ void MatchOver(bool finished)
     ForceHardReset(true);
     SetScene("Presentation", "Title Screen");
     sceneInfo.state = ENGINESTATE_LOAD;
-    Port::tab       = 6; // BottomUi's TAB_ONLINE: the result and the next match
+#if RETRO_PLATFORM == RETRO_VITA
+    Port::ApplyAccept();  // OPTIONS > ACCEPT BUTTON may have changed meanwhile
+    VitaUi::OpenOnline(); // the result and the next match
+#else
+    Port::tab = 6; // BottomUi's TAB_ONLINE: the result and the next match
+#endif
 }
 
 // A save asked for in the last pass is written by the next one, straight from the game's variables: not before that.
@@ -270,6 +307,9 @@ bool BeginMatch(const NetLink::MatchConfig &cfg)
         sResyncs     = 0;
     }
     sCfg = cfg;
+#if RETRO_PLATFORM == RETRO_VITA
+    VitaUi::CloseForMatch();
+#endif
     if (sceneInfo.state == ENGINESTATE_VIDEOPLAYBACK)
         StopVideo();
     else if (sceneInfo.state == ENGINESTATE_SHOWIMAGE)
@@ -431,16 +471,42 @@ uint32 StateHash()
 
 uint16 HeldKeys()
 {
+    uint16 out = 0;
+#if RETRO_PLATFORM == RETRO_VITA
+    if (VitaUi::Open()) // the buttons are the menu's; the match goes on
+        return 0;
+    // By their place, as on the 3DS: cross is its B, circle its A, square its Y, triangle its X. SELECT is the port's menu.
+    static const u32 map[12] = { SCE_CTRL_UP, SCE_CTRL_DOWN, SCE_CTRL_LEFT, SCE_CTRL_RIGHT, SCE_CTRL_CROSS, SCE_CTRL_CIRCLE, 0, SCE_CTRL_SQUARE,
+                                 SCE_CTRL_TRIANGLE, 0, SCE_CTRL_START, 0 };
+    static const int32 dev[12] = { KEYMASK_UP, KEYMASK_DOWN, KEYMASK_LEFT, KEYMASK_RIGHT, KEYMASK_A, KEYMASK_B, KEYMASK_C, KEYMASK_X, KEYMASK_Y,
+                                   KEYMASK_Z, KEYMASK_START, KEYMASK_SELECT };
+    SceCtrlData pad;
+    memset(&pad, 0, sizeof(pad));
+    pad.lx = pad.ly = 128;
+    sceCtrlPeekBufferPositive(0, &pad, 1);
+    u32 held = pad.buttons;
+    if (pad.lx < 128 - 40) // the stick moves as the arrows, past the third of its way the game asks for
+        held |= SCE_CTRL_LEFT;
+    else if (pad.lx > 128 + 40)
+        held |= SCE_CTRL_RIGHT;
+    if (pad.ly < 128 - 40)
+        held |= SCE_CTRL_UP;
+    else if (pad.ly > 128 + 40)
+        held |= SCE_CTRL_DOWN;
+    for (int i = 0; i < 12; ++i)
+        if ((held & map[i]) || (VitaDev::heldKeys & dev[i])) // (debug/input.txt)
+            out |= 1 << i;
+#else
     // The port's own buttons (Input/CTR/CTRInputDevice.cpp), in ControllerKeys' order
     static const u32 map[12] = { KEY_UP, KEY_DOWN, KEY_LEFT, KEY_RIGHT, KEY_B, KEY_A, 0, KEY_Y, KEY_X, 0, KEY_START, KEY_SELECT };
     u32 held                 = hidKeysHeld();
 #if MANIA_DEV_TOOLS
     held |= DevTools::injectKeys;
 #endif
-    uint16 out = 0;
     for (int i = 0; i < 12; ++i)
         if (held & map[i])
             out |= 1 << i;
+#endif
     return out;
 }
 
@@ -595,9 +661,14 @@ bool NetPlay::Gate()
 {
     if (!sPlaying)
         return true;
+#if RETRO_PLATFORM == RETRO_3DS
     hidScanInput(); // ProcessInput does not in a match (FillControllers)
+#endif
     const u64 from = svcGetSystemTick();
     for (;;) {
+#if NET_STATS
+        const u64 netFrom = svcGetSystemTick();
+#endif
         sSession.Poll(NowMs());
         if (sSession.GetState() == NetLink::CLOSED) {
             Dropped();
@@ -611,6 +682,9 @@ bool NetPlay::Gate()
         if (!sFed)
             sSession.Feed(HeldKeys(), NowMs());
         sFed = true;
+#if NET_STATS
+        sNetTicks += svcGetSystemTick() - netFrom;
+#endif
         if (sSession.Ready())
             break;
         const u64 waited = svcGetSystemTick() - from;
@@ -618,13 +692,22 @@ bool NetPlay::Gate()
             sWaitSince = from;
         if (waited > SYSCLOCK_ARM11 / 250) // 4 ms
             sSession.NoteWait(WaitingMs());
-        if (waited > SYSCLOCK_ARM11 / 20) // the system and the bottom screen get their turn
+        if (waited > SYSCLOCK_ARM11 / 20) { // the system and the bottom screen get their turn
+            RenderDevice::HoldPass(waited - SYSCLOCK_ARM11 / 60); // (this turn of the main loop took a pass's place already)
             return false;
+        }
         svcSleepThread(500000);
     }
+    // The time spent waiting moves this console's schedule. Left alone, the one whose clock is ahead stayed late for good: it
+    // waited for the keys at every pass, and the frame skip, which only sees a late pass, dropped two pictures in three.
+    if (sWaitSince)
+        RenderDevice::HoldPass(svcGetSystemTick() - from);
     sWaitSince = 0;
     sSession.Take(sKeys);
     sFed = false;
+#if NET_STATS
+    sGateTicks += svcGetSystemTick() - from;
+#endif
     PortGame_netTime = (sCfg.seed & 0x3FFFFFFF) + 1 + sSession.Tick() / 60;
     if (sSession.ShouldYield())
         RenderDevice::HoldPass(SYSCLOCK_ARM11 / 120);
@@ -649,13 +732,15 @@ void NetPlay::AfterPass()
     const uint32 tick = sSession.Tick();
     if (tick % NetLink::Session::CHECK_EVERY == 0)
         sSession.SetCheck(tick, StateHash());
-#if MANIA_DEV_TOOLS
+#if NET_STATS
     if (tick % 600 == 0) { // how the link does, every ten seconds or so
         static u64 last;
         const u64 now = svcGetSystemTick();
-        DEV_LOG("netplay: pass %lu, %.1f passes/s, %.1f fps, ping %d ms, delay %d, spare %d, waits %lu, packets %lu out %lu in", (unsigned long)tick,
+        DEV_LOG("netplay: pass %lu, %.1f passes/s, %.1f fps, ping %d ms, delay %d, spare %d, waits %lu, packets %lu out %lu in, net %.2f ms gate %.2f ms a pass", (unsigned long)tick,
                 last ? 600.0 * SYSCLOCK_ARM11 / (double)(now - last) : 0.0, Port::Fps(), sSession.RttMs(), sSession.Delay(), sSession.Spare(),
-                (unsigned long)sSession.stats.waits, (unsigned long)sSession.stats.sent, (unsigned long)sSession.stats.received);
+                (unsigned long)sSession.stats.waits, (unsigned long)sSession.stats.sent, (unsigned long)sSession.stats.received,
+                sNetTicks / 600.0 / (SYSCLOCK_ARM11 / 1000), sGateTicks / 600.0 / (SYSCLOCK_ARM11 / 1000));
+        sNetTicks = sGateTicks = 0;
         last = now;
     }
 #endif
@@ -681,9 +766,125 @@ void NetPlay::KeepAlive()
     sSession.Poll(now);
 }
 
+#if MANIA_DEV_TOOLS && RETRO_PLATFORM == RETRO_3DS
+// SITE NETTEST host|join way mode zone matches seconds: matches that play themselves, each in the next zone, with the link's
+// numbers in the log. For the local wireless, which takes the console off the Wi-Fi and with it the remote control.
+extern volatile u32 ctrPaceVblanks, ctrPaceRepeats, ctrPaceMaxRun;
+namespace
+{
+struct {
+    bool on, host, wasPlaying, ftp;
+    int way, mode, zone, matches, seconds, done;
+    uint32 since, logged;
+} sTest;
+
+void TestStep(uint32 now)
+{
+    static uint32 ftpTry;
+    if ((sTest.ftp || DevTools::swFtp) && !DevTools::FtpRunning() && !sTest.on && sPhase == OFF && !sThread && now - ftpTry > 3000) {
+        ftpTry = now; // until it runs: right after a boot or the local wireless the Wi-Fi is not there yet
+        DevTools::SetFtp(true);
+    }
+    if (!sTest.on)
+        return;
+    const uint32 in = now - sTest.since;
+    switch (NetPlay::GetPhase()) { // (sPhase stays LOBBY in a match)
+        case OFF:
+            if (in < 1500) // (the reply goes out first)
+                break;
+            if (sTest.host)
+                NetPlay::Host((Way)sTest.way);
+            else
+                NetPlay::Join((Way)sTest.way);
+            sTest.since = now;
+            break;
+        case CONNECTING:
+            if (!sTest.host && NetPlay::Chosen() < 0 && NetPlay::FoundCount())
+                NetPlay::ChooseFound(0);
+            if (in > 60000) {
+                DEV_LOG("nettest: no link in 60 s: %s", NetPlay::Status());
+                NetPlay::Leave();
+                sTest.on = false;
+            }
+            break;
+        case LOBBY:
+            DevTools::injectKeys = 0;
+            if (sTest.wasPlaying) {
+                sTest.wasPlaying = false;
+                sTest.since      = now;
+                ++sTest.done;
+                DEV_LOG("nettest: match %d over: %s", sTest.done, NetPlay::Status());
+                break;
+            }
+            if (in > (sTest.host ? 4000u : 60000u)) {
+                if (!sTest.host || sTest.done >= sTest.matches) {
+                    DEV_LOG("nettest: end");
+                    NetPlay::Leave();
+                    sTest.on = false;
+                    break;
+                }
+                NetPlay::Pick().mode = sTest.mode;
+                NetPlay::Pick().zone = (sTest.zone + sTest.done) % ZONES;
+                NetPlay::StartMatch();
+                sTest.since = now;
+            }
+            break;
+        case PLAYING:
+            if (!sTest.wasPlaying) {
+                sTest.wasPlaying = true;
+                sTest.since = sTest.logged = now;
+                ctrPaceVblanks = ctrPaceRepeats = ctrPaceMaxRun = 0;
+                break;
+            }
+            DevTools::injectKeys = KEY_RIGHT | (in / 500 % 3 == 0 ? KEY_A : 0);
+            if (now - sTest.logged >= 5000) {
+                char line[256];
+                NetPlay::Describe(line, sizeof(line));
+                DEV_LOG("nettest: scene %d/%d vblanks %lu repeated %lu longest %lu fps %.1f | %s", sceneInfo.activeCategory, sceneInfo.listPos,
+                        (unsigned long)ctrPaceVblanks, (unsigned long)ctrPaceRepeats, (unsigned long)ctrPaceMaxRun, Port::Fps(), line);
+                ctrPaceVblanks = ctrPaceRepeats = ctrPaceMaxRun = 0;
+                sTest.logged = now;
+            }
+            if (sTest.host && in > (uint32)sTest.seconds * 1000)
+                NetPlay::LeaveMatch();
+            break;
+        case FAILED:
+            DEV_LOG("nettest: failed: %s", NetPlay::Status());
+            NetPlay::Leave();
+            sTest.on = false;
+            break;
+    }
+    if (!sTest.on)
+        DevTools::injectKeys = 0;
+}
+} // namespace
+
+bool NetPlay::SelfTest(const char *spec)
+{
+    char role[8];
+    if (!spec || sTest.on || sPhase != OFF)
+        return false;
+    sTest = {};
+    if (sscanf(spec, "%7s %d %d %d %d %d", role, &sTest.way, &sTest.mode, &sTest.zone, &sTest.matches, &sTest.seconds) != 6
+        || (unsigned)sTest.way >= WAY_INTERNET)
+        return false;
+    sTest.host  = role[0] == 'h';
+    sTest.since = NowMs();
+    sTest.ftp   = sTest.way == WAY_WIRELESS;
+    sTest.on    = true;
+    return true;
+}
+#endif
+
 void NetPlay::FrameEnd()
 {
+#if RETRO_PLATFORM == RETRO_VITA
+    VitaPowerTick();
+#endif
     const uint32 now = NowMs();
+#if MANIA_DEV_TOOLS && RETRO_PLATFORM == RETRO_3DS
+    TestStep(now);
+#endif
     if (sThread) {
         if (!sThreadDone)
             return;
@@ -693,7 +894,11 @@ void NetPlay::FrameEnd()
         if (sThreadOk && !sConn.cancel) {
             NetLink::Identity me;
             Identify(&me);
+#if RETRO_PLATFORM == RETRO_3DS
+            sLink = NetLink::Pumped(sConn.link);
+#else
             sLink = sConn.link;
+#endif
             sSession.Open(sLink, sHost, sConn.sid, me, now);
             sStatus = "CONNECTING THE CONSOLES...";
             aptSetSleepAllowed(false);
@@ -710,7 +915,7 @@ void NetPlay::FrameEnd()
     }
     if (!sLink)
         return;
-#if MANIA_DEV_TOOLS
+#if NET_STATS
     static bool waitLogged; // a match that stands still: which side lacks what
     if (WaitingMs() < 3000)
         waitLogged = false;

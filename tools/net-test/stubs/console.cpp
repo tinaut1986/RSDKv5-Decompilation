@@ -26,6 +26,7 @@ bool HostLan(Connector &c) { return Take(c); }
 bool JoinLan(Connector &c) { return Take(c); }
 bool Internet(Connector &c, bool) { return Take(c); }
 bool Server(Connector &c, bool) { return Take(c); }
+Transport *Pumped(Transport *link) { return link; }
 void MakeCode(char *o) { strcpy(o, "ABCDEFGH"); }
 }
 

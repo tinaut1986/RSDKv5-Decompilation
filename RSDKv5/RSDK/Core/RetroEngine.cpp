@@ -251,6 +251,10 @@ int32 RSDK::RunRetroEngine(int32 argc, char *argv[])
             // SELECT's pause menu: while it is open the game stands still and the last picture shows under it
             if (VitaUi::Frame()) {
                 RenderDevice::FlipScreen();
+#if RETRO_NETPLAY
+                VitaDev::NetPoll();
+                NetPlay::FrameEnd(); // the menu's ONLINE tab: the link goes on
+#endif
                 continue;
             }
 #endif
@@ -482,6 +486,9 @@ int32 RSDK::RunRetroEngine(int32 argc, char *argv[])
 #if RETRO_PLATFORM == RETRO_3DS
             if (Port::FrameEnd())
                 RenderDevice::isRunning = false;
+#elif RETRO_NETPLAY
+            VitaDev::NetPoll();
+            NetPlay::FrameEnd(); // (in Port::FrameEnd on the 3DS)
 #endif
         }
     }

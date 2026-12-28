@@ -1018,7 +1018,8 @@ void RSDK::ProcessObjectDrawLists()
     if (noPicture && !netMatch)
       return;
 #elif RETRO_PLATFORM == RETRO_VITA
-    if (RenderDevice::CheckForFrameSkip()) // OPTIONS > FRAME SKIP: a late pass is not drawn
+    const bool netMatch = NetPlay::Playing(), noPicture = RenderDevice::CheckForFrameSkip(); // (the same, and FRAME SKIP's late passes)
+    if (noPicture && !netMatch)
         return;
 #endif
 
@@ -1026,9 +1027,6 @@ void RSDK::ProcessObjectDrawLists()
 #if RETRO_GPUFRAME
         viewScreen    = NetPlay::ViewScreen(videoSettings.screenCount);
         currentScreen = &screens[viewScreen];
-#if RETRO_PLATFORM != RETRO_3DS
-        const bool netMatch = false, noPicture = false;
-#endif
         if (!netMatch)
             GpuFrame::Begin();
 #endif

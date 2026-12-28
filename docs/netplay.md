@@ -1,6 +1,6 @@
 # Netplay: two consoles, one game
 
-The bottom screen's ONLINE tab links two consoles and runs a match on both:
+The ONLINE tab (the 3DS's bottom screen, the PS Vita's SELECT menu) links two consoles and runs a match on both:
 
 - **VERSUS**: the game's Competition, player 1 against player 2 to the signpost. Each console shows its own player's
   screen, whole (the 3DS port could not show a split screen before: `screenCount` 2 to 4 drew nothing).
@@ -86,6 +86,21 @@ code, and the server hands their packets to each other. No STUN, broker or port 
 consoles go peer to peer (`InsteadOfServer`).
 
 `tools/net-test/nat.cpp` runs the real code through every pair. Each player can learn the other's IP address.
+
+## PS Vita
+
+SAME WI-FI only (no local wireless with a 3DS; INTERNET compiles but its menu has no way to type a code yet). The same `Net/`
+code: `Net/VitaCompat.hpp` stands in for the few libctru calls it makes. A 3DS and a Vita can play each other when both run
+the same version (`NetLink::SameGame`): between two development builds of different platforms the hash of the code says
+nothing, so build both from the same source. In a match, on the Vita:
+
+- The game's screen is the 3DS's 400x240, whatever OPTIONS > WIDE VIEW says (which objects are awake depends on it); SCALING
+  still applies: the whole height of the display (906x544) with SHARP, SMOOTH and PIXEL, 400x240 or 800x480 in the middle with
+  PIXEL PERFECT 1X and 2X. The player's own view is back with the title screen.
+- EXTRAS (CHARACTER, IMMORTAL, AIR JUMP...), the tall backgrounds and ACCEPT BUTTON are off; circle accepts, as the 3DS's A.
+- A late pass runs undrawn even with FRAME SKIP off, and SELECT opens the menu without stopping the game.
+- The game's code is compiled as the 3DS's: -O2, no contracted floats, `GameTime.h`. The sine and arc tables (`Core/Math.cpp`)
+  come out the same from both toolchains' maths libraries (compared 2026-12-28).
 
 ## What can go wrong between two matches
 

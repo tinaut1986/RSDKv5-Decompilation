@@ -1,14 +1,14 @@
 #ifndef NET_PLAY_HPP
 #define NET_PLAY_HPP
 
-// Two-player netplay in the engine (docs/netplay.md): the bottom screen's ONLINE tab drives it, the main loop asks it
+// Two-player netplay in the engine (docs/netplay.md): the ONLINE tab drives it (the 3DS's bottom screen, the Vita's SELECT menu), the main loop asks it
 // before every pass. Both consoles run the same game and only exchange the keys (NetLink.hpp), so everything the logic
 // reads must be the same on both: while a match runs (Playing), the options that change the game, the saves, the clock
 // and the skipped pictures' effect on the objects are all put on one footing here.
 
 #include "NetConnect.hpp"
 
-#define RETRO_NETPLAY (RETRO_PLATFORM == RETRO_3DS)
+#define RETRO_NETPLAY (RETRO_PLATFORM == RETRO_3DS || RETRO_PLATFORM == RETRO_VITA)
 
 namespace RSDK
 {
@@ -84,6 +84,7 @@ void Leave();       // the connection (and what is running over it)
 void StartMatch();  // host
 void LeaveMatch();
 void Describe(char *out, unsigned cap); // SITE NET
+bool SelfTest(const char *spec);        // SITE NETTEST (dev builds)
 
 // ---- the engine
 bool Playing();

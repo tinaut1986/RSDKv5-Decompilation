@@ -1018,13 +1018,27 @@ bool32 VitaVideoPass()
 } // namespace
 #endif
 
+#if RETRO_PLATFORM == RETRO_VITA
+static bool32 sStopVideo; // StopVideo: this pass is the video's last
+void RSDK::StopVideo()
+{
+    if (sceneInfo.state != ENGINESTATE_VIDEOPLAYBACK)
+        return;
+    sStopVideo = true;
+    ProcessVideo();
+    sStopVideo = false;
+}
+#endif
+
 void RSDK::ProcessVideo()
 {
     bool32 finished = false;
     double curTime  = 0;
 #if RETRO_PLATFORM == RETRO_VITA
     const bool32 firstFrame = VideoManager::initializing;
-    if (vvt.running && !firstFrame)
+    if (sStopVideo)
+        finished = true;
+    else if (vvt.running && !firstFrame)
         finished = VitaVideoPass();
     else
 #endif

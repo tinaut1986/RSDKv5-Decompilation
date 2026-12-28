@@ -36,6 +36,7 @@ set(RETRO_FILES
     RSDKv5/RSDK/Dev/CTR/Updater.cpp
     RSDKv5/RSDK/Dev/CTR/UpdateManifest.cpp
     RSDKv5/RSDK/Dev/CTR/NetUds.cpp
+    RSDKv5/RSDK/Dev/CTR/NetPump.cpp
     RSDKv5/RSDK/Net/NetLink.cpp
     RSDKv5/RSDK/Net/NetUdp.cpp
     RSDKv5/RSDK/Net/NetPlay.cpp

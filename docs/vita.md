@@ -314,6 +314,7 @@ Dev hooks of the Vita build (polled twice a second, files in the data folder; th
 |---|---|
 | `debug/shot.req` | next frame to `debug/shot.raw` (u16 w, u16 h, RGB565) and the scene/state to `debug/state.txt`; `tools/vita-shot.py DATA out.png` does it all |
 | `debug/scene.txt` | `category index`: load that scene (1 0 Green Hill 1, 3 0 Special Stage 1) |
+| `debug/net.txt` | netplay over the same Wi-Fi ([netplay.md](netplay.md)), a command a line, deleted once read: `host`, `join`, `choose N` (of the games found), `char N`, `pick MODE ZONE ACT ITEMS`, `start`, `leavematch`, `leave`, `state`; how the link stands goes to `debug/net-state.txt` |
 | `debug/ach.txt` | an achievement's id (`ACH_GHZ`): unlocked as the game does (notice, tab, trophy; it stays), as the 3DS's `SITE ACH` |
 | `debug/char.txt` | EXTRAS > CHARACTER (0 default, 1 Sonic, 2 Tails, 3 Knuckles, 4 Mighty, 5 Ray), EXTRAS on with it; not saved. `debug/state.txt` has the mode and player 1's character |
 | `debug/spawn.txt` | an object class (`ActClear`), optionally a slot and `1` to freeze the engine (`GameOver 16 1`: the game over as a death with no lives left): made at player 1 as the game makes it; a class the scene has not loaded is logged |

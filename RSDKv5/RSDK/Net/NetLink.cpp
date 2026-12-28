@@ -8,6 +8,16 @@ using namespace NetLink;
 namespace
 {
 
+// The platform's letter in a development build's version, and how long the text before it is; 0: another kind of text
+char PlatformOf(const char *version, size_t *len)
+{
+    const char *at = strrchr(version, ' ');
+    if (!at || (at[1] != 'c' && at[1] != 'v') || strlen(at + 2) != 8)
+        return 0;
+    *len = (size_t)(at - version);
+    return at[1];
+}
+
 enum { MAGIC = 0x4D53, PROTO = 3 };
 enum {
     LOST_MS   = 30000, // a stage load on the Old 3DS takes up to ~20 s, and the console may sit in the HOME menu
@@ -65,6 +75,15 @@ struct PPing {
 static_assert(sizeof(PInput) <= PACKET_MAX, "the input packet fits");
 
 } // namespace
+
+bool NetLink::SameGame(const char *a, const char *b)
+{
+    if (!strncmp(a, b, VERSION_MAX))
+        return true;
+    size_t na = 0, nb = 0;
+    const char pa = PlatformOf(a, &na), pb = PlatformOf(b, &nb);
+    return pa && pb && pa != pb && na == nb && !memcmp(a, b, na);
+}
 
 void Session::Open(Transport *t, bool isHost, uint32_t sid, const Identity &me, uint32_t now)
 {
@@ -239,7 +258,7 @@ void Session::Handle(const uint8_t *p, int size, uint32_t now)
                     *c = '?';
             havePeer = true;
             // Different builds or data cannot stay together. The other side must learn it too: it gets our identity first.
-            const Error bad = strncmp(peer.version, self.version, VERSION_MAX) ? ERR_VERSION : peer.dataHash != self.dataHash ? ERR_DATA : ERR_NONE;
+            const Error bad = !SameGame(peer.version, self.version) ? ERR_VERSION : peer.dataHash != self.dataHash ? ERR_DATA : ERR_NONE;
             if (bad != ERR_NONE) {
                 for (int i = 0; i < 4; ++i) SendHello(now);
                 Fail(bad);

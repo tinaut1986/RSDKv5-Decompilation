@@ -307,6 +307,12 @@ int main()
         Pair q({ 10, 20, 0, 0 }, Id("A", "1", 1), Id("B", "1", 2));
         q.Run(3000);
         CHECK(q.h.s.GetError() == ERR_DATA && q.g.s.GetError() == ERR_DATA);
+        // development builds: a 3DS and a Vita of one version play together, two different builds of one platform do not
+        CHECK(SameGame("0.5.19-dev.7+abc c01234567", "0.5.19-dev.7+abc v89abcdef"));
+        CHECK(!SameGame("0.5.19-dev.7+abc c01234567", "0.5.19-dev.8+abd v89abcdef"));
+        CHECK(!SameGame("0.5.19-dev.7+abc c01234567", "0.5.19-dev.7+abc c89abcdef"));
+        CHECK(!SameGame("0.5.19-dev.7+abc v01234567", "0.5.19-dev.7+abc v89abcdef"));
+        CHECK(SameGame("0.5.18", "0.5.18") && !SameGame("0.5.18", "0.5.19") && !SameGame("0.5.18", "0.5.18 v89abcdef"));
         puts("other versions and other data refused on both sides");
     }
     { // the network goes away; a 20 s silence (a load) does not end it

@@ -24,7 +24,7 @@ struct VideoManager {
 
 bool32 LoadVideo(const char *filename, double startDelay, bool32 (*skipCallback)());
 void ProcessVideo();
-#if RETRO_PLATFORM == RETRO_3DS
+#if RETRO_PLATFORM == RETRO_3DS || RETRO_PLATFORM == RETRO_VITA
 void StopVideo(); // the video on the screen, if any, ends now
 #endif
 

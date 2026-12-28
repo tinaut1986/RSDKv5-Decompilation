@@ -1010,6 +1010,8 @@ static void HandleSession(int ctrl)
                 SKU::TryUnlockAchievement(&ach);
                 Reply(s, "200 achievement %s", id);
             }
+            else if (!strcmp(sub, "NETTEST")) // matches that play themselves (NetPlay.cpp)
+                Reply(s, NetPlay::SelfTest(path) ? "200 nettest" : "501 host|join way mode zone matches seconds");
             else if (!strcmp(sub, "NET")) { // netplay: the link, the pass, the waits (drive the ONLINE tab with TOUCH)
                 char line[256];
                 NetPlay::Describe(line, sizeof(line));
