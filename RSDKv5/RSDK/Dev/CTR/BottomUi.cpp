@@ -4830,12 +4830,39 @@ static bool sVideoNotice;
 
 void BottomUi::SetVideoNotice(bool on) { sVideoNotice = on; }
 
-void BottomUi::DrawTopOverlayGpu(void *target)
+unsigned BottomUi::CounterRects(void (*rect)(int x, int y, int w, int h, unsigned rgb, unsigned alpha), unsigned have)
+{
+    static char last[3][16];
+    static u32 lastColors[3];
+    static int lastN = -1, lastX, lastY;
+    static unsigned version;
+    char lines[3][16];
+    u32 colors[3];
+    int bx = 0, by = 0, bw, bh;
+    const int n = OverlayLines(lines, colors, &bx, &by, &bw, &bh);
+    bool same   = n == lastN && bx == lastX && by == lastY;
+    for (int i = 0; i < n && same; ++i)
+        same = colors[i] == lastColors[i] && !strcmp(lines[i], last[i]);
+    if (!same) {
+        lastN = n, lastX = bx, lastY = by;
+        for (int i = 0; i < n; ++i)
+            strcpy(last[i], lines[i]), lastColors[i] = colors[i];
+        ++version;
+    }
+    if (version == have || !n)
+        return version;
+    rect(bx, by, bw, bh, 0, 150);
+    for (int i = 0; i < n; ++i)
+        UiFont::Runs(lines[i], bx + 2, by + 2 + i * 10, [&](int x, int y, int w) { rect(x, y, w, 1, colors[i], 255); });
+    return version;
+}
+
+void BottomUi::DrawTopOverlayGpu(void *target, bool counter)
 {
     char lines[3][16];
     u32 colors[3];
     int bx, by, bw, bh;
-    const int n = OverlayLines(lines, colors, &bx, &by, &bw, &bh);
+    const int n = counter ? OverlayLines(lines, colors, &bx, &by, &bw, &bh) : 0;
     if ((!n && !sVideoNotice) || !sReady)
         return;
     C2D_Prepare();

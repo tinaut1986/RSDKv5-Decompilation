@@ -575,6 +575,11 @@ without FORCE 3D, sampled 15 s after the load, `tools/site.sh STATE`):
 - Old 2DS, frame skip off, running right: 27-29 fps -> 56-60 (frame 36 ms -> 17-18), the picture identical there too. The
   other 26 Encore scenes, three samples each near their start: 55-60 fps, no CPU frame.
 - Debug: `SITE REFUSED` says `waved layers N`; `SITE SET depthmode 2048` draws them as tile runs again.
+- Parallax backgrounds take it too (2026-12-28, #44): Green Hill 1's water moves every line at its own speed, ~2400 quads and
+  4.6 ms of an Old 3DS. The third way (`FIT`) cuts the runs where their lines no longer fit the 512 texture, and each run draws
+  only the columns it needs. Moving frames of Green Hill 1 go from ~2900 quads to 1000-1500, Green Hill 2 from 2110 to 1184; the
+  picture is identical to the tile runs' in both eyes. Old 2DS, 3D forced, one route right and jumping for 25 s (immortal):
+  131-164 repeated pictures before, 25-29 now. (A recording that stood still at the spikes had said 8: look at the route.)
 
 ## The Phantom Ruby's effects (2026-12-23, #41)
 
