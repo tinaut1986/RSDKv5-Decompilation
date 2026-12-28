@@ -522,7 +522,7 @@ static void Fast_PaperRoller_Draw(void)
         PaperRoller_Draw();
         return;
     }
-    if (count > 0) {
+    if (count > 0 && !Port_DrawMuted()) {
         const int32 armX = (RSDK.Cos256(self->angle) << 7) * self->length, armY = (RSDK.Sin256(self->angle) << 7) * self->length;
         const int32 upX = 0x1800 * RSDK.Cos256(self->angle - 64), upY = 0x1800 * RSDK.Sin256(self->angle - 64);
         const int32 downX = 0x1800 * RSDK.Cos256(self->angle + 64), downY = 0x1800 * RSDK.Sin256(self->angle + 64);

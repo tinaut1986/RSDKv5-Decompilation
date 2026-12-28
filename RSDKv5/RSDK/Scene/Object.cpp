@@ -162,6 +162,15 @@ void Port_SetDraw(unsigned short classID, void (*draw)(void))
         objectClassList[stageObjectIDs[classID]].draw = draw;
 }
 
+int Port_DrawMuted(void)
+{
+#if RETRO_GPUFRAME
+    return GpuFrame::muted;
+#else
+    return 0;
+#endif
+}
+
 int32 RSDK::globalObjectCount = 0;
 int32 RSDK::globalObjectIDs[OBJECT_COUNT];
 int32 RSDK::stageObjectIDs[OBJECT_COUNT];
@@ -1128,7 +1137,11 @@ void RSDK::ProcessObjectDrawLists()
 #endif
                         if (layer->scanlineCallback && scanlines)
                             layer->scanlineCallback(scanlines);
+#if RETRO_GPUFRAME
+                        else if (!GpuFrame::muted) // (it only fills the scanlines, which nobody draws now)
+#else
                         else
+#endif
                             ProcessParallax(layer);
 
                         switch (layer->type) {

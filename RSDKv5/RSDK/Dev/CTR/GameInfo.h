@@ -83,6 +83,9 @@ int PortGame_PollItems(int *types, int max, int reset);
 void Port_SetLateUpdate(unsigned short classID, void (*lateUpdate)(void));
 // The same for a class's Draw.
 void Port_SetDraw(unsigned short classID, void (*draw)(void));
+// 1 while the draw lists run for nothing to be shown (netplay: the other player's screen, a skipped picture). A Draw that only
+// draws, and changes nothing in the game, can leave its work out.
+int Port_DrawMuted(void);
 // The same for a class's Update.
 void Port_SetUpdate(unsigned short classID, void (*update)(void));
 
