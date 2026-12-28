@@ -93,8 +93,21 @@ void PortGame_Immortal(int on)
             p->collisionFlagH = 0;
         if (p->collisionFlagV == (1 | 2))
             p->collisionFlagV = 0;
-        if (p->invincibleTimer < 600) { // topped up (the item box gives 1260)
+        // Topped up just before it runs out (the item box gives 1260), and before the stars fade (its last 32 frames).
+        // The player's update never sees it end, so the item box's music is ended here, when its time is over: it
+        // played on until the stage was left.
+        if (p->invincibleTimer < 40) {
             p->invincibleTimer = 1260;
+#if MANIA_USE_PLUS
+            bool32 stopPlaying = Music && Music->classID;
+            for (int i = SLOT_PLAYER1 + 1; i < PLAYER_COUNT; ++i) {
+                EntityPlayer *other = RSDK_GET_ENTITY(i, Player);
+                if (other->classID == Player->classID && other->invincibleTimer > 0)
+                    stopPlaying = false;
+            }
+            if (stopPlaying)
+                Music_JingleFadeOut(TRACK_INVINCIBLE, true);
+#endif
             if (stars && !starsLive && p->superState == SUPERSTATE_NONE)
                 RSDK.ResetEntity(stars, InvincibleStars->classID, p);
         }
