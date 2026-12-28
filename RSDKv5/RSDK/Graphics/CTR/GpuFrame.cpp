@@ -18,6 +18,8 @@ const char *GpuFrame::dumpPath;
 bool GpuFrame::lineBufDirty = true;
 bool GpuFrame::active;
 bool GpuFrame::pending;
+bool GpuFrame::muted;
+bool GpuFrame::onScreen;
 bool GpuFrame::uiLayer;
 GpuFrame::UiMain GpuFrame::uiMain;
 unsigned GpuFrame::paletteVersion;
@@ -176,7 +178,7 @@ void GpuFrame::Begin()
     sHazardWhy = NULL;
     sPalBase = sPalDirty = false;
     GpuScene3D::BeginFrame();
-    if (!DEV_SW_RECORD || videoSettings.screenCount != 1 || !Alloc())
+    if (!DEV_SW_RECORD || videoSettings.screenCount < 1 || !Alloc())
         return;
     sCount     = 0;
     sArenaUsed = 0;
@@ -197,11 +199,11 @@ void GpuFrame::End()
     if (!active)
         return;
     active = false;
-    // The draw loop has already moved currentScreen on to the next screen: the 3DS has only screen 0.
-    sEndClip[0] = (int16)screens[0].clipBound_X1;
-    sEndClip[1] = (int16)screens[0].clipBound_Y1;
-    sEndClip[2] = (int16)screens[0].clipBound_X2;
-    sEndClip[3] = (int16)screens[0].clipBound_Y2;
+    // The draw loop may have moved currentScreen on to the next screen: this console shows viewScreen.
+    sEndClip[0] = (int16)screens[viewScreen].clipBound_X1;
+    sEndClip[1] = (int16)screens[viewScreen].clipBound_Y1;
+    sEndClip[2] = (int16)screens[viewScreen].clipBound_X2;
+    sEndClip[3] = (int16)screens[viewScreen].clipBound_Y2;
     pending = sCount > 1;
 }
 
@@ -210,10 +212,10 @@ void GpuFrame::Hazard(const char *why)
     if (!sHazardWhy)
         sHazardWhy = why;
     if (active) {
-        sEndClip[0] = (int16)screens[0].clipBound_X1;
-        sEndClip[1] = (int16)screens[0].clipBound_Y1;
-        sEndClip[2] = (int16)screens[0].clipBound_X2;
-        sEndClip[3] = (int16)screens[0].clipBound_Y2;
+        sEndClip[0] = (int16)screens[viewScreen].clipBound_X1;
+        sEndClip[1] = (int16)screens[viewScreen].clipBound_Y1;
+        sEndClip[2] = (int16)screens[viewScreen].clipBound_X2;
+        sEndClip[3] = (int16)screens[viewScreen].clipBound_Y2;
     }
     active  = false;
     pending = sCount > 1;
@@ -232,7 +234,7 @@ void GpuFrame::Flush()
     // Replays only call the public draw functions, with `active` and `pending` off: they draw. They draw on
     // screen 0 whatever currentScreen says now (the draw loop moved it on; Present runs later).
     ScreenInfo *const keepScreen = currentScreen;
-    currentScreen                = &screens[0];
+    currentScreen                = &screens[viewScreen];
     // With palette changes inside the frame, each command is drawn with the palette it was recorded with.
     static uint16 keepPal[PALETTE_BANK_COUNT][PALETTE_BANK_SIZE];
     const bool palettes = sPalBase;

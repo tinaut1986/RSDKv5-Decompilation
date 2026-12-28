@@ -1,4 +1,5 @@
 #include "RSDK/Core/RetroEngine.hpp"
+#include "RSDK/Net/NetPlay.hpp"
 #include "RSDK/Dev/CTR/BottomUi.hpp"
 #include "RSDK/Dev/CTR/DevTools.hpp"
 #include "RSDK/Graphics/CTR/GpuFrame.hpp"
@@ -1011,7 +1012,10 @@ void RSDK::ProcessObjectDrawLists()
     DevTools::OrderBegin();
 #endif
 #if RETRO_PLATFORM == RETRO_3DS
-    if (RenderDevice::CheckForFrameSkip() || !DEV_SW_DRAW)
+    // In a netplay match a skipped picture's draw lists run all the same, muted: the objects' Draw functions and onScreen
+    // are part of the game, and the other console may well be drawing this one.
+    const bool netMatch = NetPlay::Playing(), noPicture = RenderDevice::CheckForFrameSkip() || !DEV_SW_DRAW;
+    if (noPicture && !netMatch)
       return;
 #elif RETRO_PLATFORM == RETRO_VITA
     if (RenderDevice::CheckForFrameSkip()) // OPTIONS > FRAME SKIP: a late pass is not drawn
@@ -1020,12 +1024,22 @@ void RSDK::ProcessObjectDrawLists()
 
     if (sceneInfo.state != ENGINESTATE_LOAD && sceneInfo.state != (ENGINESTATE_LOAD | ENGINESTATE_STEPOVER)) {
 #if RETRO_GPUFRAME
-        currentScreen = &screens[0];
-        GpuFrame::Begin();
+        viewScreen    = NetPlay::ViewScreen(videoSettings.screenCount);
+        currentScreen = &screens[viewScreen];
+#if RETRO_PLATFORM != RETRO_3DS
+        const bool netMatch = false, noPicture = false;
+#endif
+        if (!netMatch)
+            GpuFrame::Begin();
 #endif
         for (int32 s = 0; s < videoSettings.screenCount; ++s) {
             currentScreen             = &screens[s];
             sceneInfo.currentScreenID = s;
+#if RETRO_GPUFRAME
+            GpuFrame::muted = netMatch && (noPicture || s != viewScreen);
+            if (netMatch && !GpuFrame::muted)
+                GpuFrame::Begin();
+#endif
 
             for (int32 l = 0; l < DRAWGROUP_COUNT; ++l) drawGroups[l].layerCount = 0;
 
@@ -1064,6 +1078,9 @@ void RSDK::ProcessObjectDrawLists()
                     for (int32 i = 0; i < list->entityCount; ++i) {
                         sceneInfo.entitySlot = list->entries[i];
                         validDraw            = false;
+#if RETRO_GPUFRAME
+                        GpuFrame::onScreen   = false;
+#endif
                         sceneInfo.entity     = &objectEntityList[list->entries[i]];
 #if RETRO_PLATFORM == RETRO_3DS
                         if (sceneInfo.entity->visible && !DEV_HIDE_CLASS(sceneInfo.entity->classID)) {
@@ -1083,8 +1100,18 @@ void RSDK::ProcessObjectDrawLists()
 #endif
 
 #if RETRO_VER_EGS || RETRO_USE_DUMMY_ACHIEVEMENTS
+#if RETRO_GPUFRAME
+                            const bool onScreen = GpuFrame::onScreen; // the notice is this console's own
+#endif
                             if (i == list->entityCount - 1)
                                 SKU::DrawAchievements();
+#if RETRO_GPUFRAME
+                            GpuFrame::onScreen = onScreen;
+#endif
+#endif
+#if RETRO_GPUFRAME
+                            if (netMatch)
+                                validDraw = GpuFrame::onScreen;
 #endif
 
                             sceneInfo.entity->onScreen |= validDraw << sceneInfo.currentScreenID;
@@ -1319,11 +1346,17 @@ void RSDK::ProcessObjectDrawLists()
 
 #endif
 
+#if RETRO_GPUFRAME
+            if (netMatch && !GpuFrame::muted)
+                GpuFrame::End(); // before the other player's screen, which is not this console's
+            GpuFrame::muted = false;
+#endif
             currentScreen++;
             sceneInfo.currentScreenID++;
         }
 #if RETRO_GPUFRAME
-        GpuFrame::End();
+        if (!netMatch)
+            GpuFrame::End();
 #endif
     }
 }

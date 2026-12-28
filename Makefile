@@ -162,6 +162,10 @@ RSDK_SOURCES += \
 	RSDKv5/RSDK/Dev/CTR/Updater 			\
 	RSDKv5/RSDK/Dev/CTR/UpdateManifest 		\
 	RSDKv5/RSDK/Dev/CTR/VideoFiles 		\
+	RSDKv5/RSDK/Dev/CTR/NetUds 			\
+	RSDKv5/RSDK/Net/NetLink 			\
+	RSDKv5/RSDK/Net/NetUdp 				\
+	RSDKv5/RSDK/Net/NetPlay 			\
 	RSDKv5/RSDK/Graphics/CTR/C3DPresent 		\
 	RSDKv5/RSDK/Graphics/CTR/GpuFrame 		\
 	RSDKv5/RSDK/Graphics/CTR/GpuRender 		\

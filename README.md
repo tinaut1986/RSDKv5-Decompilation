@@ -45,6 +45,8 @@ On both consoles:
 
 ### Nintendo 3DS
 
+* **Two players** over local wireless, the same Wi-Fi or the internet (peer to peer, with a room code): races, each player on
+  their own screen, or the game in co-op. The ONLINE tab; see [docs/netplay.md](docs/netplay.md).
 * GPU renderer on citro3d.
 * **Stereoscopic 3D**: the layers are set in depth by their parallax, with the HUD in front; the Special Stages' models
   too. Lower the 3D slider for the flat picture.

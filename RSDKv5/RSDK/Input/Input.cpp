@@ -1,5 +1,6 @@
 #include "RSDK/Core/RetroEngine.hpp"
 #include "RSDK/Dev/CTR/DevTools.hpp"
+#include "RSDK/Net/NetPlay.hpp"
 
 using namespace RSDK;
 
@@ -205,8 +206,17 @@ void RSDK::ProcessInput()
 {
     ClearInput();
 
+#if RETRO_NETPLAY
+    const bool netMatch = NetPlay::Playing();
+    if (netMatch) { // both players' keys for this pass, whatever is pressed here now
+        NetPlay::FillControllers();
+        videoSettings.dimTimer = 0;
+    }
+#else
+    const bool netMatch = false;
+#endif
     bool32 anyPress = false;
-    for (int32 i = 0; i < inputDeviceCount; ++i) {
+    for (int32 i = 0; i < inputDeviceCount && !netMatch; ++i) {
         if (inputDeviceList[i]) {
             inputDeviceList[i]->UpdateInput();
 
@@ -221,7 +231,7 @@ void RSDK::ProcessInput()
         ++videoSettings.dimTimer;
 #endif
 
-    for (int32 i = 0; i < PLAYER_COUNT; ++i) {
+    for (int32 i = 0; i < PLAYER_COUNT && !netMatch; ++i) {
         int32 assign = inputSlots[i];
         if (assign && assign != INPUT_UNASSIGNED) {
             if (assign == INPUT_AUTOASSIGN) {

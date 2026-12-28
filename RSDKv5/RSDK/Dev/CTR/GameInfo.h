@@ -89,6 +89,40 @@ void Port_SetUpdate(unsigned short classID, void (*update)(void));
 // drawn `anchor - (size.y - 240) / 2 * f` lines lower. -1: the stage's background is drawn as the game draws it.
 int Port_TallBackgroundAnchor(void);
 
+// ---- Netplay (Net/NetPlay.cpp): the game's variables around a match. Both consoles start a match from the variables as
+// they were at boot plus the same few values below, whatever each of them was doing; its own come back afterwards.
+
+// 1 while a match runs: the camera option and the clock (Port_GameTime) follow it.
+extern int PortGame_netMatch;
+// Whose numbers the GAME tab shows: 1 for the guest of a versus match, 0 otherwise.
+extern int PortGame_netPlayer;
+// What the game takes for the time (its random numbers' seeds): the match's own.
+extern unsigned PortGame_netTime;
+
+typedef struct {
+    int versus;       // Competition, else Mania Mode with player 2 as the sidekick
+    int character[2]; // ID_SONIC 1 .. ID_RAY 16
+    int items;        // versus: ITEMS_FIXED, ITEMS_RANDOM, ITEMS_TELEPORT
+    int zone, act;
+    int plus;
+    unsigned input;   // the input device both players' slots are given
+    int lives, continues, score, emeralds, nextSpecial, storedStage; // co-op
+} PortNetStart;
+
+typedef struct {
+    int winner; // bits
+    int finished[2], minutes[2], seconds[2], centis[2], rings[2], score[2];
+} PortNetResult;
+
+void PortGame_NetBoot(void);   // once, after the engine's init
+int PortGame_NetBackup(void);  // 0: no memory
+void PortGame_NetBegin(const PortNetStart *start);
+void PortGame_NetRestore(void);
+void PortGame_NetResult(PortNetResult *out);
+void PortGame_NetProgress(PortNetStart *out); // co-op: lives, continues, score and emeralds now
+// The stage's place in "Mania Mode" (Knuckles has a Mirage Saloon 1 of his own)
+int PortGame_ZoneListPos(int zone, int act, int knuckles);
+
 #ifdef __cplusplus
 }
 #endif
