@@ -2652,6 +2652,10 @@ static void DrawUpdatesTab()
     }
     const char *hint = sUpdConfirm ? "UNSAVED PROGRESS IS LOST" : sUpdHint ? sUpdHint : st.version[0] ? "TAP RELEASE FOR WHAT'S NEW" : "";
     Text(Tr(hint), W / 2.0f, USTATUS_Y + USTATUS_H + 8, 0.4f, sUpdConfirm ? warn : T().footer, C2D_AlignCenter, 0.32f);
+    // Who makes the port and where it comes from: its installers get shared without the page. Here and not in OPTIONS
+    // because every theme has this tab as it is
+    Text("SONIC MANIA 3DS BY TINAUT1986", W / 2.0f, UACTION_Y - 40, 0.42f, T().text, C2D_AlignCenter, 0.32f);
+    Text("github.com/tinaut1986/RSDKv5-Decompilation", W / 2.0f, UACTION_Y - 25, 0.4f, T().footer, C2D_AlignCenter, 0.32f);
 
     Button(8, UACTION_Y, W - 16, 26, UpdateAction(st), sPressed == UHIT_ACTION, sUpdConfirm ? warn : T().cellEdge, T().text, 0.3f);
 }
@@ -3823,12 +3827,13 @@ static void DrawManiaHeading(int heading)
         GameText(heading ? "EXTRAS" : "OPTIONS", cx, cy, GS_MEDIUM, MlAccent(), C2D_AlignCenter, 0.31f);
     if (menu)
         return;
-    GameText("SONIC MANIA 3DS", W - 8, by + 10, GS_SMALLFONT, MlDim(), C2D_AlignRight, 0.31f);
+    GameText("SONIC MANIA 3DS", W - 8, by + 4, GS_SMALLFONT, MlDim(), C2D_AlignRight, 0.31f);
     char ver[32]; // the version without the build's commit
     snprintf(ver, sizeof(ver), "V%s", PORT_VERSION_LABEL);
     if (strchr(ver, '+'))
         *strchr(ver, '+') = 0;
-    GameText(ver, W - 8, by + 22, GS_SMALLFONT, MlDim(), C2D_AlignRight, 0.31f);
+    GameText("BY TINAUT1986", W - 8, by + 15, GS_SMALLFONT, MlDim(), C2D_AlignRight, 0.31f);
+    GameText(ver, W - 8, by + 26, GS_SMALLFONT, MlDim(), C2D_AlignRight, 0.31f);
 }
 
 // PauseMenu's red band, its right end slanted back, the name on a black slanted box in it; the port's name at the right
@@ -3847,8 +3852,9 @@ static void DrawPauseHeading(int heading)
     snprintf(ver, sizeof(ver), "V%s", PORT_VERSION_LABEL);
     if (strchr(ver, '+'))
         *strchr(ver, '+') = 0;
-    GameText("SONIC MANIA 3DS", W - 8, top + 7, GS_SMALLFONT, MlDim(), C2D_AlignRight, 0.31f);
-    GameText(ver, W - 8, top + 19, GS_SMALLFONT, MlDim(), C2D_AlignRight, 0.31f);
+    GameText("SONIC MANIA 3DS", W - 8, top + 2, GS_SMALLFONT, MlDim(), C2D_AlignRight, 0.31f);
+    GameText("BY TINAUT1986", W - 8, top + 13, GS_SMALLFONT, MlDim(), C2D_AlignRight, 0.31f);
+    GameText(ver, W - 8, top + 24, GS_SMALLFONT, MlDim(), C2D_AlignRight, 0.31f);
 }
 
 // UIInfoLabel: the chosen row's help (the system font: the game's small one is too wide to read in four lines), centred on a black slanted box at the bottom; returns its top

@@ -85,6 +85,31 @@ def picture(size, art, k, centre, sh, ray_centre=None):
     bg.alpha_composite(a, (centre[0] - a.width // 2, centre[1] - a.height // 2))
     return bg
 
+# The credit's letters, 5x7 (rows of 5 bits, the highest on the left), as ../mzm's platform/pc/vita/make-livearea.py
+FONT = {
+    "A": (0x0E, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11), "B": (0x1E, 0x11, 0x11, 0x1E, 0x11, 0x11, 0x1E),
+    "I": (0x0E, 0x04, 0x04, 0x04, 0x04, 0x04, 0x0E), "N": (0x11, 0x19, 0x15, 0x13, 0x11, 0x11, 0x11),
+    "O": (0x0E, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E), "P": (0x1E, 0x11, 0x11, 0x1E, 0x10, 0x10, 0x10),
+    "R": (0x1E, 0x11, 0x11, 0x1E, 0x14, 0x12, 0x11), "T": (0x1F, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04),
+    "U": (0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E), "Y": (0x11, 0x11, 0x0A, 0x04, 0x04, 0x04, 0x04),
+    "1": (0x04, 0x0C, 0x04, 0x04, 0x04, 0x04, 0x0E), "6": (0x0E, 0x10, 0x10, 0x1E, 0x11, 0x11, 0x0E),
+    "8": (0x0E, 0x11, 0x11, 0x0E, 0x11, 0x11, 0x0E), "9": (0x0E, 0x11, 0x11, 0x0F, 0x01, 0x01, 0x0E), " ": (0,) * 7,
+}
+
+def credit(img, text="PORT BY TINAUT1986", k=2):
+    """Who makes the port, small, bottom left: the VPK gets shared without the page."""
+    d = ImageDraw.Draw(img)
+    for off, colour in ((k, (255, 190, 60)), (0, (120, 50, 0))):
+        x = 14 + off
+        for ch in text:
+            for row, bits in enumerate(FONT[ch]):
+                for col in range(5):
+                    if bits & (0x10 >> col):
+                        px, py = x + col * k, img.height - 28 + off + row * k
+                        d.rectangle((px, py, px + k - 1, py + k - 1), fill=colour)
+            x += 6 * k
+    return img
+
 def save8(img, path):
     """LiveArea pictures must be 8-bit (palette) PNGs."""
     img.convert("RGB").quantize(256, method=Image.Quantize.MEDIANCUT, dither=Image.Dither.NONE).save(path, optimize=True)
@@ -102,7 +127,7 @@ def main(pack_path, out):
     # the picture while the game starts: the title screen, x2
     save8(picture((960, 544), art, 2, (480, 272), 6), os.path.join(sys_dir, "pic0.png"))
     # LiveArea (style a5): the gate is on the right, the title on the left
-    save8(picture((840, 500), art, 1.5, (250, 255), 5), os.path.join(live, "bg0.png"))
+    save8(credit(picture((840, 500), art, 1.5, (250, 255), 5)), os.path.join(live, "bg0.png"))
     # the gate: the SONIC MANIA ribbon on rays
     save8(picture((280, 158), ribbon, 1, (140, 79), 3), os.path.join(live, "startup.png"))
     print("art", art.size, "ribbon", ribbon.size)

@@ -2017,7 +2017,7 @@ void RowText(int32 tab, int32 row, CellText *t)
                     t->name  = "VERSION";
                     t->count = 0;
                     snprintf(t->value, cap, "%s", PORT_VERSION_LABEL);
-                    t->help = "This build. The accept button looks for a newer one on GitHub (needs Wi-Fi).";
+                    t->help = "Sonic Mania Vita by Tinaut1986. The accept button looks for a newer one on GitHub (needs Wi-Fi).";
                     break;
                 case 1:
                     t->name = "UPDATE";
