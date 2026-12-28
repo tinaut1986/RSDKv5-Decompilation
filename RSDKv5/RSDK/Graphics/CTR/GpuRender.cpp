@@ -331,6 +331,7 @@ unsigned sVirtUsed;
 int16 sTileCell[BANKS][TILE_IDS];
 uint32 sTileStamp[BANKS][TILE_IDS];
 uint32 sTileGroups[TILE_IDS];  // palette groups the tile's pixels use
+uint8 sTileColors[TILE_COUNT][32]; // the colours they use, a bit each; the four flips of a tile have the same ones
 uint8 sTileGroupsOk[TILE_IDS]; // sTileGroups is known (computed once per tile content, not per conversion)
 uint32 sTileHash[TILE_COUNT];  // content of each base tile when DrawAniTile last touched it (it rewrites unchanged frames too)
 bool sSprFull;                 // the last ATLAS_FULL came from the sprite atlas
@@ -665,10 +666,16 @@ void EvictTiles()
 // cycles 232-239 each frame: groups are 8 colours, most tiles use only some of them).
 bool TileColorsChanged(unsigned bank, unsigned id, uint32 stamp)
 {
-    const uint8 *px = &tilesetPixels[TILE_DATASIZE * id];
-    for (unsigned i = 0; i < TILE_DATASIZE; ++i)
-        if (px[i] && sColorGen[bank][px[i]] > stamp)
-            return true;
+    const uint8 *used = sTileColors[id % TILE_COUNT];
+    for (uint32 groups = sTileGroups[id]; groups; groups &= groups - 1) {
+        const unsigned g = __builtin_ctz(groups);
+        if (sGroupGen[bank][g] <= stamp)
+            continue;
+        const uint32 *gen = &sColorGen[bank][g << 3];
+        for (unsigned c = used[g]; c; c &= c - 1)
+            if (gen[__builtin_ctz(c)] > stamp)
+                return true;
+    }
     return false;
 }
 
@@ -807,7 +814,7 @@ struct ConvEntry {
     bool fresh;
 };
 ConvEntry sConvTop[6];
-unsigned sConvTopCount, sConvTiles, sConvTilesSame, sConvSprites, sConvSpritesSame, sConvSpritePixels, sConvSpriteChanged;
+unsigned sConvTopCount, sConvTiles, sConvSprites, sConvSpritesSame, sConvSpritePixels, sConvSpriteChanged;
 char sConvReport[600] = "-";
 #endif
 
@@ -901,33 +908,41 @@ void ConvertTile(const Pending &p)
     const u16 *tex   = sTexPal[p.bank];
     if (!sTileGroupsOk[p.id]) {
         uint32 groups = 0;
+        uint8 *used   = sTileColors[p.id % TILE_COUNT];
+        memset(used, 0, 32);
         for (unsigned i = 0; i < TILE_DATASIZE; ++i)
-            groups |= (src[i] ? 1u : 0u) << (src[i] >> 3);
+            used[src[i] >> 3] |= 1 << (src[i] & 7);
+        used[0] &= ~1; // index 0 is transparent in every palette
+        for (unsigned g = 0; g < 32; ++g)
+            groups |= (used[g] ? 1u : 0u) << g;
         sTileGroups[p.id]   = groups;
         sTileGroupsOk[p.id] = 1;
     }
     // Four 8x8 blocks, each 64 texels in Morton order: Morton(x, y) = mx[x] | my[y] (the bits interleave).
     static const uint8 my[8] = { 0, 2, 8, 10, 32, 34, 40, 42 };
-#if MANIA_DEV_TOOLS
-    unsigned changed = 0;
-#endif
+    // Two texels a write, and four pixels like the last four are not looked up again.
+    uint32 last = 0, out0 = 0, out2 = 0; // (four transparent pixels)
     for (unsigned by = 0; by < 2; ++by)
         for (unsigned bx = 0; bx < 2; ++bx) {
             u16 *blk        = &sTileData[(((Y >> 3) + by) * (TILE_ATLAS_W >> 3) + (X >> 3) + bx) << 6];
             const uint8 *sp = src + by * 8 * 16 + bx * 8;
             for (unsigned y = 0; y < 8; ++y, sp += 16) {
                 u16 *b = blk + my[y];
-#if MANIA_DEV_TOOLS
-                changed |= (b[0] ^ tex[sp[0]]) | (b[1] ^ tex[sp[1]]) | (b[4] ^ tex[sp[2]]) | (b[5] ^ tex[sp[3]]) | (b[16] ^ tex[sp[4]])
-                           | (b[17] ^ tex[sp[5]]) | (b[20] ^ tex[sp[6]]) | (b[21] ^ tex[sp[7]]);
-#endif
-                b[0] = tex[sp[0]], b[1] = tex[sp[1]], b[4] = tex[sp[2]], b[5] = tex[sp[3]];
-                b[16] = tex[sp[4]], b[17] = tex[sp[5]], b[20] = tex[sp[6]], b[21] = tex[sp[7]];
+                for (unsigned half = 0; half < 2; ++half, b += 16) {
+                    uint32 px;
+                    memcpy(&px, sp + half * 4, 4);
+                    if (px != last) {
+                        last = px;
+                        out0 = tex[px & 0xFF] | ((uint32)tex[(px >> 8) & 0xFF] << 16);
+                        out2 = tex[(px >> 16) & 0xFF] | ((uint32)tex[px >> 24] << 16);
+                    }
+                    uint32 *out = (uint32 *)b; // texels 0, 1 and 4, 5
+                    out[0] = out0, out[2] = out2;
+                }
             }
         }
 #if MANIA_DEV_TOOLS
     ++sConvTiles;
-    sConvTilesSame += !changed;
 #endif
     Dirty(sTileDirtyLo, sTileDirtyHi, TILE_ATLAS_W, X, Y, 16, 16);
     ++sStats.tileConversions;
@@ -5000,7 +5015,7 @@ bool GpuRender::Render(const Stream &stream)
     sTileDirtyLo = sSprDirtyLo = ~0u;
     sTileDirtyHi = sSprDirtyHi = 0;
 #if MANIA_DEV_TOOLS
-    sConvTopCount = sConvTiles = sConvTilesSame = sConvSprites = sConvSpritesSame = sConvSpritePixels = sConvSpriteChanged = 0;
+    sConvTopCount = sConvTiles = sConvSprites = sConvSpritesSame = sConvSpritePixels = sConvSpriteChanged = 0;
     const u64 tConv = svcGetSystemTick();
 #endif
     for (unsigned i = 0; i < sPendingCount; ++i) {
@@ -5011,8 +5026,8 @@ bool GpuRender::Render(const Stream &stream)
     }
 #if MANIA_DEV_TOOLS
     {
-        int n = snprintf(sConvReport, sizeof(sConvReport), "%.2f ms | tiles %u (%u unchanged) | sprites %u (%u with nothing to rewrite), %u px, %u written | groups changed bank 0:",
-                         (svcGetSystemTick() - tConv) * (1000.0f / SYSCLOCK_ARM11), sConvTiles, sConvTilesSame, sConvSprites, sConvSpritesSame, sConvSpritePixels, sConvSpriteChanged);
+        int n = snprintf(sConvReport, sizeof(sConvReport), "%.2f ms | tiles %u | sprites %u (%u with nothing to rewrite), %u px, %u written | groups changed bank 0:",
+                         (svcGetSystemTick() - tConv) * (1000.0f / SYSCLOCK_ARM11), sConvTiles, sConvSprites, sConvSpritesSame, sConvSpritePixels, sConvSpriteChanged);
         for (unsigned g = 0; g < 32 && n < (int)sizeof(sConvReport); ++g)
             if (sGroupGen[0][g] == sGen)
                 n += snprintf(sConvReport + n, sizeof(sConvReport) - n, " %u-%u", g * 8, g * 8 + 7);

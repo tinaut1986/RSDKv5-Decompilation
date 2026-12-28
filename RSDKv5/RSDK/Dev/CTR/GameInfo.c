@@ -457,8 +457,110 @@ static void MedalAchievements(void)
     }
 }
 
+// ---- Press Garden's paper rollers (PaperRoller.c). The paper is six rows of up to 64 short lines, the same two curves
+// three times, and the game worked every point of them out twice: 1.4 ms a frame on the Old 3DS, for rollers out of sight
+// too. Here each point is worked out once, and only for a paper on the screen. The lines are the same; nothing but lines
+// is drawn, and no variable of the game changes.
+static void Fast_PaperRoller_Curve(Vector2 *pts, int32 count, int32 startX, int32 startY, int32 endX, int32 endY, Vector2 deform)
+{
+    RSDK_THIS(PaperRoller);
+    const int32 moveX = (endX - startX) / count, moveY = (endY - startY) / count;
+    if (!deform.y) {
+        for (int32 i = 0; i <= count; ++i, startX += moveX, startY += moveY) pts[i].x = startX, pts[i].y = startY;
+        return;
+    }
+    const int32 sinA = RSDK.Sin256(self->angle), cosA = RSDK.Cos256(self->angle);
+    const int32 sinN = RSDK.Sin256(-self->angle & 0xFF), cosN = RSDK.Cos256(-self->angle & 0xFF);
+    const int32 half   = self->length << 15;
+    const int32 right  = abs(half - deform.x), left = abs(half + deform.x);
+    const int32 rightN = right >> 16, leftN = left >> 16, deformY = deform.y >> 8;
+    for (int32 i = 0; i <= count; ++i, startX += moveX, startY += moveY) {
+        const int32 dx = (startX - self->position.x) >> 8, dy = (startY - self->position.y) >> 8;
+        const int32 ax = dy * sinA + dx * cosA, ay = dy * cosA - dx * sinA;
+        int32 lenY     = 0;
+        if (ax >= deform.x) {
+            if (rightN > 0)
+                lenY = deformY * ((right + deform.x - ax) >> 8) / rightN;
+        }
+        else if (leftN > 0)
+            lenY = deformY * ((half + ax) >> 8) / leftN;
+        const int32 ox = ax >> 8, oy = (lenY + ay) >> 8;
+        pts[i].x       = self->position.x + oy * sinN + ox * cosN;
+        pts[i].y       = self->position.y - ox * sinN + oy * cosN;
+    }
+}
+
+static void Fast_PaperRoller_Lines(const Vector2 *pts, int32 count, int32 offsetX, int32 offsetY, const color *fixed)
+{
+    RSDK_THIS(PaperRoller);
+    const RSDKScreenInfo *screen = &ScreenInfo[SceneInfo->currentScreenID];
+    const int32 x1 = screen->position.x - 4, x2 = screen->position.x + screen->size.x + 4;
+    const int32 y1 = screen->position.y - 4, y2 = screen->position.y + screen->size.y + 4;
+    int32 id = (Zone->timer + (self->direction ? 0 : count - 1)) % count;
+    for (int32 i = 0; i < count; ++i) {
+        const Vector2 a = pts[i], b = pts[i + 1];
+        const int32 ax = FROM_FIXED(a.x), ay = FROM_FIXED(a.y), bx = FROM_FIXED(b.x), by = FROM_FIXED(b.y);
+        if (!((ax < x1 && bx < x1) || (ax > x2 && bx > x2) || (ay < y1 && by < y1) || (ay > y2 && by > y2)))
+            RSDK.DrawLine(offsetX + a.x, offsetY + a.y, offsetX + b.x, offsetY + b.y, fixed ? *fixed : PaperRoller->colors[id], 0x7F, INK_NONE, false);
+        if (self->direction)
+            id = id + 1 == count ? 0 : id + 1;
+        else
+            id = id ? id - 1 : count - 1;
+    }
+}
+
+int PortGame_slowPaper; // SITE SET slowpaper 1: the game's own drawing, to compare
+
+static void Fast_PaperRoller_Draw(void)
+{
+    RSDK_THIS(PaperRoller);
+    const int32 count = self->length / 4 + (self->length % 4 > 0);
+    if (count > 64 || Zone->timer < 0 || PortGame_slowPaper) {
+        PaperRoller_Draw();
+        return;
+    }
+    if (count > 0) {
+        const int32 armX = (RSDK.Cos256(self->angle) << 7) * self->length, armY = (RSDK.Sin256(self->angle) << 7) * self->length;
+        const int32 upX = 0x1800 * RSDK.Cos256(self->angle - 64), upY = 0x1800 * RSDK.Sin256(self->angle - 64);
+        const int32 downX = 0x1800 * RSDK.Cos256(self->angle + 64), downY = 0x1800 * RSDK.Sin256(self->angle + 64);
+        const int32 x1 = self->position.x - armX, y1 = self->position.y - armY, x2 = self->position.x + armX, y2 = self->position.y + armY;
+
+        // Out of sight whole: its length either way, the rollers and how far the players push the paper
+        const RSDKScreenInfo *screen = &ScreenInfo[SceneInfo->currentScreenID];
+        const int32 reach = 64 + (MAX(abs(self->deformPosTop.y), abs(self->deformPosBottom.y)) >> 16);
+        const int32 rx = (abs(armX) >> 16) + reach, ry = (abs(armY) >> 16) + reach;
+        const int32 px = FROM_FIXED(self->position.x) - screen->position.x, py = FROM_FIXED(self->position.y) - screen->position.y;
+        if (px + rx >= 0 && px - rx <= screen->size.x && py + ry >= 0 && py - ry <= screen->size.y) {
+            static Vector2 top[65], bottom[65];
+            Fast_PaperRoller_Curve(top, count, x1 + upX, y1 + upY, x2 + upX, y2 + upY, self->deformPosTop);
+            Fast_PaperRoller_Curve(bottom, count, x2 + downX, y2 + downY, x1 + downX, y1 + downY, self->deformPosBottom);
+
+            int32 angle = self->angle + 32;
+            if (angle < 0)
+                angle = ((-1 - (self->angle + 32)) & 0xFFFFFF00) + self->angle + 288;
+            int32 ox = 0, oy = 0;
+            switch (angle >> 6) {
+                case 0: oy = 0x10000; break;
+                case 1: ox = -0x10000; break;
+                case 2: oy = -0x10000; break;
+                case 3: ox = 0x10000; break;
+            }
+            const color edge = 0xD0B898;
+            for (int32 row = 0; row < 3; ++row) {
+                Fast_PaperRoller_Lines(top, count, ox * row, oy * row, row == 2 ? &edge : NULL);
+                Fast_PaperRoller_Lines(bottom, count, -ox * row, -oy * row, row == 2 ? &edge : NULL);
+            }
+        }
+    }
+    PaperRoller_DrawRollers(); // (sprites: they also tell the game whether it is on the screen)
+}
+
 void PortGame_Tick(void)
 {
+#ifdef __3DS__
+    if (PaperRoller && PaperRoller->classID)
+        Port_SetDraw(PaperRoller->classID, Fast_PaperRoller_Draw);
+#endif
     MedalAchievements();
     CameraAhead();
 #if MANIA_USE_PLUS
