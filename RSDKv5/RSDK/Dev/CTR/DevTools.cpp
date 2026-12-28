@@ -1137,11 +1137,11 @@ static void HandleSession(int ctrl)
                 Reply(s, "200 vblank wait %d", (int)DevTools::swVblankWait);
             }
             else if (!strcmp(sub, "GOTO") && path) {
-                // SITE GOTO <ObjectName> [dx]: moves the player (slot 0) next to the first entity of that class (dx
+                // SITE GOTO <ObjectName> [dx [n]]: moves the player (slot 0) next to the n-th entity of that class (0 by default; dx
                 // pixels to its left, 160 by default), e.g. GOTO DDWrecker for Green Hill 1's boss. Next frame.
                 char name[48];
-                int dx = 160;
-                if (sscanf(path, "%47s %d", name, &dx) < 1)
+                int dx = 160, nth = 0;
+                if (!path || sscanf(path, "%47s %d %d", name, &dx, &nth) < 1)
                     name[0] = 0;
                 uint32 hash[4];
                 GEN_HASH_MD5(name, hash);
@@ -1149,7 +1149,7 @@ static void HandleSession(int ctrl)
                 for (int32 i = 0; i < sceneInfo.classCount && found < 0; ++i)
                     if (HASH_MATCH_MD5(objectClassList[stageObjectIDs[i]].hash, hash))
                         for (int32 e = 0; e < ENTITY_COUNT; ++e)
-                            if (objectEntityList[e].classID == i) {
+                            if (objectEntityList[e].classID == i && nth-- <= 0) {
                                 found = e;
                                 break;
                             }
@@ -1225,6 +1225,23 @@ static void HandleSession(int ctrl)
                     for (int k = 0; k < n && len < (int)sizeof(line) - 16; ++k)
                         len += snprintf(line + len, sizeof(line) - len, " %ld", (long)*(const int32 *)(vars + off + k * 4));
                     Reply(s, "200 %s +%d:%s", name, off, line);
+                }
+            }
+            else if (!strcmp(sub, "EVAR") && path) {
+                // SITE EVAR <slot> <byte offset> [n]: n int32 of an entity (debug; the class's own fields start at 88)
+                int slot = -1, off = 0, n = 8;
+                sscanf(path, "%d %d %d", &slot, &off, &n);
+                n = n < 1 ? 1 : n > 24 ? 24 : n;
+                if (slot < 0 || slot >= ENTITY_COUNT || off < 0 || (off & 3) || off + n * 4 > (int)sizeof(EntityBase))
+                    Reply(s, "501 EVAR slot offset [n]");
+                else {
+                    const EntityBase &e = objectEntityList[slot];
+                    char line[320];
+                    int len = 0;
+                    line[0] = 0;
+                    for (int k = 0; k < n && len < (int)sizeof(line) - 16; ++k)
+                        len += snprintf(line + len, sizeof(line) - len, " %ld", (long)*(const int32 *)((const uint8 *)&e + off + k * 4));
+                    Reply(s, "200 class %d at %ld %ld +%d:%s", e.classID, (long)(e.position.x >> 16), (long)(e.position.y >> 16), off, line);
                 }
             }
             else if (!strcmp(sub, "REFUSED")) {
