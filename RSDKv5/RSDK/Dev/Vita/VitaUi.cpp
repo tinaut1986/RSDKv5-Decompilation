@@ -2315,20 +2315,50 @@ void DrawTabBar()
     DrawStatus(cy);
 }
 
+// While it charges, as on the 3DS (BottomUi.cpp's DrawBubbles) at twice its size: bubbles of light that drift from the
+// tip (at the right) to the left. Redrawn only while the menu is open (Update's redraw rate).
+enum { BAT_STEP_US = 80000, BAT_ROUND = 40, BUBBLE_LIFE = 30 };
+void DrawBubbles(int32 bx, int32 by, int32 bw, int32 filled, uint32 water)
+{
+    static const uint8 kBubbles[][2] = { { 0, 7 }, { 9, 3 }, { 17, 8 }, { 26, 4 }, { 33, 6 } }; // first step, height
+    const int32 step = (int32)(NowUs() / BAT_STEP_US % BAT_ROUND);
+    for (const auto &b : kBubbles) {
+        const int32 age = (step + BAT_ROUND - b[0]) % BAT_ROUND;
+        if (age >= BUBBLE_LIFE)
+            continue;
+        const int32 x = bx + bw - 6 - age * 3 / 2, y = by + b[1] * 2 - (age / 6 & 1) * 2;
+        const bool in  = x < bx + 4 + filled;
+        const uint32 under = in ? water : kBg;
+        const float a = (age < 4 ? age / 4.0f : age > BUBBLE_LIFE - 5 ? (BUBBLE_LIFE - age) / 5.0f : 1) * (in ? 0.75f : 0.35f);
+        const uint32 halo = Mix(under, Rgba(190, 230, 255), a * 0.6f);
+        Fill(x, y, 2, 2, Mix(under, Rgba(235, 250, 255), a));
+        Fill(x + 2, y, 2, 2, halo);
+        Fill(x, y + 2, 2, 2, halo);
+    }
+}
+
 // The battery (its charge in it) and the clock at the right end of the top, centred on cy
 void DrawStatus(int32 cy)
 {
     const int pct       = scePowerGetBatteryLifePercent();
     const bool charging = scePowerIsBatteryCharging();
     const int32 bw = 50, bh = 24, bx = W - M - bw - 4, by = cy - bh / 2;
-    Fill(bx, by, bw, bh, kDim);
-    Fill(bx + bw, by + 7, 4, bh - 14, kDim);
+    const uint32 shell = charging ? Rgba(240, 205, 90) : kDim;
+    Fill(bx, by, bw, bh, shell);
+    Fill(bx + bw, by + 7, 4, bh - 14, shell);
     Fill(bx + 2, by + 2, bw - 4, bh - 4, kBg);
     if (pct >= 0) {
-        const uint32 c = charging ? kCyan : pct <= 15 ? kRed : pct <= 35 ? Rgba(240, 200, 80) : kGreen;
-        Fill(bx + 4, by + 4, (bw - 8) * (pct > 100 ? 100 : pct) / 100, bh - 8, Mix(c, Rgba(0, 0, 0), 0.35f));
+        const uint32 c = charging ? Rgba(90, 190, 240) : pct <= 15 ? kRed : pct <= 35 ? Rgba(240, 200, 80) : kGreen;
+        const uint32 fill  = Mix(c, Rgba(0, 0, 0), 0.35f);
+        const int32 filled = (bw - 8) * (pct > 100 ? 100 : pct) / 100;
+        Fill(bx + 4, by + 4, filled, bh - 8, fill);
         char s[8];
         snprintf(s, sizeof(s), "%d", pct);
+        if (charging) { // a dark edge, so what drifts behind does not eat the number
+            DrawBubbles(bx, by, bw, filled, fill);
+            for (int32 i = 0; i < 4; ++i)
+                Text(bx + bw / 2 + (i == 0) - (i == 1), cy + (i == 2) - (i == 3), s, Rgba(15, 45, 80), F_BOLD, CENTER, 0, false);
+        }
         Text(bx + bw / 2, cy, s, kText, F_BOLD, CENTER);
     }
     SceDateTime t;
@@ -4386,8 +4416,9 @@ bool VitaUi::Frame()
     // THEME MAIN MENU: the pulsing colour (a step every two frames) and the bounces
     // (none of it over a netplay match: a redraw takes time from a game the other console waits for)
     const bool pulse = MenuTheme() && (sPick || sTab != TAB_GAME);
+    // the charging battery: a step of its bubbles
     if (NowUs() - sLastRedraw
-        > (!hold ? 2000000 : pulse ? 33000 : sTab == TAB_GAME && !sPick ? 125000 : sTab == TAB_UPDATES || sTab == TAB_ONLINE ? 250000 : 1000000))
+        > (!hold ? 2000000 : pulse ? 33000 : scePowerIsBatteryCharging() ? BAT_STEP_US : sTab == TAB_GAME && !sPick ? 125000 : sTab == TAB_UPDATES || sTab == TAB_ONLINE ? 250000 : 1000000))
         sDirty = true;
     return hold;
 }

@@ -167,6 +167,10 @@ So the GPU order is: **tile layers** (largest everywhere), **Special Stage 3D** 
   (GameInfo.c) reports each box that reaches ItemBox_State_IconFinish once; an icon stays 2 s, a lasting power (shield,
   invincibility, speed shoes, hyper ring, super) as long as the player has it. Checked in Azahar with a lightning
   shield (`GOTO ItemBox 120` then `INPUT 11` breaks Green Hill 1's first box).
+- [x] The charging battery (2026-12-28, `feat/battery-bubbles`, the owner's pick of several prototypes): gold shell, small
+  bubbles of light that drift from the tip to the left, calm so that the eye stays on the game. Only the battery is drawn
+  again, inside the top picture's frame (`DrawInTopFrame`), at each 80 ms step. The Vita's menu has it too. Checked with a
+  simulated battery in Azahar (`EXTRA_DEFINES=-DBATTERY_FAKE`) and Vita3K; not on a console yet, nor its cost on an Old 3DS.
 - [ ] U1.5 (2026-10-24, `feat/upstream-folder`, off `feat/game-tab-hud-art`) As in ../zelda-tmc-3ds: `Data.rsdk` is read
   from the original port's `/3ds/SonicMania/` when our folder has none (`LoadDataPack` -> `Port::UpstreamFallback`), and
   at boot, before the game reads its saves, a question on the bottom screen (`BottomUi::Ask`) offers once to copy that
