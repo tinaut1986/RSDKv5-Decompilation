@@ -89,8 +89,8 @@ consoles go peer to peer (`InsteadOfServer`).
 
 ## PS Vita
 
-SAME WI-FI only (no local wireless with a 3DS; INTERNET compiles but its menu has no way to type a code yet). The same `Net/`
-code: `Net/VitaCompat.hpp` stands in for the few libctru calls it makes. A 3DS and a Vita can play each other when both run
+SAME WI-FI and INTERNET (no local wireless with a 3DS). A dedicated server has no page in its menu: `netplay-server.txt` is read all
+the same. The same `Net/` code: `Net/VitaCompat.hpp` stands in for the few libctru calls it makes. A 3DS and a Vita can play each other when both run
 the same version (`NetLink::SameGame`): between two development builds of different platforms the hash of the code says
 nothing, so build both from the same source. In a match, on the Vita:
 

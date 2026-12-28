@@ -1586,12 +1586,21 @@ void NextTab(int32 dir)
     sTab = t;
 }
 
-// ---- ONLINE: two players over the same Wi-Fi (Net/NetPlay.hpp), another Vita or a 3DS. The rows follow what the link does.
+// ---- ONLINE: two players over the same Wi-Fi or the internet (Net/NetPlay.hpp), another Vita or a 3DS. The rows follow what
+// the link does.
 
-enum OnlineRow { ON_STATUS, ON_HOST, ON_JOIN, ON_CANCEL, ON_MODE, ON_ZONE, ON_ACT, ON_ITEMS, ON_CHAR, ON_START, ON_LEAVE, ON_LEAVEMATCH, ON_FOUND };
+enum OnlineRow { ON_STATUS, ON_HOST, ON_JOIN, ON_CANCEL, ON_MODE, ON_ZONE, ON_ACT, ON_ITEMS, ON_CHAR, ON_START, ON_LEAVE, ON_LEAVEMATCH, ON_HOSTNET, ON_JOINNET, ON_CODE, ON_FOUND };
 enum { ONLINE_MAX = 10 };
 bool sWantOnline; // a match ended: the menu opens on this tab once the title screen is there
 int32 sOnlinePhase = -1;
+
+// INTERNET > JOIN A GAME: the other console's room code, typed on a page of its own over the menu. The 32 characters in rows
+// of 8, then three buttons.
+enum { PAD_COLS = 8, PAD_KEYS = 32, PAD_BACK = PAD_KEYS, PAD_DEL, PAD_JOIN, PAD_COUNT };
+bool sCodePad;
+int32 sPadAt;
+char sTyped[NetLink::CODE_LEN + 1];
+bool OverInternet() { return NetPlay::GetWay() == NetPlay::WAY_INTERNET; }
 
 int32 OnlineRows(int32 *ids)
 {
@@ -1599,7 +1608,11 @@ int32 OnlineRows(int32 *ids)
     ids[n++] = ON_STATUS;
     switch (NetPlay::GetPhase()) {
         case NetPlay::CONNECTING:
-            if (!NetPlay::IsHost() && NetPlay::Chosen() < 0)
+            if (OverInternet()) {
+                if (NetPlay::IsHost())
+                    ids[n++] = ON_CODE;
+            }
+            else if (!NetPlay::IsHost() && NetPlay::Chosen() < 0)
                 for (int32 i = 0; i < NetPlay::FoundCount() && i < 5; ++i) ids[n++] = ON_FOUND + i;
             ids[n++] = ON_CANCEL;
             break;
@@ -1621,6 +1634,8 @@ int32 OnlineRows(int32 *ids)
         default: // OFF, FAILED
             ids[n++] = ON_HOST;
             ids[n++] = ON_JOIN;
+            ids[n++] = ON_HOSTNET;
+            ids[n++] = ON_JOINNET;
             break;
     }
     return n;
@@ -1688,7 +1703,13 @@ const char *OnlineHelp()
     static char s[256];
     const NetPlay::Phase phase = NetPlay::GetPhase();
     const char *status         = NetPlay::Status();
-    if (phase == NetPlay::CONNECTING)
+    if (phase == NetPlay::CONNECTING && OverInternet()) {
+        static const char *const kRouter[] = { "", " Your router: STRICT.", " Your router: NORMAL.", " Your router: OPEN." };
+        const int32 router                 = NetPlay::Router();
+        snprintf(s, sizeof(s), "%s%s%s", status, router > 0 && router < 4 ? kRouter[router] : "",
+                 NetPlay::ServerMissing() ? " No answer from the server: peer to peer." : "");
+    }
+    else if (phase == NetPlay::CONNECTING)
         snprintf(s, sizeof(s), "%s This console: %s", status, NetPlay::Address());
     else if (phase == NetPlay::PLAYING)
         snprintf(s, sizeof(s), "The match goes on behind this menu. With %s: ping %d ms, delay %d.", NetPlay::PeerName(), NetPlay::PingMs(), NetPlay::InputDelay());
@@ -1706,7 +1727,7 @@ const char *OnlineHelp()
     else if (phase == NetPlay::FAILED && status[0])
         snprintf(s, sizeof(s), "%s.", status);
     else
-        snprintf(s, sizeof(s), "Two players over the same Wi-Fi, each on their own console: another Vita or a 3DS with the same version of the port.");
+        snprintf(s, sizeof(s), "Two players, each on their own console (a Vita or a 3DS with the same version of the port), over the same Wi-Fi or the internet.");
     return s;
 }
 
@@ -1739,6 +1760,22 @@ void OnlineRowText(int32 id, CellText *t)
             t->name = "JOIN A GAME";
             snprintf(t->value, cap, "SAME WI-FI");
             t->help = "Looks for a console on the same Wi-Fi that hosts a game.";
+            break;
+        case ON_HOSTNET:
+            t->name = "HOST A GAME";
+            snprintf(t->value, cap, "INTERNET");
+            t->help = "Makes a room code for the other player. The two consoles learn each other's IP address.";
+            break;
+        case ON_JOINNET:
+            t->name = "JOIN A GAME";
+            snprintf(t->value, cap, "INTERNET");
+            t->help = "With the room code of the console that hosts. The two consoles learn each other's IP address.";
+            break;
+        case ON_CODE:
+            t->name  = "ROOM CODE";
+            t->count = 1;
+            snprintf(t->value, cap, "%.4s %.4s", NetPlay::Code(), NetPlay::Code()[0] ? NetPlay::Code() + 4 : "");
+            t->help = "The other player types it in JOIN A GAME, INTERNET. Give it only to who you play with.";
             break;
         case ON_CANCEL:
             t->name = "CANCEL";
@@ -1812,6 +1849,12 @@ void OnlineActivate(int32 id)
     switch (id) {
         case ON_HOST: NetPlay::Host(NetPlay::WAY_WIFI); break;
         case ON_JOIN: NetPlay::Join(NetPlay::WAY_WIFI); break;
+        case ON_HOSTNET: NetPlay::Host(NetPlay::WAY_INTERNET); break;
+        case ON_JOINNET:
+            sCodePad  = true;
+            sPadAt    = 0;
+            sTyped[0] = 0;
+            break;
         case ON_CANCEL:
         case ON_LEAVE: NetPlay::Leave(); break;
         case ON_LEAVEMATCH: NetPlay::LeaveMatch(); break;
@@ -2146,6 +2189,7 @@ void OpenMenu()
     sClosing      = 0;
     sClosingTouch = false;
     sPick         = 0;
+    sCodePad      = false;
     sAchDetail    = -1;
     sPending      = PENDING_NONE;
     if (!TabShown(sTab))
@@ -3606,10 +3650,51 @@ void DrawFooter()
     Hints(pause ? W - M - HintsW(h, n) / 2 : W / 2, cy, h, n, pause ? kText : kFooter);
 }
 
+// The room code's page (sCodePad), the same in every theme but for its cells
+void DrawCodePad()
+{
+    ShearNone still;
+    Backdrop(0, H, 245);
+    Text(W / 2, 36, "THE OTHER PLAYER'S ROOM CODE", kAccent, F_TITLE, CENTER, W - 2 * M);
+    const int32 len = (int32)strlen(sTyped);
+    enum { BOX = 58, BOX_GAP = 10, GROUP = 26, KEY_W = 96, KEY_H = 54, KEY_GAP = 10, KEYS_Y = 156, BTN_Y = KEYS_Y + 4 * (KEY_H + KEY_GAP) + 4 };
+    const int32 boxesW = NetLink::CODE_LEN * BOX + (NetLink::CODE_LEN - 1) * BOX_GAP + GROUP;
+    for (int32 i = 0; i < NetLink::CODE_LEN; ++i) {
+        const int32 x = (W - boxesW) / 2 + i * (BOX + BOX_GAP) + (i >= NetLink::CODE_LEN / 2 ? GROUP : 0), y = 72;
+        Fill(x, y, BOX, BOX, kNoteFill);
+        Fill(x, y + BOX - 4, BOX, 4, i == len ? kAccent : kNoteEdge);
+        const char c[2] = { i < len ? sTyped[i] : (char)0, 0 };
+        Text(x + BOX / 2, y + BOX / 2 - 2, c, kText, F_TITLE, CENTER);
+    }
+    const int32 left = (W - PAD_COLS * KEY_W - (PAD_COLS - 1) * KEY_GAP) / 2;
+    for (int32 i = 0; i < PAD_KEYS; ++i) {
+        const int32 x = left + (i % PAD_COLS) * (KEY_W + KEY_GAP), y = KEYS_Y + (i / PAD_COLS) * (KEY_H + KEY_GAP);
+        Cell(x, y, KEY_W, KEY_H, i / PAD_COLS, i == sPadAt);
+        const char c[2] = { NetLink::kCodeChars[i], 0 };
+        Text(x + KEY_W / 2, y + KEY_H / 2, c, kText, F_HEAD, CENTER);
+        AddHit(x, y, KEY_W, KEY_H, HIT_ROW + i);
+    }
+    static const char *const kButton[3] = { "BACK", "DELETE", "JOIN" };
+    const int32 bw = (W - 2 * left - 2 * KEY_GAP) / 3;
+    for (int32 b = 0; b < 3; ++b) {
+        const int32 x   = left + b * (bw + KEY_GAP);
+        const bool live = b == 0 || (b == 1 ? len > 0 : len == NetLink::CODE_LEN);
+        Cell(x, BTN_Y, bw, KEY_H, b, PAD_KEYS + b == sPadAt, live);
+        Text(x + bw / 2, BTN_Y + KEY_H / 2, kButton[b], live ? kText : kDim, F_HEAD, CENTER);
+        AddHit(x, BTN_Y, bw, KEY_H, HIT_ROW + PAD_KEYS + b);
+    }
+    static const Hint kHints[] = { { BTN_DPAD, BTN_DPAD, "CHOOSE" }, { BTN_OK, BTN_OK, "TYPE" }, { BTN_SQUARE, BTN_SQUARE, "DELETE" }, { BTN_BACK, BTN_BACK, "BACK" } };
+    Hints(W / 2, (BTN_Y + KEY_H + H) / 2, kHints, 4, kFooter);
+}
+
 void DrawMenu()
 {
     sHitCount = 0;
     sScrollBox.on = false;
+    if (sCodePad) {
+        DrawCodePad();
+        return;
+    }
     if (Port::theme == Port::THEME_PAUSE) { // the game stays in sight, dimmed
         Mark(0, H);
         for (int32 i = 0; i < W * H; ++i) sCanvas[i] = Rgba(0, 0, 0, 165);
@@ -3924,6 +4009,48 @@ void UiShot()
 
 // ---- input on the open menu
 
+void CodePadInput(uint32 p, int32 tap)
+{
+    const int32 was = sPadAt;
+    const bool low  = sPadAt >= PAD_KEYS;
+    const int32 row = low ? PAD_KEYS / PAD_COLS : sPadAt / PAD_COLS, col = low ? sPadAt - PAD_KEYS : sPadAt % PAD_COLS, cols = low ? 3 : (int32)PAD_COLS;
+    if (p & (SCE_CTRL_LEFT | SCE_CTRL_RIGHT))
+        sPadAt += (col + (p & SCE_CTRL_LEFT ? cols - 1 : 1)) % cols - col;
+    else if (p & (SCE_CTRL_UP | SCE_CTRL_DOWN)) { // the three buttons lie under the eight columns
+        const int32 rows = PAD_KEYS / PAD_COLS + 1, to = (row + (p & SCE_CTRL_UP ? rows - 1 : 1)) % rows;
+        if (to == rows - 1)
+            sPadAt = PAD_KEYS + col * 3 / PAD_COLS;
+        else
+            sPadAt = to * PAD_COLS + (low ? col * 3 + 1 : col);
+    }
+    if (sPadAt != was)
+        sSound = SFX_BLEEP;
+
+    int32 key = p & SCE_CTRL_CROSS ? sPadAt : p & SCE_CTRL_CIRCLE ? (int32)PAD_BACK : p & SCE_CTRL_SQUARE ? (int32)PAD_DEL : -1;
+    if (tap >= HIT_ROW && tap < HIT_ROW + PAD_COUNT)
+        key = sPadAt = tap - HIT_ROW;
+    const int32 len = (int32)strlen(sTyped);
+    if (key == PAD_BACK) {
+        sCodePad = false;
+        sSound   = SFX_BACK;
+    }
+    else if (key == PAD_DEL && len) {
+        sTyped[len - 1] = 0;
+        sSound          = SFX_BACK;
+    }
+    else if (key == PAD_JOIN && len == NetLink::CODE_LEN) {
+        sCodePad = false;
+        sSound   = SFX_ACCEPT;
+        NetPlay::Join(NetPlay::WAY_INTERNET, sTyped);
+    }
+    else if (key >= 0 && key < PAD_KEYS && len < NetLink::CODE_LEN) {
+        sTyped[len] = NetLink::kCodeChars[key], sTyped[len + 1] = 0;
+        sSound = SFX_ACCEPT;
+        if (len + 1 == NetLink::CODE_LEN)
+            sPadAt = PAD_JOIN;
+    }
+}
+
 void MenuInput()
 {
     ScrollInput();
@@ -3931,6 +4058,11 @@ void MenuInput()
     const int32 tap = Tapped() ? HitAt(sTouchX, sTouchY) : -1;
     if (p || Tapped())
         sDirty = true;
+
+    if (sCodePad) {
+        CodePadInput(p, tap);
+        return;
+    }
 
     if (sTab == TAB_ACH && sAchDetail >= 0 && !sPick) {
         if ((p & (SCE_CTRL_CIRCLE | SCE_CTRL_CROSS)) || tap == HIT_CLOSE)

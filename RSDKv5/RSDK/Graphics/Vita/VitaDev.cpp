@@ -402,7 +402,7 @@ static int WatchFiles(SceSize, void *)
     return 0;
 }
 
-// debug/net.txt, one command a line (the file is deleted once read): "host", "join" (SAME WI-FI), "choose N", "pick MODE
+// debug/net.txt, one command a line (the file is deleted once read): "host", "join" (SAME WI-FI), "hostnet", "joinnet CODE" (INTERNET), "choose N", "pick MODE
 // ZONE ACT ITEMS" (the host's: 0 versus / 1 co-op, 0-11, 0-1, 0-2), "char N", "start", "finish [here|special|bonus]" (NetPlay::TestOrder), "leavematch", "leave", "state" (the link
 // to debug/net-state.txt; every other command writes it too)
 void VitaDev::NetPoll()
@@ -431,6 +431,10 @@ void VitaDev::NetPoll()
             NetPlay::Host(NetPlay::WAY_WIFI);
         else if (!strcmp(cmd, "join"))
             NetPlay::Join(NetPlay::WAY_WIFI);
+        else if (!strcmp(cmd, "hostnet"))
+            NetPlay::Host(NetPlay::WAY_INTERNET);
+        else if (!strcmp(cmd, "joinnet"))
+            NetPlay::Join(NetPlay::WAY_INTERNET, strlen(line) > 8 ? line + 8 : "");
         else if (!strcmp(cmd, "choose"))
             NetPlay::ChooseFound(a[0]);
         else if (!strcmp(cmd, "pick") && a[0] >= 0 && a[0] < 2 && a[1] >= 0 && a[1] < NetPlay::ZONES && a[2] >= 0 && a[2] < 2 && a[3] >= 0 && a[3] < 3)
