@@ -860,4 +860,50 @@ void PortGame_NetProgress(PortNetStart *out)
         out->lives = 1;
 }
 
+static void NetMovePlayers(int32 x, int32 y)
+{
+    for (int32 p = 0; p < Player->playerCount; ++p) {
+        EntityPlayer *player = RSDK_GET_ENTITY(p, Player);
+        if (player->classID != Player->classID)
+            continue;
+        player->position.x = x - TO_FIXED(24 * p);
+        player->position.y = y;
+        player->velocity.x = player->velocity.y = player->groundVel = 0;
+        player->onGround   = false;
+        if (player->camera) {
+            player->camera->position.x = player->camera->lastPos.x = x;
+            player->camera->position.y = player->camera->lastPos.y = y;
+        }
+    }
+}
+
+void PortGame_NetFinish(int here)
+{
+    if (SceneInfo->state != ENGINESTATE_REGULAR || !Player || !Player->classID || !SignPost || !SignPost->classID || !Zone || !Zone->classID)
+        return;
+    if (ActClear && ActClear->classID && RSDK_GET_ENTITY(SLOT_ACTCLEAR, ActClear)->classID == ActClear->classID)
+        return;
+    EntitySignPost *post = NULL;
+    foreach_all(SignPost, it)
+    {
+        if (!post && it->type != SIGNPOST_DECOR)
+            post = it;
+    }
+    if (globals->gameMode == MODE_COMPETITION) {
+        if (post)
+            NetMovePlayers(post->position.x - TO_FIXED(120), post->position.y - TO_FIXED(24));
+        return;
+    }
+    EntityPlayer *player1 = RSDK_GET_ENTITY(SLOT_PLAYER1, Player);
+    if (post && !here)
+        NetMovePlayers(post->position.x - TO_FIXED(64), post->position.y - TO_FIXED(24));
+    else {
+        post                     = CREATE_ENTITY(SignPost, NULL, player1->position.x + TO_FIXED(48), player1->position.y - TO_FIXED(32));
+        post->spawnedByDebugMode = true;
+    }
+    post->active     = ACTIVE_NORMAL;
+    post->velocity.x = post->velocity.y = 0;
+    post->state      = SignPost_State_Falling;
+}
+
 int PortGame_ZoneListPos(int zone, int act, int knuckles) { return TimeAttackData_GetManiaListPos(zone, act, knuckles ? CHAR_KNUX : CHAR_SONIC); }

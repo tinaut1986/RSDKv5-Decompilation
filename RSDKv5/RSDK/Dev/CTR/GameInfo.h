@@ -127,6 +127,9 @@ void PortGame_NetResult(PortNetResult *out);
 void PortGame_NetProgress(PortNetStart *out); // co-op: lives, continues, score and emeralds now
 // The stage's place in "Mania Mode" (Knuckles has a Mirage Saloon 1 of his own)
 int PortGame_ZoneListPos(int zone, int act, int knuckles);
+// Tests (KEY_TESTFINISH in Net/NetPlay.cpp): the act's end. Versus: both players just before the signpost. Co-op: the signpost
+// drops as after the act's boss, or beside player 1 (`here`, or an act without one). Run by both consoles in the same pass.
+void PortGame_NetFinish(int here);
 
 #ifdef __cplusplus
 }

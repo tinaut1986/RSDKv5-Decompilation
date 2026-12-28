@@ -469,6 +469,10 @@ uint32 StateHash()
     return h;
 }
 
+// Tests: the act's end, asked for with the keys (four bits of them are free), so that both consoles do it in the same pass
+enum { KEY_TESTFINISH = 0x8000, KEY_TESTHERE = 0x4000 };
+volatile uint16 sTestKeys;
+
 uint16 HeldKeys()
 {
     uint16 out = 0;
@@ -679,8 +683,11 @@ bool NetPlay::Gate()
             MatchOver(false);
             return true;
         }
-        if (!sFed)
-            sSession.Feed(HeldKeys(), NowMs());
+        if (!sFed) {
+            const uint16 test = sTestKeys;
+            sTestKeys         = 0;
+            sSession.Feed(HeldKeys() | test, NowMs());
+        }
         sFed = true;
 #if NET_STATS
         sNetTicks += svcGetSystemTick() - netFrom;
@@ -714,6 +721,8 @@ bool NetPlay::Gate()
     return true;
 }
 
+void NetPlay::TestFinish(bool here) { sTestKeys = KEY_TESTFINISH | (here ? KEY_TESTHERE : 0); }
+
 void NetPlay::FillControllers()
 {
     for (int c = 0; c <= CONT_P2; ++c) {
@@ -730,6 +739,17 @@ void NetPlay::AfterPass()
     if (!sPlaying)
         return;
     const uint32 tick = sSession.Tick();
+#if MANIA_DEV_TOOLS || RETRO_PLATFORM == RETRO_VITA
+    if ((sKeys[0] | sKeys[1]) & KEY_TESTFINISH) {
+        DEV_LOG("netplay: act's end asked for, pass %lu, scene %d/%d", (unsigned long)tick, sceneInfo.activeCategory, sceneInfo.listPos);
+        PortGame_NetFinish((sKeys[0] | sKeys[1]) & KEY_TESTHERE);
+    }
+    static int32 lastScene = -1; // the acts and scenes a match goes through
+    if (sceneInfo.listPos != lastScene) {
+        lastScene = sceneInfo.listPos;
+        DEV_LOG("netplay: pass %lu, scene %d/%d", (unsigned long)tick, sceneInfo.activeCategory, sceneInfo.listPos);
+    }
+#endif
     if (tick % NetLink::Session::CHECK_EVERY == 0)
         sSession.SetCheck(tick, StateHash());
 #if NET_STATS
@@ -768,7 +788,7 @@ void NetPlay::KeepAlive()
 
 #if MANIA_DEV_TOOLS && RETRO_PLATFORM == RETRO_3DS
 // SITE NETTEST host|join way mode zone matches seconds: matches that play themselves, each in the next zone, with the link's
-// numbers in the log. For the local wireless, which takes the console off the Wi-Fi and with it the remote control.
+// numbers in the log; "finish" or "finish here" in a match: the act's end. For the local wireless, which takes the console off the Wi-Fi and with it the remote control.
 extern volatile u32 ctrPaceVblanks, ctrPaceRepeats, ctrPaceMaxRun;
 namespace
 {
@@ -862,6 +882,10 @@ void TestStep(uint32 now)
 bool NetPlay::SelfTest(const char *spec)
 {
     char role[8];
+    if (spec && !strncmp(spec, "finish", 6) && sPlaying) {
+        TestFinish(!strcmp(spec, "finish here"));
+        return true;
+    }
     if (!spec || sTest.on || sPhase != OFF)
         return false;
     sTest = {};
