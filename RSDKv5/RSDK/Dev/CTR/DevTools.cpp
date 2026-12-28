@@ -33,6 +33,7 @@ extern bool ctrPaceAlign;
 extern float ctrPaceOff;
 extern volatile int ctrPacePhase, ctrPacePhaseNow;
 extern volatile u64 ctrAudioMixTicks, ctrAudioDecodeTicks;
+extern volatile u32 ctrAudioMixWorst, ctrAudioMixSounds;
 extern volatile u32 ctrAudioUnderruns, ctrMusicStarved;
 extern int ctrAudioCore;
 extern u32 ctrAudioCore1Limit;
@@ -88,7 +89,7 @@ static bool Allowed(const char *vpath)
 enum { SLOW_KEPT = 6 };
 static char sSlow[SLOW_KEPT][224];
 static unsigned sSlowCount;
-u64 ctrSlowT[3]; // audio, input, csv and log
+u64 ctrSlowT[3]; // audio (not shown: the mixer is), input, csv and log
 static bool sNoCsv = PORT_IS_BETA != 0; // its flush stops the game 18-96 ms every 5 s: not for the players of a beta
 static void OpenCsv();
 static float sLastFps, sLastFrameMs, sLastStageMs[DevTools::STAGE_COUNT];
@@ -1320,10 +1321,11 @@ static void HandleSession(int ctrl)
                 if (path && *path)
                     ctrPacePhase = atoi(path);
                 const u32 v = ctrPaceVblanks, r = ctrPaceRepeats, m = ctrPaceMaxRun;
-                ctrPaceVblanks = ctrPaceRepeats = ctrPaceMaxRun = 0;
-                Reply(s, "200 vblanks %lu repeated %lu (longest %lu) phase %d%% fps %.1f game %.1f frame %.1f wait %.1f gpu %.1f off %.2f", (unsigned long)v, (unsigned long)r,
+                const u32 mixWorst = ctrAudioMixWorst;
+                ctrPaceVblanks = ctrPaceRepeats = ctrPaceMaxRun = ctrAudioMixWorst = 0;
+                Reply(s, "200 vblanks %lu repeated %lu (longest %lu) phase %d%% fps %.1f game %.1f frame %.1f wait %.1f gpu %.1f off %.2f mixer %.1f ms at worst", (unsigned long)v, (unsigned long)r,
                       (unsigned long)m, ctrPacePhaseNow, Port::Fps(), Port::GameFps(), sLastFrameMs, sLastStageMs[DevTools::STAGE_WAIT],
-                      GpuRender::GetStats().gpuDrawMs, ctrPaceOff);
+                      GpuRender::GetStats().gpuDrawMs, ctrPaceOff, mixWorst * 1000.0 / SYSCLOCK_ARM11);
             }
             else if (!strcmp(sub, "SLOW")) {
                 char out[SLOW_KEPT * 228];
@@ -2328,14 +2330,16 @@ bool DevTools::FrameEnd()
         slowSeen[i] = sStageTicks[i];
     }
     static uint32 slowPass;
+    static uint64 mixSeen; // the mixer runs over the game on its core
     ++slowPass;
     if (dt * toMs > 25.0) {
         const float known = ms[STAGE_UPDATE] + ms[STAGE_DRAW] + ms[STAGE_FLIP] + ms[STAGE_WAIT] + ms[STAGE_BOTTOM];
-        snprintf(sSlow[sSlowCount++ % SLOW_KEPT], sizeof(sSlow[0]), "p%lu tick%d %.0fms u%.0f d%.0f f%.0f w%.0f b%.0f ?%.0f au%.0f in%.0f csv%.0f (pc%.1f px%.1f pf%.1f pre%.1f retry%u evict%u %.110s)", (unsigned long)slowPass,
+        snprintf(sSlow[sSlowCount++ % SLOW_KEPT], sizeof(sSlow[0]), "p%lu tick%d %.0fms u%.0f d%.0f f%.0f w%.0f b%.0f ?%.0f mix%.1f/%lu in%.0f csv%.0f (pc%.1f px%.1f pf%.1f pre%.1f retry%u evict%u %.110s)", (unsigned long)slowPass,
                  (int)(sceneInfo.minutes * 60 + sceneInfo.seconds), dt * toMs, ms[STAGE_UPDATE], ms[STAGE_DRAW], ms[STAGE_FLIP], ms[STAGE_WAIT], ms[STAGE_BOTTOM],
-                 dt * toMs - known, ctrSlowT[0] * toMs, ctrSlowT[1] * toMs, ctrSlowT[2] * toMs, ms[STAGE_PCOPY], ms[STAGE_PXFER], ms[STAGE_PFRAME],
+                 dt * toMs - known, (ctrAudioMixTicks - mixSeen) * toMs, (unsigned long)ctrAudioMixSounds, ctrSlowT[1] * toMs, ctrSlowT[2] * toMs, ms[STAGE_PCOPY], ms[STAGE_PXFER], ms[STAGE_PFRAME],
                  GpuRender::GetStats().preMs, GpuRender::GetStats().atlasRetries, GpuRender::GetStats().spriteEvictions, GpuRender::ConvReport());
     }
+    mixSeen = ctrAudioMixTicks;
     ctrSlowT[2] = 0;
     if (now - sSecondStart >= SYSCLOCK_ARM11) {
         const double secs = (double)(now - sSecondStart) / SYSCLOCK_ARM11;
