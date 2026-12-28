@@ -4527,7 +4527,7 @@ static void DrawOnlineTab()
                  C2D_AlignCenter | C2D_WordWrap, 0.33f, W - 16);
             break;
         case NetPlay::CONNECTING:
-            Text(Tr(kWayName[NetPlay::GetWay()]), W / 2.0f, top + 2, 0.5f, T().accent, C2D_AlignCenter, 0.33f);
+            OnlineTitle(Tr(kWayName[NetPlay::GetWay()]), top + 1, 0.5f, T().accent);
             Text(Tr(NetPlay::Status()), W / 2.0f, top + 18, 0.45f, T().text, C2D_AlignCenter, 0.33f);
             if (NetPlay::GetWay() == NetPlay::WAY_WIFI && !NetPlay::FoundCount() && NetPlay::Address()[0]) {
                 snprintf(line, sizeof(line), "%s: %s", Tr("THIS CONSOLE"), NetPlay::Address());
@@ -5492,6 +5492,24 @@ static u32 ShownKey()
     add(svcGetSystemTick() < sToastUntil), add(sToastAch), add(DevFtp::InstallOnly());
     if (DevFtp::InstallOnly())
         str(DevFtp::Address());
+    // The link moves by itself: the other player found, their choices, a match's end. The ping in a match, in steps: a redraw
+    // for each of its millisecond's changes would be the four a second this key is here to save.
+    add(NetWaitShown() ? 1 + NetPlay::WaitingMs() / 1000 : 0);
+    if (Port::tab == TAB_ONLINE) {
+        const NetPlay::Phase phase = NetPlay::GetPhase();
+        add(phase), add(NetPlay::GetWay()), add(NetPlay::IsHost()), add(NetPlay::Router()), add(NetPlay::ServerMissing()), add(NetPlay::UseServer());
+        str(NetPlay::Status()), str(NetPlay::Address()), str(NetPlay::Code());
+        add(NetPlay::Chosen()), add(NetPlay::FoundCount());
+        for (int i = 0; i < NetPlay::FoundCount(); ++i) str(NetPlay::FoundName(i));
+        if (phase == NetPlay::LOBBY || phase == NetPlay::PLAYING) {
+            const NetPlay::Choice c       = NetPlay::HostPick();
+            const NetPlay::MatchResult &r = NetPlay::LastResult();
+            str(NetPlay::PeerName());
+            add(phase == NetPlay::PLAYING ? NetPlay::PingMs() / 16 : NetPlay::PingMs()), add(NetPlay::InputDelay()), add(NetPlay::Starting());
+            add(c.mode), add(c.zone), add(c.act), add(c.items), add(r.valid), add(r.finished), add(r.mode), add(r.winner);
+            for (int i = 0; i < 2; ++i) add(NetPlay::Character(i)), add(NetPlay::Wins(i)), add(r.p[i].score), add(r.p[i].centis);
+        }
+    }
     if (Port::tab == TAB_GAME) {
         PortGameInfo gi;
         PortGame_GetInfo(&gi);
