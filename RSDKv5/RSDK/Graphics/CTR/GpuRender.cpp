@@ -331,6 +331,7 @@ unsigned sVirtUsed;
 int16 sTileCell[BANKS][TILE_IDS];
 uint32 sTileStamp[BANKS][TILE_IDS];
 uint32 sTileGroups[TILE_IDS];  // palette groups the tile's pixels use
+uint8 sTileColors[TILE_COUNT][32]; // the colours they use, a bit each; the four flips of a tile have the same ones
 uint8 sTileGroupsOk[TILE_IDS]; // sTileGroups is known (computed once per tile content, not per conversion)
 uint32 sTileHash[TILE_COUNT];  // content of each base tile when DrawAniTile last touched it (it rewrites unchanged frames too)
 bool sSprFull;                 // the last ATLAS_FULL came from the sprite atlas
@@ -665,10 +666,16 @@ void EvictTiles()
 // cycles 232-239 each frame: groups are 8 colours, most tiles use only some of them).
 bool TileColorsChanged(unsigned bank, unsigned id, uint32 stamp)
 {
-    const uint8 *px = &tilesetPixels[TILE_DATASIZE * id];
-    for (unsigned i = 0; i < TILE_DATASIZE; ++i)
-        if (px[i] && sColorGen[bank][px[i]] > stamp)
-            return true;
+    const uint8 *used = sTileColors[id % TILE_COUNT];
+    for (uint32 groups = sTileGroups[id]; groups; groups &= groups - 1) {
+        const unsigned g = __builtin_ctz(groups);
+        if (sGroupGen[bank][g] <= stamp)
+            continue;
+        const uint32 *gen = &sColorGen[bank][g << 3];
+        for (unsigned c = used[g]; c; c &= c - 1)
+            if (gen[__builtin_ctz(c)] > stamp)
+                return true;
+    }
     return false;
 }
 
@@ -901,8 +908,13 @@ void ConvertTile(const Pending &p)
     const u16 *tex   = sTexPal[p.bank];
     if (!sTileGroupsOk[p.id]) {
         uint32 groups = 0;
+        uint8 *used   = sTileColors[p.id % TILE_COUNT];
+        memset(used, 0, 32);
         for (unsigned i = 0; i < TILE_DATASIZE; ++i)
-            groups |= (src[i] ? 1u : 0u) << (src[i] >> 3);
+            used[src[i] >> 3] |= 1 << (src[i] & 7);
+        used[0] &= ~1; // index 0 is transparent in every palette
+        for (unsigned g = 0; g < 32; ++g)
+            groups |= (used[g] ? 1u : 0u) << g;
         sTileGroups[p.id]   = groups;
         sTileGroupsOk[p.id] = 1;
     }
