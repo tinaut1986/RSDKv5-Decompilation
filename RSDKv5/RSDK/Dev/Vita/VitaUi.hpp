@@ -22,7 +22,12 @@ void LoadArtAtBoot();
 // Once per main-loop pass, before the engine: SELECT opens the menu, the open menu takes the buttons. True while the
 // menu is open: the engine is skipped (the game stands still) and FlipScreen shows the last picture under the menu.
 bool Frame();
-bool Paused();
+bool Paused(); // open, and the game stands still under it (not in a netplay match, which the other console goes on with)
+bool Open();
+// Netplay (Net/NetPlay.cpp): a match starts and the menu goes; one ended, and it comes back on its ONLINE tab.
+void CloseForMatch();
+void OpenOnline();
+float Fps(); // pictures in the last second
 
 // From FlipScreen: a pass ended, its picture shown or skipped by FRAME SKIP (the FPS counter), and the 5-second perf line (the DEBUG tab shows it).
 void FrameShown(bool drawn = true);

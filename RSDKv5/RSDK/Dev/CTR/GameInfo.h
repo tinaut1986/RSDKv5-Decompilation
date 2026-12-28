@@ -83,6 +83,9 @@ int PortGame_PollItems(int *types, int max, int reset);
 void Port_SetLateUpdate(unsigned short classID, void (*lateUpdate)(void));
 // The same for a class's Draw.
 void Port_SetDraw(unsigned short classID, void (*draw)(void));
+// 1 while the draw lists run for nothing to be shown (netplay: the other player's screen, a skipped picture). A Draw that only
+// draws, and changes nothing in the game, can leave its work out.
+int Port_DrawMuted(void);
 // The same for a class's Update.
 void Port_SetUpdate(unsigned short classID, void (*update)(void));
 
@@ -90,6 +93,46 @@ void Port_SetUpdate(unsigned short classID, void (*update)(void));
 // stage's background, before its own parallax (tallLayerFills): something at parallax factor f (1.0 = 0x10000) is
 // drawn `anchor - (size.y - 240) / 2 * f` lines lower. -1: the stage's background is drawn as the game draws it.
 int Port_TallBackgroundAnchor(void);
+
+// ---- Netplay (Net/NetPlay.cpp): the game's variables around a match. Both consoles start a match from the variables as
+// they were at boot plus the same few values below, whatever each of them was doing; its own come back afterwards.
+
+// 1 while a match runs: the camera option and the clock (Port_GameTime) follow it.
+extern int PortGame_netMatch;
+// Whose numbers the GAME tab shows: 1 for the guest of a versus match, 0 otherwise.
+extern int PortGame_netPlayer;
+// What the game takes for the time (its random numbers' seeds): the match's own.
+extern unsigned PortGame_netTime;
+
+typedef struct {
+    int versus;       // Competition, else Mania Mode with player 2 as the sidekick
+    int character[2]; // ID_SONIC 1 .. ID_RAY 16
+    int items;        // versus: ITEMS_FIXED, ITEMS_RANDOM, ITEMS_TELEPORT
+    int zone, act;
+    int plus;
+    unsigned input;   // the input device both players' slots are given
+    int lives, continues, score, emeralds, nextSpecial, storedStage; // co-op
+} PortNetStart;
+
+typedef struct {
+    int winner; // bits
+    int finished[2], minutes[2], seconds[2], centis[2], rings[2], score[2];
+} PortNetResult;
+
+void PortGame_NetBoot(void);   // once, after the engine's init
+int PortGame_NetBackup(void);  // 0: no memory
+void PortGame_NetBegin(const PortNetStart *start);
+void PortGame_NetRestore(void);
+void PortGame_NetResult(PortNetResult *out);
+void PortGame_NetProgress(PortNetStart *out); // co-op: lives, continues, score and emeralds now
+// The stage's place in "Mania Mode" (Knuckles has a Mirage Saloon 1 of his own)
+int PortGame_ZoneListPos(int zone, int act, int knuckles);
+// Tests (KEY_TESTFINISH in Net/NetPlay.cpp): the act's end. Versus: both players just before the signpost. Co-op: the signpost
+// drops as after the act's boss, or beside player 1 (`here`, or an act without one). Run by both consoles in the same pass.
+// In a Special Stage: the UFO is caught.
+void PortGame_NetFinish(int here);
+// The same for the way into a Special Stage (what the giant ring does) or a bonus stage (the star post's stars). Co-op.
+void PortGame_NetStage(int bonus);
 
 #ifdef __cplusplus
 }

@@ -1,4 +1,5 @@
 #include "RSDK/Core/RetroEngine.hpp"
+#include "RSDK/Net/NetPlay.hpp"
 #include "RSDK/Dev/CTR/Port.hpp"
 #include "RSDK/Dev/CTR/DevTools.hpp"
 #include "RSDK/Dev/CTR/BottomUi.hpp"
@@ -223,6 +224,8 @@ int Port_HasSecondPad(void) { return 0; }
 
 void Port::ApplyExtras()
 {
+    if (NetPlay::Playing()) // a match is the same game on both consoles
+        return;
     PortGame_Immortal(immortal);
     PortGame_AirJump(airJump);
     PortGame_ssSpeed = ssSpeed; // read by GameInfo.c's Port_UFO_HUD_Update
@@ -232,6 +235,8 @@ void Port::ApplyExtras()
 
 void Port::LoadScene(int category, int scene)
 {
+    if (NetPlay::Playing())
+        return;
     if (category < 0 || category >= sceneInfo.categoryCount || scene < 0 || scene >= sceneInfo.listCategory[category].sceneCount)
         return;
     StopFullScreen();
@@ -259,6 +264,8 @@ static bool32 IntroSkip()
 
 void Port::PlayIntro(bool altMusic)
 {
+    if (NetPlay::Playing())
+        return;
     for (int c = 0; c < sceneInfo.categoryCount; ++c) {
         const SceneListInfo *l = &sceneInfo.listCategory[c];
         for (int s = 0; s < l->sceneCount; ++s) {
@@ -443,6 +450,8 @@ void Port::SetGpuMode(bool on)
 
 bool Port::HideHud(uint16 classID)
 {
+    if (NetPlay::Playing()) // the HUD's Draw is part of the game (what it does must happen on both consoles)
+        return false;
     if (hud == 0 || (hud == 1 && (tab != 0 || bottomOff))) // tab 0: GAME, which shows what the HUD shows (unless turned off)
         return false;
     // The HUD's stage class ID, looked up again when the stage's class list changes.
@@ -550,6 +559,7 @@ unsigned Port::RelaunchSecondsLeft(float *progress)
 
 bool Port::FrameEnd()
 {
+    NetPlay::FrameEnd();
     const u64 now = svcGetSystemTick();
     if (!sSecondStart)
         sSecondStart = now;

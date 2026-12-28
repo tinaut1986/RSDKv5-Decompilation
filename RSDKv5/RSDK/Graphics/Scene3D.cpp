@@ -523,6 +523,8 @@ void RSDK::AddModelToScene(uint16 modelFrames, uint16 sceneIndex, uint8 drawMode
     VitaDev::StageScope vitaStage(VitaDev::STAGE_ADDMODEL);
 #endif
 #if RETRO_GPUFRAME
+    if (GpuFrame::muted)
+        return; // nothing of it is drawn, and the objects see none of it
     if (GpuScene3D::AddModel(modelFrames, sceneIndex, drawMode, matWorld, matNormals, color, false, 0, 0, 0))
         return; // an instance for the GPU
 #endif
@@ -675,6 +677,8 @@ void RSDK::AddMeshFrameToScene(uint16 modelFrames, uint16 sceneIndex, Animator *
     VitaDev::StageScope vitaStage(VitaDev::STAGE_ADDMODEL);
 #endif
 #if RETRO_GPUFRAME
+    if (GpuFrame::muted)
+        return; // nothing of it is drawn, and the objects see none of it
     if (animator && modelFrames < MODEL_COUNT) {
         int32 next = animator->frameID + 1;
         if (next >= animator->frameCount)
@@ -890,6 +894,8 @@ void RSDK::Draw3DScene(uint16 sceneID)
 #endif
     // Not a hazard: the faces below go through DrawFace / DrawBlendedFace / DrawLine, which record themselves.
 #if RETRO_GPUFRAME
+    if (GpuFrame::muted)
+        return; // nothing of it is drawn, and the objects see none of it
     GpuScene3D::OnDraw(sceneID); // the scene's GPU instances, as one command
 #endif
     DEV_STAGE(STAGE_3D);

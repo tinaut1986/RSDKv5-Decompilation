@@ -3,6 +3,7 @@
 // draw the stages 272 or 544 lines tall (OPTIONS > SCALING); at 240 lines these give the same numbers as the originals.
 // PortGame_TallScreen swaps them in on the layers that use the originals, every frame (a stage sets them at load).
 #include "Game.h"
+#include "GameInfo.h"
 
 // ---- UFO special stages (UFO_Setup.c): the playfield, the 3D floor and the 3D roof. The same perspective, over every
 // line of the screen around its centre.
@@ -293,6 +294,8 @@ static void FixTitleCard(void)
 
 void PortGame_TallScreen(void)
 {
+    if (PortGame_netMatch) // netplay: 240 lines, and the game as the 3DS has it (what is still swapped in gives the same at that size)
+        return;
     FixCameras();
     FixDecorations();
     FixParallaxSprites();

@@ -85,7 +85,7 @@ static void NotePictureDone();
 void RenderDevice::FlipScreen()
 {
   const bool drawnByGpu = GpuFrame::Present(); // execute the frame's recorded draw commands
-  const u16 *src = screens[0].frameBuffer;
+  const u16 *src = screens[viewScreen].frameBuffer;
   u16 *dst = (uint16*) gfxGetFramebuffer(GFX_TOP, GFX_LEFT, 0, 0);
 
   if (drawnByGpu)
@@ -97,7 +97,7 @@ void RenderDevice::FlipScreen()
     // up for the whole load (issue #33).
     const bool keep = !drawnByGpu && GpuFrame::NothingDrawn();
     if (!drawnByGpu && !keep)
-      BottomUi::DrawTopOverlaySoft(screens[0].frameBuffer, screens[0].pitch); // OPTIONS > SHOW FPS
+      BottomUi::DrawTopOverlaySoft(screens[viewScreen].frameBuffer, screens[viewScreen].pitch); // OPTIONS > SHOW FPS
     switch (videoSettings.screenCount) {
       default:
       case 0: {
@@ -120,22 +120,19 @@ void RenderDevice::FlipScreen()
           TransposeToFramebuffer(pic, VideoFrame::W, dst);
         break;
       }
+      // A split screen (Competition, only reached over netplay): this console's own player, whole (viewScreen)
       case 1:
+      case 2:
+      case 3:
+      case 4:
         VideoFrame::Release(); // nothing to do unless a video or an image was just up
         if (drawnByGpu || keep) {
           // already on screen
         }
         else if (DEV_SW_GPUPRESENT && (C3DPresent::Ready() || C3DPresent::Init()))
-          C3DPresent::Present(src, screens[0].pitch);
+          C3DPresent::Present(src, screens[viewScreen].pitch);
         else if (DEV_SW_FLIPCOPY)
-          TransposeToFramebuffer(src, screens[0].pitch, dst);
-        break;
-
-      // the separate screens used for competition mode will likely 
-      // never be supported by the 3DS port
-      case 2:
-      case 3:
-      case 4:
+          TransposeToFramebuffer(src, screens[viewScreen].pitch, dst);
         break;
     }
 
@@ -360,6 +357,12 @@ void RenderDevice::UpdateFPSCap()
     ctrPacePhaseNow = (int)((sNextTick + 8 * TICKS_PER_FRAME - ctrPaceVblankAt) % TICKS_PER_FRAME * 100 / TICKS_PER_FRAME);
   }
 #endif
+}
+
+// Netplay: this console runs ahead of the other one; its passes come this much later from now on.
+void RenderDevice::HoldPass(uint64 ticks)
+{
+  sNextTick += ticks;
 }
 
 bool RenderDevice::CheckForFrameSkip()

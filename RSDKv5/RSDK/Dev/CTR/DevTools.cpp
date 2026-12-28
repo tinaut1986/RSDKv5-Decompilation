@@ -1,4 +1,5 @@
 #include "RSDK/Core/RetroEngine.hpp"
+#include "RSDK/Net/NetPlay.hpp"
 #include "RSDK/Dev/CTR/DevTools.hpp"
 #include "RSDK/Dev/CTR/BottomUi.hpp"
 #include "RSDK/Dev/CTR/GameInfo.h"
@@ -1010,6 +1011,13 @@ static void HandleSession(int ctrl)
                 ach.identifier = id;
                 SKU::TryUnlockAchievement(&ach);
                 Reply(s, "200 achievement %s", id);
+            }
+            else if (!strcmp(sub, "NETTEST")) // matches that play themselves (NetPlay.cpp)
+                Reply(s, NetPlay::SelfTest(path) ? "200 nettest" : "501 host|join way mode zone matches seconds");
+            else if (!strcmp(sub, "NET")) { // netplay: the link, the pass, the waits (drive the ONLINE tab with TOUCH)
+                char line[256];
+                NetPlay::Describe(line, sizeof(line));
+                Reply(s, "200 %s", line);
             }
             else if (!strcmp(sub, "CHAR")) {
                 // SITE CHAR [N]: EXTRAS > CHARACTER (0 default, 1 Sonic .. 5 Ray), EXTRAS on with it; the game mode and
