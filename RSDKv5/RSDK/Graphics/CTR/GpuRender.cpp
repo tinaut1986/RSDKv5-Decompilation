@@ -127,6 +127,7 @@ bool sDepths;  // this frame works out depths: stereo, or DEPTH TINT (which show
 bool sUfoStage; // a Special Stage (scene folder UFO*): depths of its own
 bool sUfoScene; // a Special Stage, depths or not (the floor window)
 bool sTitleScene; // the title screen (scene folder Title): depths of its own (TitleDepth)
+bool sMenuScene;   // the main menu and its pages: no depths
 float sSlider; // 0..1
 int8 sDepth;   // depth of the command being emitted (0 when not stereo: no extra batches)
 float sEyeShift; // the eye being drawn: half the full disparity, signed (- left eye), times the slider (0: no 3D)
@@ -4626,6 +4627,10 @@ static int8 CmdDepth(const Cmd &c, unsigned index)
 {
     if (sTitleScene)
         return TitleDepth(c);
+    // The menus are flat but for their dialogs (group 13 and up), which had the whole screen drawn twice to stand out by
+    // two pixels: 48 fps on an Old 3DS (#44). Flat too, so one eye is drawn for both (FrameHasDepth).
+    if (sMenuScene)
+        return 0;
     if (c.type == CMD_LAYER) {
         const TileLayer *layer = (const TileLayer *)(uintptr_t)c.p[0];
         // The Special Stage: the sky layers scroll by deformation (parallax 1.0) but are the farthest thing; the floor
@@ -4701,6 +4706,18 @@ static void UfoDepths(const Stream &stream)
         if (c.type == CMD_ROTO)
             next = sCmdDepth[i];
     }
+}
+
+// Whether the eyes see different pictures of this frame's batches: a 3D scene, a rotozoom plane (a disparity per vertex)
+// or a batch moved by a pixel or more at this slider.
+static bool FrameHasDepth()
+{
+    for (unsigned b = 0; b < sBatchCount; ++b) {
+        const Batch &bt = sBatches[b];
+        if (!bt.wave && (bt.tex == TEX_3D || bt.proj || roundf(0.5f * bt.depth * sSlider) != 0.0f))
+            return true;
+    }
+    return false;
 }
 
 // Inside the frame, before the first eye: the waved layers' tiles into their textures.
@@ -4800,7 +4817,10 @@ bool GpuRender::Render(const Stream &stream)
     ++sRotoFrame;
     // Both eyes when the 3D slider is up or DEBUG FORCE 3D is on (as if the slider were at the top: on a 2DS it
     // measures what 3D would cost; the right eye is drawn and never seen).
+    // Nearly down counts as down: a worn slider may never read 0, and the second eye would be drawn for nothing.
     sSlider = osGet3DSliderState();
+    if (sSlider < 0.05f)
+        sSlider = 0.0f;
     if (DEV_SW_FORCE3D)
         sSlider = 1.0f;
     sStereo = sSlider > 0.0f && C3DPresent::TargetRight();
@@ -4813,6 +4833,7 @@ bool GpuRender::Render(const Stream &stream)
     sUfoScene = sceneInfo.listData && !strncmp(sceneInfo.listData[sceneInfo.listPos].folder, "UFO", 3);
     sUfoStage = sDepths && sceneInfo.listData && !strncmp(sceneInfo.listData[sceneInfo.listPos].folder, "UFO", 3);
     sTitleScene = sDepths && sceneInfo.listData && !strcmp(sceneInfo.listData[sceneInfo.listPos].folder, "Title");
+    sMenuScene  = sDepths && sceneInfo.listData && !strcmp(sceneInfo.listData[sceneInfo.listPos].folder, "Menu");
     if (sUfoStage)
         UfoDepths(stream);
     sPlayfieldEnd = 0;
@@ -5068,6 +5089,10 @@ bool GpuRender::Render(const Stream &stream)
         GPUCMD_GetBuffer(&cb, &csz, &cmdEye0Start);
     }
     DrawWaves();
+    // Nothing off the screen plane (the menus, the title cards): the right eye would be the left one again, and one eye
+    // drawn is shown to both (C3DPresent::SetStereo). The Old 3DS's GPU did not reach 60 with a menu drawn twice (#44).
+    if (sStereo && !FrameHasDepth())
+        sStereo = false;
     C3D_RenderTarget *const eyeTarget[2] = { target, sStereo ? (C3D_RenderTarget *)C3DPresent::TargetRight() : NULL };
     C3DPresent::SetStereo(sStereo);
     for (int eye = 0; eye < (sStereo ? 2 : 1); ++eye) {
