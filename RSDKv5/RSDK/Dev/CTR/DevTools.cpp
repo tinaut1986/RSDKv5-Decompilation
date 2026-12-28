@@ -904,6 +904,8 @@ static void HandleSession(int ctrl)
                     sModelCheck = v != 0;
                 else if (!strncmp(path, "gifcheck", 8))
                     gifCheck = v != 0;
+                else if (!strncmp(path, "slowpaper", 9))
+                    PortGame_slowPaper = v != 0;
                 else if (!strncmp(path, "ufonofall", 9))
                     sUfoNoFall = v != 0;
                 else if (!strncmp(path, "depthtint", 9))

@@ -62,6 +62,8 @@ void PortGame_Tick(void);
 // GameInfo.c, run by PortGame_Tick); 0 CLASSIC, the game's own camera.
 extern int PortGame_cameraAhead;
 
+extern int PortGame_slowPaper; // debug: Press Garden's paper rollers drawn by the game's own code
+
 // A scene picked from the STAGES list: the game mode follows its category ("Encore Mode" -> Encore, "Mania Mode" ->
 // Mania), as the menus would have set it; the other categories leave it.
 void PortGame_SceneMode(const char *category);
