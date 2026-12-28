@@ -149,7 +149,8 @@ int8 ParallaxDepth(int32 f)
 {
     if (f < 0)
         f = 0;
-    const int d    = (int)roundf((0x100 - f) * STEREO_FAR / 256.0f);
+    const int n    = (0x100 - f) * STEREO_FAR;
+    const int d    = n < 0 ? -((128 - n) >> 8) : (n + 128) >> 8; // rounded; in integers: asked for on every line
     const int front = -(STEREO_FAR / 2);
     return (int8)(d < front ? front : d);
 }
@@ -4272,18 +4273,19 @@ bool EmitLayerHScroll(const Cmd &c, TileLayer *layer, const ScanlineInfo *sl)
             x = TO_FIXED(tileX - TILE_SIZE * layer->xsize);
         else if (tileX < 0)
             x = TO_FIXED(tileX + TILE_SIZE * layer->xsize);
-        const int yPix = FROM_FIXED(sl[line - y1].position.y);
-        int end        = line + 1;
+        const int yPix   = FROM_FIXED(sl[line - y1].position.y);
+        int end          = line + 1;
+        const int8 depth = bands ? bandDepth(yPix) : sDepth;
         while (end < y2) {
             const ScanlineInfo &n = sl[end - y1];
             if (n.position.x != sl[line - y1].position.x || FROM_FIXED(n.position.y) != yPix + (end - line))
                 break;
-            if (bands && bandDepth(yPix + (end - line)) != bandDepth(yPix))
+            if (bands && bandDepth(yPix + (end - line)) != depth)
                 break;
             ++end;
         }
         if (bands) {
-            sDepth = bandDepth(yPix);
+            sDepth     = depth;
             sLayerNear = sDepth < sLayerNear ? sDepth : sLayerNear;
             sLayerFar  = sDepth > sLayerFar ? sDepth : sLayerFar;
         }
@@ -4806,6 +4808,38 @@ static void UfoDepths(const Stream &stream)
     }
 }
 
+// The FPS counter over all of it, with the frame's own quads, once for both eyes: through citro2d it cost an Old 3DS half
+// a millisecond an eye. Its quads are kept while its text is the same (some 140 with the dev tools' lines).
+static void EmitCounter()
+{
+    enum { MAX_KEPT = 256 };
+    static Vtx kept[MAX_KEPT * 4];
+    static unsigned keptCount, version;
+    sDepth = 0, sScissor = 0;
+    const unsigned first = sQuadCount;
+    const unsigned now   = BottomUi::CounterRects([](int x, int y, int w, int h, unsigned rgb, unsigned alpha) {
+        AddQuad(TEX_SPRITE, BLEND_NORMAL, (float)x, (float)y, (float)(x + w), (float)(y + h), 4.0f, 4.0f, 4.0f, 4.0f, SPR_ATLAS_W, SPR_ATLAS_H,
+                (uint8)(rgb >> 16), (uint8)(rgb >> 8), (uint8)rgb, (uint8)alpha);
+    }, version);
+    if (now != version) {
+        const unsigned n = sQuadCount - first;
+        const bool all   = n <= MAX_KEPT && sQuadCount < MAX_QUADS; // else not whole, or too many to keep: built again next time
+        if (all)
+            memcpy(kept, &sVbo[sCur][first * 4], n * 4 * sizeof(Vtx));
+        keptCount = all ? n : 0;
+        version   = all ? now : 0;
+        return;
+    }
+    if (!keptCount || sQuadCount + keptCount > MAX_QUADS
+        || !AddQuad(TEX_SPRITE, BLEND_NORMAL, 0, 0, 0, 0, 0, 0, 0, 0, SPR_ATLAS_W, SPR_ATLAS_H, 0, 0, 0, 0)) // (its batch)
+        return;
+    memcpy(&sVbo[sCur][first * 4], kept, keptCount * 4 * sizeof(Vtx));
+    for (unsigned q = first; q < first + keptCount; ++q)
+        sQuadSlot[q] = NO_SLOT;
+    sQuadCount += keptCount - 1;
+    sBatches[sBatchCount - 1].count += keptCount - 1;
+}
+
 // Whether the eyes see different pictures of this frame's batches: a 3D scene, a rotozoom plane (a disparity per vertex)
 // or a batch moved by a pixel or more at this slider.
 static bool FrameHasDepth()
@@ -5107,6 +5141,8 @@ bool GpuRender::Render(const Stream &stream)
         }
         return false;
     }
+
+    EmitCounter();
 
     // ---- the frame is decided: textures, then geometry
     if (i)
@@ -5578,7 +5614,7 @@ bool GpuRender::Render(const Stream &stream)
     C3D_AlphaTest(false, GPU_ALWAYS, 0);
     ResetTexEnv();
     const u64 tOverlay = svcGetSystemTick();
-    BottomUi::DrawTopOverlayGpu(target); // OPTIONS > SHOW FPS
+    BottomUi::DrawTopOverlayGpu(target, false); // (the FPS counter is among the frame's quads)
     sStats.overlayMs += (svcGetSystemTick() - tOverlay) * tickMs;
     sStats.eyeMs[eye] = (tOverlay - tEye) * tickMs;
     } // eye
