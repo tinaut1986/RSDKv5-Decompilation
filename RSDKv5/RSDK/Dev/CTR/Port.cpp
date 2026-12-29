@@ -402,6 +402,29 @@ Result Port::RebootIntoGame()
     return MAKERESULT(RL_PERMANENT, RS_CANCELED, RM_APPLICATION, RD_TIMEOUT);
 }
 
+void Port::LeaveWithoutHome()
+{
+    // APT answers "not found" (C880CFFA) while HOME is not running
+    bool home  = true;
+    Result res = APT_GetAppletInfo(APPID_HOMEMENU, NULL, NULL, &home, NULL, NULL);
+    const bool notFound = R_FAILED(res) && R_DESCRIPTION(res) == RD_NOT_FOUND;
+    DEV_LOG("exit: HOME running=%d (%08lX)", (int)(home && !notFound), (unsigned long)res);
+    if (!notFound && (R_FAILED(res) || home))
+        return;
+    res = APT_HardwareResetAsync();
+    DEV_LOG("exit: console restart asked (%08lX)", (unsigned long)res);
+    if (R_FAILED(res)) {
+        if (R_SUCCEEDED(res = nsInit()))
+            res = NS_RebootSystem();
+        DEV_LOG("exit: console restart asked to NS (%08lX)", (unsigned long)res);
+        if (R_FAILED(res))
+            return;
+    }
+    // the console goes down from here; wait for it rather than run on (10 s at most)
+    for (int i = 0; i < 100; ++i)
+        svcSleepThread(100000000LL);
+}
+
 void Port::OfferPlus()
 {
     if (plusAsked || plus || !BottomUi::Ready() || !DataHasPlus())

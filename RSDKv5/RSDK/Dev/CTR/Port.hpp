@@ -68,6 +68,9 @@ void OfferPlus();
 bool LowMemoryStop(bool storageFailed = false);
 // Restarts the console into this title in the model's full memory mode (NS_RebootToTitle). Returns only on failure.
 Result RebootIntoGame();
+// The last thing main does. After RebootIntoGame the HOME menu is not running until the player presses HOME: leaving the
+// game then left the console on a dead black screen, so the console restarts instead, which ends in HOME.
+void LeaveWithoutHome();
 // One line on the memory the game got and who started it, for the boot log and the NOT ENOUGH MEMORY screen:
 // "MEM 64 MB, LIMIT 64 MB, TYPE 6, FROM 000400000F800100" (FROM: the title that jumped to the game, NONE from HOME).
 // Worked out on the first call (it reads the launch argument once) and kept.
