@@ -71,7 +71,10 @@ void PortGame_SceneMode(const char *category);
 // An entity whose draw the port skipped (the HUD hidden while the GAME tab shows its numbers). HUD_Draw also counts the
 // Encore character swap's cooldown down (HUD->swapCooldown, one step per drawn frame); with it skipped the cooldown
 // stayed at 60 after the first swap and every further one failed. It is counted down here instead.
+// With TOP HUD on AUTO (PortGame_hudPrompts) the prompts HUD_Draw also draws stay on the top screen: the Super icon and
+// its button at 50 rings, Time Attack's replay and thumbs up, Encore's arrow over the character just swapped in.
 void PortGame_HiddenDraw(unsigned short classID);
+extern int PortGame_hudPrompts;
 
 // Item boxes opened since the last call: their contents (the game's ITEMBOX_* numbering, which is also the frame of
 // the contents icon in Global/ItemBox.bin animation 2), at most `max`; returns how many. `reset` after a scene load:

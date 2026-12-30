@@ -49,10 +49,26 @@ void PortGame_GetInfo(PortGameInfo *out)
     }
 }
 
+int PortGame_hudPrompts = 0;
+
 void PortGame_HiddenDraw(unsigned short classID)
 {
+    if (!HUD || classID != HUD->classID)
+        return;
+    if (PortGame_hudPrompts && globals->gameMode != MODE_COMPETITION) {
+        // The game's own draw with its numbers out of the screen: what is left is what the bottom screen does not show
+        RSDK_THIS(HUD);
+        const Vector2 score = self->scorePos, time = self->timePos, rings = self->ringsPos, life = self->lifePos;
+        self->scorePos.x = self->timePos.x = self->ringsPos.x = self->lifePos.x = -TO_FIXED(1024);
+        HUD_Draw(); // counts the swap's cooldown down too
+        self->scorePos = score;
+        self->timePos  = time;
+        self->ringsPos = rings;
+        self->lifePos  = life;
+        return;
+    }
 #if MANIA_USE_PLUS
-    if (HUD && classID == HUD->classID && HUD->swapCooldown > 0)
+    if (HUD->swapCooldown > 0)
         --HUD->swapCooldown;
 #endif
 }
