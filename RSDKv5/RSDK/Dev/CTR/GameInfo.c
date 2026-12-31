@@ -306,6 +306,21 @@ static void HiddenBoxes(void)
         Port_SetDraw(ItemBox->classID, PortGame_hiddenBoxes && !PortGame_netMatch ? Port_ItemBox_Draw : ItemBox_Draw);
 }
 
+void PortGame_LookAt(int x, int y)
+{
+    if (!Camera || !Camera->classID || !Zone)
+        return;
+    EntityCamera *camera = RSDK_GET_ENTITY(SLOT_CAMERA1, Camera);
+    camera->state      = StateMachine_None;
+    camera->target     = NULL;
+    camera->position.x = x;
+    camera->position.y = y;
+    Zone->cameraBoundsL[0] = camera->boundsL = 0;
+    Zone->cameraBoundsT[0] = camera->boundsT = 0;
+    Zone->cameraBoundsR[0] = camera->boundsR = 0x7FFF;
+    Zone->cameraBoundsB[0] = camera->boundsB = 0x7FFF;
+}
+
 // OPTIONS > CAMERA, AHEAD: each camera that follows a player looks ahead of him, by Camera.lookPos.x, which the game
 // adds to the screen's position (Camera_SetCameraBounds) before clamping it to the stage's bounds and uses for nothing
 // else. The look-ahead grows with the player's speed on the ground once he has kept a speed over kFrom for kHold

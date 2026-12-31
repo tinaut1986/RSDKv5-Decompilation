@@ -140,6 +140,8 @@ int PortGame_ZoneListPos(int zone, int act, int knuckles);
 void PortGame_NetFinish(int here);
 // The same for the way into a Special Stage (what the giant ring does) or a bonus stage (the star post's stars). Co-op.
 void PortGame_NetStage(int bonus);
+// Tests (SITE LOOK): the camera leaves the player and stays at a place of the stage (16.16)
+void PortGame_LookAt(int x, int y);
 
 #ifdef __cplusplus
 }
