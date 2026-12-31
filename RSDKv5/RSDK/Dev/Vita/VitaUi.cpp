@@ -2189,7 +2189,7 @@ void RowTextEnglish(int32 tab, int32 row, CellText *t)
                 case 1:
                     t->name = "AIR JUMP";
                     onOff(Port::airJump);
-                    t->help = "Hold triangle in the air to keep rising.";
+                    t->help = "Hold square in the air to keep rising.";
                     break;
                 case 2:
                     t->name = "CHARACTER";

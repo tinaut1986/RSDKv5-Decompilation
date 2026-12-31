@@ -99,7 +99,7 @@ The bottom screen's themes (CLASSIC, OPTIONS, PAUSE, MAIN MENU) and the notice o
     ball in the bottom right corner, as the original), and the accept button (AUTO follows the console's own; cross or
     circle swaps accept and back in the game's menus and this one).
   * UPDATES: version, update, betas, check at start, and the notes of what is new.
-  * EXTRAS (when turned on): immortal, air jump (hold triangle), the character (Mania Mode: Sonic, Tails, Knuckles, and
+  * EXTRAS (when turned on): immortal, air jump (hold square), the character (Mania Mode: Sonic, Tails, Knuckles, and
     Mighty and Ray with Plus; it changes at once in a stage), a stage select, and the monitors hidden near the goal
     shown half transparent.
   * Four themes (OPTIONS > THEME): MAIN MENU, MANIA, PAUSE (the game's own menus, with its letters and art) and
