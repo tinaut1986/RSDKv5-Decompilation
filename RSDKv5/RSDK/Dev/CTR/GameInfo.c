@@ -251,6 +251,25 @@ static void HeavyShinobiFixes(void)
     HeavyShinobi->activeShurikens = count;
 }
 
+// Studiopolis 2's boss (Weather Mobile), a fault of the game with two players: player 2's position wakes objects up too, so
+// a second player running ahead sets the arena, with player 1's camera limits, before player 1 is anywhere near. The last
+// bounds marker on the way (x 14724) then puts the bottom limit back to 2468, under the arena's floor (2240). The fight
+// goes on, but beating the boss in the wind or the rain takes the top limit from the bottom one: the camera goes under the
+// floor, and the capsule, which comes down with the screen, after it. The arena waits for player 1 now. On his own he
+// wakes the boss from nearer than this (half a screen and 128 px).
+static void WeatherMobileFix(void)
+{
+    if (!WeatherMobile || !WeatherMobile->classID)
+        return;
+    EntityPlayer *player1 = RSDK_GET_ENTITY(SLOT_PLAYER1, Player);
+    foreach_all(WeatherMobile, boss)
+    {
+        if (boss->state == WeatherMobile_State_SetupArena
+            && abs(boss->position.x - player1->position.x) > TO_FIXED(ScreenInfo->center.x + 256))
+            boss->timer = 0;
+    }
+}
+
 // OPTIONS > CAMERA, AHEAD: each camera that follows a player looks ahead of him, by Camera.lookPos.x, which the game
 // adds to the screen's position (Camera_SetCameraBounds) before clamping it to the stage's bounds and uses for nothing
 // else. The look-ahead grows with the player's speed on the ground once he has kept a speed over kFrom for kHold
@@ -664,6 +683,7 @@ void PortGame_Tick(void)
 #endif
     MedalAchievements();
     HeavyShinobiFixes();
+    WeatherMobileFix();
     CameraAhead();
 #if MANIA_USE_PLUS
     if (UFO_HUD && UFO_HUD->classID)
