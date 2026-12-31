@@ -29,6 +29,7 @@
 #include <ctype.h>
 #include <time.h>
 #include <math.h>
+#include <unordered_map>
 
 extern uint8 devTextStencil[]; // Dev/DevFont.hpp (in Drawing.cpp): 8x8 glyphs, a byte a pixel, 0x40 bytes a character
 
@@ -320,8 +321,8 @@ uint32 BaseLetter(uint32 c, Accent *accent = NULL)
     return c == 0xA1 ? '!' : c == 0xBF ? '?' : c >= 0xC0 && c <= 0xFF ? (uint32)(uint8)kBase[c - 0xC0] : c;
 }
 
-// The character at s (UTF-8, Latin-1's range; '?' for the rest; a no-break space is a space, which Wrapped does not break
-// at) and its bytes
+// The character at s (UTF-8; '?' for four bytes and for a broken one; a no-break space is a space, which Wrapped does not
+// break at) and its bytes
 uint32 CharAt(const char *s, int32 *bytes)
 {
     const uint8 *u = (const uint8 *)s;
@@ -331,8 +332,11 @@ uint32 CharAt(const char *s, int32 *bytes)
     while ((u[*bytes] & 0xC0) == 0x80) ++*bytes;
     if (u[0] == 0xC2 && u[1] == 0xA0)
         return ' ';
-    return *bytes == 2 && (u[0] == 0xC2 || u[0] == 0xC3) ? (uint32)(((u[0] & 3) << 6) | (u[1] & 0x3F)) : '?';
+    if (*bytes == 2 && u[0] >= 0xC2 && u[0] < 0xE0)
+        return ((u[0] & 0x1F) << 6) | (u[1] & 0x3F);
+    return *bytes == 3 && u[0] >= 0xE0 && u[0] < 0xF0 ? (uint32)(((u[0] & 0xF) << 12) | ((u[1] & 0x3F) << 6) | (u[2] & 0x3F)) : '?';
 }
+inline bool Wide(uint32 c) { return c > 0xFF; } // in none of the Latin caches: from the Japanese font
 inline bool CharStart(char c) { return ((uint8)c & 0xC0) != 0x80; }
 
 // `s` in capitals (UTF-8: the accented letters too)
@@ -392,35 +396,132 @@ void StencilFont(FontCache &f, float cap, bool bold)
     }
 }
 
-void InitFonts()
+// The size that gives the capitals their height in pixels, measured on an H; returns it
+float SetCapHeight(ScePvfFontId h, float cap)
 {
-    ScePvfLibId lib     = NULL;
-    ScePvfFontId hnd[2] = { NULL, NULL };
+    ScePvfCharInfo ci;
+    float size = 2 * cap;
+    scePvfSetCharSize(h, 20, 20);
+    if (scePvfGetCharInfo(h, 'H', &ci) >= 0 && ci.glyphMetrics.height64 > 64)
+        size = 20.0f * cap * 64 / (float)ci.glyphMetrics.height64;
+    scePvfSetCharSize(h, size, size);
+    return size;
+}
+
+// A character of an open font at its present size; g.adv 0: the font lacks it
+void RenderGlyph(ScePvfFontId h, ScePvfCharCode code, Glyph &g)
+{
+    memset(&g, 0, sizeof(g));
+    ScePvfCharInfo ci;
+    if (scePvfGetCharInfo(h, code, &ci) < 0)
+        return;
+    g.adv = (int16)((ci.glyphMetrics.horizontalAdvance64 + 32) >> 6);
+    ScePvfIrect rect;
+    if (scePvfGetCharImageRect(h, code, &rect) < 0 || !rect.width || !rect.height)
+        return;
+    // the ink's box from the pen (26.6 fixed point), with a margin in case it goes a pixel past it
+    const int32 left = ci.glyphMetrics.horizontalBearingX64 >> 6, top = (ci.glyphMetrics.horizontalBearingY64 + 63) >> 6;
+    const int pad = 2, bw = (int)rect.width + 2 * pad + 1, bh = (int)rect.height + 2 * pad + 1;
+    g.a = (uint8 *)calloc((size_t)bw * bh, 1);
+    if (!g.a)
+        return;
+    ScePvfUserImageBufferRec img;
+    memset(&img, 0, sizeof(img));
+    img.pixelFormat  = SCE_PVF_USERIMAGE_DIRECT8;
+    img.xPos64       = (pad - left) * 64; // the pen in the buffer
+    img.yPos64       = (pad + top) * 64;  // the baseline in the buffer
+    img.rect.width   = (ScePvfU16)bw;
+    img.rect.height  = (ScePvfU16)bh;
+    img.bytesPerLine = (ScePvfU16)bw;
+    img.buffer       = g.a;
+    if (scePvfGetCharGlyphImage(h, code, &img) < 0) {
+        free(g.a);
+        g.a = NULL;
+        return;
+    }
+    g.w = (int16)bw, g.h = (int16)bh, g.left = (int16)(left - pad), g.top = (int16)(top + pad);
+}
+
+// ---- Japanese: thousands of characters, so the console's font for it is opened at the first one asked for and stays
+// open, and each character is rendered the first time a size of the text needs it. Read from its file, not into memory.
+// The game's own letters have none: they are in this font there too.
+ScePvfFontId sJapFont[2]; // regular, bold
+int sJapState;            // 0 not tried, 1 open, -1 cannot
+std::unordered_map<uint32, Glyph> sJapGlyph[F_COUNT];
+
+ScePvfLibId NewPvfLib()
+{
     sceSysmoduleLoadModule(SCE_SYSMODULE_PGF); // the font library
     ScePvfInitRec rec = { NULL, 4, NULL, NULL, PvfAlloc, PvfRealloc, PvfFree };
     ScePvfError err   = 0;
-    lib               = scePvfNewLib(&rec, &err);
-    if (lib && err >= 0) {
-        scePvfSetEM(lib, 72.0f / (10.125f * 128.0f)); // as vita2d: sizes in pixels
-        scePvfSetResolution(lib, 72.0f, 72.0f);
-        for (int b = 0; b < 2; ++b) {
-            ScePvfFontStyleInfo st;
-            memset(&st, 0, sizeof(st));
-            st.languageCode    = SCE_PVF_LANGUAGE_LATIN;
-            st.familyCode      = SCE_PVF_FAMILY_SANSERIF;
-            st.style           = b ? SCE_PVF_STYLE_BOLD : SCE_PVF_STYLE_REGULAR;
-            const int32 index  = scePvfFindOptimumFont(lib, &st, &err);
-            hnd[b]             = err >= 0 ? scePvfOpen(lib, index, 1, &err) : NULL;
-            if (err < 0)
-                hnd[b] = NULL;
-            ScePvfFontInfo info;
-            if (hnd[b] && scePvfGetFontInfo(hnd[b], &info) >= 0)
-                DEV_LOG("vita ui font %d: %s %s", b, (const char *)info.fontStyleInfo.fontName, (const char *)info.fontStyleInfo.styleName);
-        }
+    ScePvfLibId lib   = scePvfNewLib(&rec, &err);
+    if (!lib || err < 0)
+        return NULL;
+    scePvfSetEM(lib, 72.0f / (10.125f * 128.0f)); // as vita2d: sizes in pixels
+    scePvfSetResolution(lib, 72.0f, 72.0f);
+    return lib;
+}
+
+ScePvfFontId OpenSystemFont(ScePvfLibId lib, ScePvfU16 language, bool bold, ScePvfU32 mode)
+{
+    ScePvfFontStyleInfo st;
+    memset(&st, 0, sizeof(st));
+    st.languageCode   = language;
+    st.familyCode     = SCE_PVF_FAMILY_SANSERIF;
+    st.style          = bold ? SCE_PVF_STYLE_BOLD : SCE_PVF_STYLE_REGULAR;
+    ScePvfError err   = 0;
+    const int32 index = scePvfFindOptimumFont(lib, &st, &err);
+    ScePvfFontId h    = err >= 0 ? scePvfOpen(lib, index, mode, &err) : NULL;
+    if (err < 0)
+        h = NULL;
+    ScePvfFontInfo info;
+    if (h && scePvfGetFontInfo(h, &info) >= 0)
+        DEV_LOG("vita ui font (language %d, bold %d): %s %s", language, bold, (const char *)info.fontStyleInfo.fontName,
+                (const char *)info.fontStyleInfo.styleName);
+    return h;
+}
+
+bool OpenJapanese()
+{
+    if (sJapState)
+        return sJapState > 0;
+    sJapState = -1;
+    if (ScePvfLibId lib = NewPvfLib()) {
+        for (int b = 0; b < 2; ++b) sJapFont[b] = OpenSystemFont(lib, SCE_PVF_LANGUAGE_J, b, 0); // 0: read from the file
+        if (!sJapFont[1])
+            sJapFont[1] = sJapFont[0];
+        ScePvfCharInfo ci;
+        if (sJapFont[0] && scePvfSetCharSize(sJapFont[0], 20, 20) >= 0 && scePvfGetCharInfo(sJapFont[0], 0x3042, &ci) >= 0) // a hiragana A
+            sJapState = 1;
     }
+    if (sJapState < 0)
+        DEV_LOG("vita ui: no Japanese font");
+    return sJapState > 0;
+}
+
+const Glyph *JapaneseGlyph(int font, uint32 c) // NULL: not to be had
+{
+    if (!OpenJapanese())
+        return NULL;
+    const auto it = sJapGlyph[font].find(c);
+    if (it != sJapGlyph[font].end())
+        return it->second.adv ? &it->second : NULL;
+    ScePvfFontId h = sJapFont[kFontSpec[font].bold ? 1 : 0];
+    SetCapHeight(h, kFontSpec[font].cap);
+    Glyph &g = sJapGlyph[font][c];
+    RenderGlyph(h, (ScePvfCharCode)c, g);
+    return g.adv ? &g : NULL;
+}
+
+void InitFonts()
+{
+    ScePvfFontId hnd[2] = { NULL, NULL };
+    ScePvfLibId lib     = NewPvfLib();
+    if (lib)
+        for (int b = 0; b < 2; ++b) hnd[b] = OpenSystemFont(lib, SCE_PVF_LANGUAGE_LATIN, b, 1);
     sPvf = hnd[0] && hnd[1];
     if (!sPvf)
-        DEV_LOG("vita ui: no system font (0x%08x), the debug glyphs instead", (unsigned)err);
+        DEV_LOG("vita ui: no system font, the debug glyphs instead");
 
     for (int f = 0; f < F_COUNT; ++f) {
         FontCache &fc = sFont[f];
@@ -430,12 +531,7 @@ void InitFonts()
         }
         ScePvfFontId h = hnd[kFontSpec[f].bold ? 1 : 0];
         // the size that gives the capitals their height: measured on an H
-        ScePvfCharInfo ci;
-        float size = 2 * kFontSpec[f].cap;
-        scePvfSetCharSize(h, 20, 20);
-        if (scePvfGetCharInfo(h, 'H', &ci) >= 0 && ci.glyphMetrics.height64 > 64)
-            size = 20.0f * kFontSpec[f].cap * 64 / (float)ci.glyphMetrics.height64;
-        scePvfSetCharSize(h, size, size);
+        const float size = SetCapHeight(h, kFontSpec[f].cap);
         fc.cap = (int16)(kFontSpec[f].cap + 0.5f);
         for (int i = 0; i < GLYPH_COUNT; ++i) {
             Glyph &g = fc.g[i];
@@ -443,38 +539,7 @@ void InitFonts()
             const ScePvfCharCode code = (ScePvfCharCode)GlyphCode(i);
             if (code > 0x7F && code < 0xC0 && code != 0xA1 && code != 0xBF)
                 continue; // signs no text has
-            if (scePvfGetCharInfo(h, code, &ci) < 0)
-                continue;
-            g.adv = (int16)((ci.glyphMetrics.horizontalAdvance64 + 32) >> 6);
-            ScePvfIrect rect;
-            if (scePvfGetCharImageRect(h, code, &rect) < 0 || !rect.width || !rect.height)
-                continue;
-            // the ink's box from the pen (26.6 fixed point), with a margin in case it goes a pixel past it
-            const int32 left = ci.glyphMetrics.horizontalBearingX64 >> 6, top = (ci.glyphMetrics.horizontalBearingY64 + 63) >> 6;
-            const int pad = 2, bw = (int)rect.width + 2 * pad + 1, bh = (int)rect.height + 2 * pad + 1;
-            g.a = (uint8 *)calloc((size_t)bw * bh, 1);
-            if (!g.a)
-                continue;
-            ScePvfUserImageBufferRec img;
-            memset(&img, 0, sizeof(img));
-            img.pixelFormat  = SCE_PVF_USERIMAGE_DIRECT8;
-            img.xPos64       = (pad - left) * 64; // the pen in the buffer
-            img.yPos64       = (pad + top) * 64;  // the baseline in the buffer
-            img.rect.width   = (ScePvfU16)bw;
-            img.rect.height  = (ScePvfU16)bh;
-            img.bytesPerLine = (ScePvfU16)bw;
-            img.buffer       = g.a;
-            const int rc = scePvfGetCharGlyphImage(h, code, &img);
-            if (f == F_BODY && code == 'H')
-                DEV_LOG("vita ui font: H rect %dx%d, bitmap %ux%u at %d,%d, bearing %d,%d, image 0x%08x", rect.width, rect.height, ci.bitmapWidth,
-                        ci.bitmapHeight, ci.bitmapLeft, ci.bitmapTop, ci.glyphMetrics.horizontalBearingX64, ci.glyphMetrics.horizontalBearingY64,
-                        (unsigned)rc);
-            if (rc < 0) {
-                free(g.a);
-                g.a = NULL;
-                continue;
-            }
-            g.w = (int16)bw, g.h = (int16)bh, g.left = (int16)(left - pad), g.top = (int16)(top + pad);
+            RenderGlyph(h, code, g);
         }
         if (f == F_BODY) {
             const Glyph &gh = fc.g['H' - GLYPH_FIRST];
@@ -491,6 +556,9 @@ void InitFonts()
 
 inline const Glyph &GlyphOf(int font, uint32 c)
 {
+    if (Wide(c))
+        if (const Glyph *g = JapaneseGlyph(font, c))
+            return *g;
     int32 slot = GlyphSlot(c);
     if (slot >= GLYPH_ASCII && !sFont[font].g[slot].adv) // the font lacks it: its plain letter
         slot = GlyphSlot(BaseLetter(c));
@@ -575,7 +643,7 @@ int32 TextW(const char *s, int font = F_BODY, int32 n = -1)
     if (GameText()) {
         for (int32 i = 0, len; s[i] && (n < 0 || i < n); i += len) {
             const uint32 c = CharAt(s + i, &len);
-            w += InlineBtn(c) ? INLINE_BTN_W : GameAdv(GameGlyphOf(font, c));
+            w += InlineBtn(c) ? INLINE_BTN_W : Wide(c) ? GlyphOf(font, c).adv : GameAdv(GameGlyphOf(font, c));
         }
         return w;
     }
@@ -654,7 +722,7 @@ enum { LEFT, CENTER, RIGHT };
 // letters go down a size at a time for it; what still does not fit is cut with "..."); returns its width.
 int32 Text(int32 x, int32 cy, const char *s, uint32 c, int font = F_BODY, int align = LEFT, int32 maxW = 0, bool shadow = true)
 {
-    char buf[192];
+    char buf[384];
     snprintf(buf, sizeof(buf), "%s", s);
     while (maxW > 0 && TextW(buf, font) > maxW) {
         const int smaller = font == F_BANNER ? F_LABEL : font == F_LABEL ? F_TITLE : font == F_TITLE ? F_HEAD : font == F_HEAD ? F_BOLD : font == F_BOLD ? F_SMALL : -1;
@@ -684,6 +752,14 @@ int32 Text(int32 x, int32 cy, const char *s, uint32 c, int font = F_BODY, int al
             if (InlineBtn(ch)) {
                 DrawInlineBtn((char)ch, at, cy);
                 at += INLINE_BTN_W;
+                continue;
+            }
+            if (Wide(ch)) {
+                const Glyph &g   = GlyphOf(font, ch);
+                const int32 base = cy + sFont[font].cap / 2;
+                GlyphAt(at + 1, base + 1, g, Rgba(0, 0, 0, 160));
+                GlyphAt(at, base, g, c);
+                at += g.adv;
                 continue;
             }
             const GameRef r = GameGlyphOf(font, ch);
@@ -724,6 +800,21 @@ int32 Text(int32 x, int32 cy, const char *s, uint32 c, int font = F_BODY, int al
     return w;
 }
 
+// Whether a line may end between two characters: at a side of a Japanese one, but not before a closing sign, a small kana
+// or a long vowel, nor after an opening bracket
+bool CanBreak(uint32 a, uint32 b)
+{
+    static const uint16 kNotFirst[] = { 0x3001, 0x3002, 0xFF0C, 0xFF0E, 0xFF09, 0x300D, 0x300F, 0xFF01, 0xFF1F, 0xFF1A, 0x30FC, 0x30FB, 0x3041, 0x3043,
+                                        0x3045, 0x3047, 0x3049, 0x3063, 0x3083, 0x3085, 0x3087, 0x30A1, 0x30A3, 0x30A5, 0x30A7, 0x30A9, 0x30C3, 0x30E3,
+                                        0x30E5, 0x30E7, ')', ',', '.', '!', '?', ':', '%' };
+    if ((!Wide(a) && !Wide(b)) || a == '(' || a == 0xFF08 || a == 0x300C || a == 0x300E)
+        return false;
+    for (uint16 c : kNotFirst)
+        if (b == c)
+            return false;
+    return true;
+}
+
 // Words over lines `width` pixels wide, the first line's capitals centred on cy, at most `maxLines`; the lines used.
 // measureOnly: nothing drawn.
 int32 Wrapped(int32 x, int32 cy, const char *s, uint32 c, int32 width, int32 maxLines, int32 lineH, int font = F_BODY, int align = LEFT,
@@ -734,18 +825,22 @@ int32 Wrapped(int32 x, int32 cy, const char *s, uint32 c, int32 width, int32 max
         while (*s == ' ') ++s;
         if (!*s)
             break;
-        int32 n = 0, lastSpace = -1;
-        while (s[n] && TextW(s, font, n + 1) <= width) {
-            if (s[n] == ' ')
-                lastSpace = n;
-            ++n;
-            while (!CharStart(s[n])) ++n;
+        int32 n = 0, lastBreak = -1, len;
+        uint32 prev = ' ';
+        while (s[n]) {
+            const uint32 ch = CharAt(s + n, &len);
+            if (s[n] == ' ' || CanBreak(prev, ch))
+                lastBreak = n;
+            if (TextW(s, font, n + 1) > width)
+                break;
+            prev = ch;
+            n += len;
         }
-        if (s[n] && lastSpace > 0)
-            n = lastSpace;
+        if (s[n] && lastBreak > 0)
+            n = lastBreak;
         if (!n)
             CharAt(s, &n);
-        char line[192];
+        char line[384];
         snprintf(line, sizeof(line), "%.*s", (int)n, s);
         if (!measureOnly)
             Text(align == CENTER ? x + width / 2 : x, cy + lines * lineH, line, c, font, align);
@@ -1790,7 +1885,7 @@ int32 CharCount() { return Port::plus ? Port::CHAR_COUNT : Port::CHAR_MIGHTY; }
 
 struct CellText {
     const char *name, *help;
-    char value[48];
+    char value[64];
     int32 index, count; // the value's place among `count` (cross goes to the next); count 0: an action
 };
 
@@ -1806,7 +1901,7 @@ const char *const kNetItems[3]    = { "FIXED", "RANDOM", "TELEPORT" };
 // The status row's help: the whole of what is going on, or how the last match ended
 const char *OnlineHelp()
 {
-    static char s[384];
+    static char s[768];
     const NetPlay::Phase phase = NetPlay::GetPhase();
     const char *status         = Port::Tr(NetPlay::Status());
     if (phase == NetPlay::CONNECTING && OverInternet()) {
@@ -1894,7 +1989,7 @@ void OnlineRowText(int32 id, CellText *t)
             t->index      = c;
             t->count      = NetPlay::PlusHere() ? 5 : 3;
             snprintf(t->value, cap, "%s", kNetCharName[c]);
-            static char help[96];
+            static char help[192];
             snprintf(help, sizeof(help), Port::Tr("%s plays as %s."), NetPlay::PeerName(), kNetCharName[NetPlay::Character(host ? 1 : 0)]);
             t->help = help;
             break;
@@ -3314,7 +3409,7 @@ void MenuButton(int32 x, int32 y, int32 w, int32 h, float off, uint32 col)
 // A row of a list: an option (OPTIONS, EXTRAS, UPDATES, DEBUG), an achievement or a stage picker's entry
 struct ListItem {
     const char *name, *help;
-    char value[48];
+    char value[64];
     int32 index, count; // count >= 2: a choice (arrows on the chosen one); 0: an action (cross); 1: a state
     int32 mark;         // an achievement's picture: -1 none, 0 locked, 1 unlocked
     int32 ach;          // which
@@ -4431,6 +4526,7 @@ void VitaUi::LoadArtAtBoot()
             sArt[ART_PSBTN].pix ? "ready" : "NOT READY", sArt[ART_HEADBAR].pix ? "ready" : "NOT READY", (int)sSpinCount);
 }
 
+bool VitaUi::HasJapanese() { return OpenJapanese(); }
 bool VitaUi::Paused() { return sOpen && !NetPlay::Playing(); }
 bool VitaUi::Open() { return sOpen; }
 float VitaUi::Fps() { return (float)sFps; }

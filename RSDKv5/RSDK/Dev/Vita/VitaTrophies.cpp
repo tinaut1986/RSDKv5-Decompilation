@@ -274,7 +274,7 @@ void OfferPlugin(int rc)
     }
     if (!Exists(kPluginSrc)) // a build without it: nothing to offer
         return;
-    char where[256];
+    char where[384];
     snprintf(where, sizeof(where), Port::Tr("INSTALL: THE GAME PUTS IT IN UR0:TAI AND UNDER *MAIN IN %s/CONFIG.TXT (A COPY OF THE FILE IS KEPT); "
                                             "THEN THE CONSOLE MUST RESTART."),
              ConfigDir()[1] == 'x' ? "UX0:TAI" : "UR0:TAI");
