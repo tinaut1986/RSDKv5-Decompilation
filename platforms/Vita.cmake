@@ -27,6 +27,7 @@ list(APPEND RETRO_FILES
     RSDKv5/RSDK/Graphics/Vita/GpuRender.cpp
     RSDKv5/RSDK/Dev/Vita/VitaPort.cpp
     RSDKv5/RSDK/Dev/Vita/VitaUi.cpp
+    RSDKv5/RSDK/Dev/Vita/VitaText.cpp
     RSDKv5/RSDK/Dev/Vita/VitaTrophies.cpp
     RSDKv5/RSDK/Dev/Vita/VitaUpdater.cpp
     RSDKv5/RSDK/Dev/Vita/Pkg/pkg.c
@@ -34,6 +35,7 @@ list(APPEND RETRO_FILES
     RSDKv5/RSDK/Dev/Vita/VitaSdlGlStubs.cpp
     RSDKv5/RSDK/Dev/CTR/UpdateManifest.cpp
     RSDKv5/RSDK/Dev/CTR/PadArt.cpp
+    RSDKv5/RSDK/Dev/CTR/PortText.cpp
     RSDKv5/RSDK/Dev/CTR/Upstream.cpp
 )
 

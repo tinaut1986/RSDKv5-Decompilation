@@ -352,3 +352,11 @@ frame skip off and read the last `perf:` line after ~10 s.
 - A fresh install has no `debug/` folder: the dev log creates it.
 
 OPTIONS > ACCEPT BUTTON (asked on r/VitaPiracy): AUTO (the default) reads the console's SCE_SYSTEM_PARAM_ID_ENTER_BUTTON, CROSS and CIRCLE force one. `Port::ApplyAccept` hands it to the game as `engine.confirmFlip` (the API's SYSTEM_CONFIRM_FLIP, as the 3DS uses for A/B): UIControl swaps confirm and back and UIButtonPrompt / HUD swap the cross and circle icons. The SELECT menu swaps the two bits in `ReadPad` (its code keeps SCE_CTRL_CROSS = accept) and draws BTN_OK / BTN_BACK swapped; the option's values are the game's own icons inline in the text (TXT_CROSS / TXT_CIRCLE).
+
+## The menu's language
+
+The SELECT menu, the loading box, the notices and the questions at boot follow the game's language (`Port::Tr`): first
+`Dev/Vita/VitaText.cpp` (the Vita's own texts), then the 3DS's table (`Dev/CTR/PortText.cpp`). Call sites keep the English
+text; a text with no row stays in English (the DEBUG tab, the achievements' names). `VitaUi.cpp` caches ASCII and Latin-1
+letters, so there is no Japanese. The game's own letters lack most accented capitals: the accent is drawn over the plain
+one. A text too wide for its place goes down a size at a time before it is cut.

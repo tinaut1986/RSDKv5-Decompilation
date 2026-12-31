@@ -1,7 +1,7 @@
 #include "RSDK/Core/RetroEngine.hpp"
 #include "RSDK/Dev/CTR/PortText.hpp"
 
-#if RETRO_PLATFORM == RETRO_3DS
+#if RETRO_PLATFORM == RETRO_3DS || RETRO_PLATFORM == RETRO_VITA
 
 #include <string.h>
 
@@ -481,7 +481,11 @@ int Port::TextLanguage()
 #else
     const int l = gameVerInfo.language;
 #endif
+#if RETRO_PLATFORM == RETRO_VITA
+    return l >= LANGUAGE_EN && l < VITA_TEXT_COLS ? l : LANGUAGE_EN;
+#else
     return l >= LANGUAGE_EN && l < COLS ? l : LANGUAGE_EN;
+#endif
 }
 
 const char *Port::LanguageName()
@@ -495,6 +499,11 @@ const char *Port::Tr(const char *english)
     const int l = TextLanguage();
     if (!english || l == LANGUAGE_EN)
         return english;
+#if RETRO_PLATFORM == RETRO_VITA
+    for (int i = 0; kVitaText[i][0]; ++i)
+        if (!strcmp(kVitaText[i][0], english))
+            return kVitaText[i][l];
+#endif
     for (unsigned i = 0; i < sizeof(kText) / sizeof(kText[0]); ++i)
         if (!strcmp(kText[i][0], english))
             return kText[i][l];
