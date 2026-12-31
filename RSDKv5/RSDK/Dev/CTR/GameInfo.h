@@ -19,6 +19,7 @@ typedef struct {
     int invincible;       // frames of invincibility left (the item box's, not the hit's)
     int speedShoes;       // frames of speed shoes left
     int hyperRing;        // the hyper ring is on
+    int superReady;       // the HUD's Super prompt (50 rings, seven emeralds): 1 its button dimmed, 2 lit (now, in the air)
     int teamCount;        // Encore: the characters the HUD shows, leader first (0 elsewhere)
     int team[5];          // their IDs (ID_SONIC 1 .. ID_RAY 16): the leader, the buddy, then the stock (up to three)
 } PortGameInfo;
@@ -71,8 +72,8 @@ void PortGame_SceneMode(const char *category);
 // An entity whose draw the port skipped (the HUD hidden while the GAME tab shows its numbers). HUD_Draw also counts the
 // Encore character swap's cooldown down (HUD->swapCooldown, one step per drawn frame); with it skipped the cooldown
 // stayed at 60 after the first swap and every further one failed. It is counted down here instead.
-// With TOP HUD on AUTO (PortGame_hudPrompts) the prompts HUD_Draw also draws stay on the top screen: the Super icon and
-// its button at 50 rings, Time Attack's replay and thumbs up, Encore's arrow over the character just swapped in.
+// With TOP HUD on AUTO (PortGame_hudPrompts) what the GAME tab does not show stays on the top screen: Time Attack's replay
+// and thumbs up, Encore's arrow over the character just swapped in. The Super icon goes to the tab with the numbers.
 void PortGame_HiddenDraw(unsigned short classID);
 extern int PortGame_hudPrompts;
 

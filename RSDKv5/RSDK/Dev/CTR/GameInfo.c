@@ -32,6 +32,17 @@ void PortGame_GetInfo(PortGameInfo *out)
             out->invincible  = p->invincibleTimer;
             out->speedShoes  = p->speedShoesTimer;
             out->hyperRing   = p->hyperRing;
+            // The HUD's own conditions (HUD_LateUpdate for the icon, HUD_Draw for its button)
+            if (globals->gameMode < MODE_TIMEATTACK && SceneInfo->timeEnabled && p->rings >= 50 && p->superState < SUPERSTATE_SUPER
+                && out->emeralds >= 0x7F) {
+                out->superReady = 1;
+                if (p->state == Player_State_Air && p->jumpAbilityState == 1
+#if MANIA_USE_PLUS
+                    && (!Player->canSuperCB || Player->canSuperCB(true))
+#endif
+                )
+                    out->superReady = 2;
+            }
 #if MANIA_USE_PLUS
             // Encore's HUD shows the characters in place of the lives: the leader, the buddy (the sidekick's entity) and
             // the stock (HUD_Draw: GET_STOCK_ID 1..3)
@@ -59,8 +70,12 @@ void PortGame_HiddenDraw(unsigned short classID)
         // The game's own draw with its numbers out of the screen: what is left is what the bottom screen does not show
         RSDK_THIS(HUD);
         const Vector2 score = self->scorePos, time = self->timePos, rings = self->ringsPos, life = self->lifePos;
+        const int32 prompt = self->actionPromptPos;
         self->scorePos.x = self->timePos.x = self->ringsPos.x = self->lifePos.x = -TO_FIXED(1024);
+        if (globals->gameMode < MODE_TIMEATTACK)
+            self->actionPromptPos = -TO_FIXED(32); // the Super icon: the GAME tab's
         HUD_Draw(); // counts the swap's cooldown down too
+        self->actionPromptPos = prompt;
         self->scorePos = score;
         self->timePos  = time;
         self->ringsPos = rings;
