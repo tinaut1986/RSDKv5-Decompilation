@@ -100,7 +100,8 @@ The bottom screen's themes (CLASSIC, OPTIONS, PAUSE, MAIN MENU) and the notice o
     circle swaps accept and back in the game's menus and this one).
   * UPDATES: version, update, betas, check at start, and the notes of what is new.
   * EXTRAS (when turned on): immortal, air jump (hold triangle), the character (Mania Mode: Sonic, Tails, Knuckles, and
-    Mighty and Ray with Plus; it changes at once in a stage) and a stage select.
+    Mighty and Ray with Plus; it changes at once in a stage), a stage select, and the monitors hidden near the goal
+    shown half transparent.
   * Four themes (OPTIONS > THEME): MAIN MENU, MANIA, PAUSE (the game's own menus, with its letters and art) and
     CLASSIC; the game's font or the system's (OPTIONS > FONT).
 * **Scaling**: SHARP (even pixels with soft edges), SMOOTH, PIXEL, and two pixel-perfect ones, one game pixel to one
