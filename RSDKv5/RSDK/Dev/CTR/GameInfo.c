@@ -166,6 +166,60 @@ void PortGame_Describe(char *out, unsigned cap)
 
 int PortGame_cameraAhead = 0;
 
+// Press Garden 2's boss (Heavy Shinobi), two faults of the game:
+// - The capsule (480 px past the boss) sets the camera's limits round itself as soon as a player is within 256 px, the boss
+//   beaten or not. Past the middle of the arena's right trunk that shuts the player between the new left limit and the
+//   trunk, which only goes when the boss is beaten, and the boss is out of reach. It waits for the boss now.
+// - A shuriken a player breaks takes two off the count of shurikens (its state goes on with the entity already cleared,
+//   so its time has run out too). The count goes below 0 (255) and the boss, which only jumps with none about, stands
+//   still until a player comes near. Counted from the entities now.
+static void BossGate_EggPrison_Update(void)
+{
+    bool32 alive = false;
+    if (HeavyShinobi && HeavyShinobi->classID) {
+        foreach_all(HeavyShinobi, boss)
+        {
+            if (boss->type == SHINOBI_MAIN)
+                alive = true;
+        }
+    }
+    if (!alive) {
+        EggPrison_Update();
+        return;
+    }
+
+    int32 boundsL[PLAYER_COUNT], boundsR[PLAYER_COUNT];
+    bool32 activeL[PLAYER_COUNT], activeR[PLAYER_COUNT];
+    for (int32 p = 0; p < PLAYER_COUNT; ++p) {
+        boundsL[p] = Zone->cameraBoundsL[p];
+        boundsR[p] = Zone->cameraBoundsR[p];
+        activeL[p] = Zone->playerBoundActiveL[p];
+        activeR[p] = Zone->playerBoundActiveR[p];
+    }
+    EggPrison_Update();
+    for (int32 p = 0; p < PLAYER_COUNT; ++p) {
+        Zone->cameraBoundsL[p]      = boundsL[p];
+        Zone->cameraBoundsR[p]      = boundsR[p];
+        Zone->playerBoundActiveL[p] = activeL[p];
+        Zone->playerBoundActiveR[p] = activeR[p];
+    }
+}
+
+static void HeavyShinobiFixes(void)
+{
+    if (!HeavyShinobi || !HeavyShinobi->classID)
+        return;
+    if (EggPrison && EggPrison->classID)
+        Port_SetUpdate(EggPrison->classID, BossGate_EggPrison_Update);
+    uint8 count = 0;
+    foreach_all(HeavyShinobi, shuriken)
+    {
+        if (shuriken->state == HeavyShinobi_StateAsteron_Thrown || shuriken->state == HeavyShinobi_StateAsteron_Explode)
+            ++count;
+    }
+    HeavyShinobi->activeShurikens = count;
+}
+
 // OPTIONS > CAMERA, AHEAD: each camera that follows a player looks ahead of him, by Camera.lookPos.x, which the game
 // adds to the screen's position (Camera_SetCameraBounds) before clamping it to the stage's bounds and uses for nothing
 // else. The look-ahead grows with the player's speed on the ground once he has kept a speed over kFrom for kHold
@@ -578,6 +632,7 @@ void PortGame_Tick(void)
         Port_SetDraw(PaperRoller->classID, Fast_PaperRoller_Draw);
 #endif
     MedalAchievements();
+    HeavyShinobiFixes();
     CameraAhead();
 #if MANIA_USE_PLUS
     if (UFO_HUD && UFO_HUD->classID)
