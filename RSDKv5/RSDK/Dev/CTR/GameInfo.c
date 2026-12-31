@@ -270,6 +270,35 @@ static void WeatherMobileFix(void)
     }
 }
 
+// EXTRAS > HIDDEN MONITORS: some acts hide item boxes near the goal, out of sight until the falling signpost lands on them
+// (SignPost_State_Falling). Drawn half transparent, as the game's own editor does. Only the drawing changes.
+int PortGame_hiddenBoxes = 0;
+static void Port_ItemBox_Draw(void)
+{
+    RSDK_THIS(ItemBox);
+    if (!self->hidden) {
+        ItemBox_Draw();
+        return;
+    }
+    const int32 inkEffect = self->inkEffect, alpha = self->alpha, drawFX = self->drawFX;
+    Vector2 contentsPos = self->position;
+    contentsPos.y += self->direction == FLIP_NONE ? -TO_FIXED(3) : TO_FIXED(3);
+    self->inkEffect = INK_ALPHA;
+    self->alpha     = 0x80;
+    self->drawFX    = FX_FLIP;
+    RSDK.DrawSprite(&self->boxAnimator, NULL, false);
+    RSDK.DrawSprite(&self->contentsAnimator, &contentsPos, false);
+    self->inkEffect = inkEffect;
+    self->alpha     = alpha;
+    self->drawFX    = drawFX;
+}
+
+static void HiddenBoxes(void)
+{
+    if (ItemBox && ItemBox->classID) // (not in a netplay match: one console's option)
+        Port_SetDraw(ItemBox->classID, PortGame_hiddenBoxes && !PortGame_netMatch ? Port_ItemBox_Draw : ItemBox_Draw);
+}
+
 // OPTIONS > CAMERA, AHEAD: each camera that follows a player looks ahead of him, by Camera.lookPos.x, which the game
 // adds to the screen's position (Camera_SetCameraBounds) before clamping it to the stage's bounds and uses for nothing
 // else. The look-ahead grows with the player's speed on the ground once he has kept a speed over kFrom for kHold
@@ -684,6 +713,7 @@ void PortGame_Tick(void)
     MedalAchievements();
     HeavyShinobiFixes();
     WeatherMobileFix();
+    HiddenBoxes();
     CameraAhead();
 #if MANIA_USE_PLUS
     if (UFO_HUD && UFO_HUD->classID)

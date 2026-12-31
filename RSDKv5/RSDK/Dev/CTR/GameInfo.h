@@ -41,6 +41,9 @@ int Port_HasSecondPad(void);
 // EXTRAS > SPECIAL SPEED: the Special Stages' speed key (Sonic Mania Plus) works without the game's Debug Mode.
 extern int PortGame_ssSpeed;
 
+// EXTRAS > HIDDEN MONITORS: the item boxes the goal's signpost uncovers are drawn half transparent where they wait.
+extern int PortGame_hiddenBoxes;
+
 // EXTRAS > CHARACTER: called every frame with the character asked for (ID_SONIC 1 .. ID_RAY 16; 0: the game's own
 // choice, nothing done). Mania Mode only (not Encore, Time Attack or Competition, which have their own rules about
 // characters). Out of a stage it is written into globals->playerID, so the next stage starts with it; in a stage player

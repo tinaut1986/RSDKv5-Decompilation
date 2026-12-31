@@ -3576,23 +3576,24 @@ static int PickInput(u32 held, u32 down, const touchPosition &t)
 
 // ---------------------------------------------------------------- EXTRAS tab
 
-// OPTIONS > EXTRAS on: IMMORTAL, AIR JUMP and SPECIAL SPEED (switches), CHARACTER (a choice; all saved while EXTRAS is on) and STAGES,
+// OPTIONS > EXTRAS on: IMMORTAL, AIR JUMP, SPECIAL SPEED and HIDDEN MONITORS (switches), CHARACTER (a choice; all saved while EXTRAS is on) and STAGES,
 // which opens the list above over this tab. The cells are the OPTIONS tab's; under them, what the last one touched does.
-enum { EXT_IMMORTAL, EXT_AIRJUMP, EXT_CHARACTER, EXT_STAGES, EXT_SPEED, EXT_COUNT };
-static const char *const kExtName[EXT_COUNT] = { "IMMORTAL", "AIR JUMP", "CHARACTER", "STAGES", "SPECIAL SPEED" };
+enum { EXT_IMMORTAL, EXT_AIRJUMP, EXT_CHARACTER, EXT_STAGES, EXT_SPEED, EXT_HIDDEN, EXT_COUNT };
+static const char *const kExtName[EXT_COUNT] = { "IMMORTAL", "AIR JUMP", "CHARACTER", "STAGES", "SPECIAL SPEED", "HIDDEN MONITORS" };
 static const char *const kExtHelp[EXT_COUNT] = {
     "ENEMIES AND SPIKES DO NOT HURT, AND THERE IS NO DROWNING OR CRUSHING. PITS STILL KILL",
     "HOLD Y IN THE AIR TO KEEP RISING",
     "MANIA MODE: PLAYER 1 BECOMES THIS CHARACTER AT ONCE IN A STAGE, OR FROM THE NEXT STAGE ON. DEFAULT: THE SAVE'S OWN",
     "GO STRAIGHT TO ANY STAGE OF THE GAME",
     "SPECIAL STAGES: EACH PRESS OF X RAISES THE SPEED ONE LEVEL. ONLY WITH PLUS",
+    "SHOWS THE MONITORS HIDDEN NEAR THE GOAL. THE FALLING SIGNPOST STILL HAS TO HIT THEM",
 };
 static const char *const kCharName[Port::CHAR_COUNT] = { "DEFAULT", "SONIC", "TAILS", "KNUCKLES", "MIGHTY", "RAY" };
 // EXTRAS > CHARACTER's choices: Mighty and Ray with Plus only
 static int CharCount() { return Port::plus ? Port::CHAR_COUNT : Port::CHAR_MIGHTY; }
 static const char *ExtValue(int i, bool *on)
 {
-    *on = i == EXT_IMMORTAL ? Port::immortal : i == EXT_AIRJUMP ? Port::airJump : i == EXT_SPEED ? Port::ssSpeed : i == EXT_CHARACTER ? Port::character != Port::CHAR_DEFAULT : false;
+    *on = i == EXT_IMMORTAL ? Port::immortal : i == EXT_AIRJUMP ? Port::airJump : i == EXT_SPEED ? Port::ssSpeed : i == EXT_HIDDEN ? Port::hiddenBoxes : i == EXT_CHARACTER ? Port::character != Port::CHAR_DEFAULT : false;
     return i == EXT_STAGES ? "OPEN" : i == EXT_CHARACTER ? kCharName[Port::character] : *on ? "ON" : "OFF";
 }
 static int sLastExt = -1;
@@ -3635,6 +3636,7 @@ static void ExtrasTap(int i)
         case EXT_IMMORTAL: Port::immortal = !Port::immortal; break;
         case EXT_AIRJUMP: Port::airJump = !Port::airJump; break;
         case EXT_SPEED: Port::ssSpeed = !Port::ssSpeed; break;
+        case EXT_HIDDEN: Port::hiddenBoxes = !Port::hiddenBoxes; break;
         case EXT_CHARACTER: Port::character = (Port::character + 1) % CharCount(); break;
         case EXT_STAGES:
             sPick       = 1;

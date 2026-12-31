@@ -1658,7 +1658,7 @@ int32 RowCount(int32 tab)
         case TAB_OPTIONS: return 12;
         case TAB_UPDATES: return 4;
         case TAB_ACH: return AchCount();
-        case TAB_EXTRAS: return 5;
+        case TAB_EXTRAS: return 6;
         case TAB_DEBUG: return 4;
         default: return 0;
     }
@@ -2007,6 +2007,11 @@ void RowText(int32 tab, int32 row, CellText *t)
                     onOff(Port::ssSpeed);
                     t->help = "Special Stages: each press of triangle raises the speed one level. Only with Plus.";
                     break;
+                case 5:
+                    t->name = "HIDDEN MONITORS";
+                    onOff(Port::hiddenBoxes);
+                    t->help = "Shows the monitors hidden near the goal. The falling signpost still has to hit them.";
+                    break;
             }
             break;
         case TAB_UPDATES: {
@@ -2128,6 +2133,7 @@ void ActivateRow(int32 tab, int32 row)
                 case 0: Port::immortal = !Port::immortal; break;
                 case 1: Port::airJump = !Port::airJump; break;
                 case 4: Port::ssSpeed = !Port::ssSpeed; break;
+                case 5: Port::hiddenBoxes = !Port::hiddenBoxes; break;
                 case 2: Port::character = (Port::character + 1) % CharCount(); break;
                 case 3:
                     if (sceneInfo.listData && sceneInfo.categoryCount) {
