@@ -283,6 +283,22 @@ void ReadSpawn()
     VitaDev::Log("spawn %s: not in this scene", name);
 }
 
+// debug/look.txt: "x y", a place of the stage in pixels: the camera leaves the player and stays there until the next load
+void ReadLook()
+{
+    char path[0x100];
+    DataPath(path, sizeof(path), "debug/look.txt");
+    FILE *f = fopen(path, "r");
+    if (!f)
+        return;
+    int32 x = 0, y = 0;
+    const int32 got = fscanf(f, "%d %d", &x, &y);
+    fclose(f);
+    remove(path);
+    if (got == 2 && sceneInfo.state == ENGINESTATE_REGULAR)
+        PortGame_LookAt(x << 16, y << 16);
+}
+
 // debug/char.txt: EXTRAS > CHARACTER's value (0 default, 1 Sonic .. 5 Ray), EXTRAS turned on with it; not saved
 void ReadCharacter()
 {
@@ -376,7 +392,7 @@ static volatile bool sFilesSeen, sNetSeen;
 
 static int WatchFiles(SceSize, void *)
 {
-    static const char *const names[] = { "gpu.txt", "scene.txt", "ach.txt", "char.txt", "spawn.txt", "cmds.req", "shot.req" };
+    static const char *const names[] = { "gpu.txt", "scene.txt", "ach.txt", "char.txt", "spawn.txt", "look.txt", "cmds.req", "shot.req" };
     char path[0x100], name[0x40];
     while (true) {
         SceIoStat stat;
@@ -494,6 +510,7 @@ bool VitaDev::Poll()
     ReadAchievement();
     ReadCharacter();
     ReadSpawn();
+    ReadLook();
     char path[0x100];
     // debug/cmds.req: the next recorded frame's command list to debug/cmds.txt
     DataPath(path, sizeof(path), "debug/cmds.req");

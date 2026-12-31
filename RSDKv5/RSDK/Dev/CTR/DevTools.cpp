@@ -148,6 +148,7 @@ static UfoSetupStatics *UfoSetup()
     return NULL;
 }
 static int32 sGotoX, sGotoY;
+static bool sGotoLook; // SITE LOOK: the camera alone
 // SITE HIDE <ObjectName>: one class not drawn (to see what it covers); SITE HIDE alone shows it again. Not saved.
 static uint32 sHideHash[4];
 static volatile bool sHideSet;
@@ -1145,9 +1146,10 @@ static void HandleSession(int ctrl)
                 DevTools::swVblankWait = path && atoi(path) != 0;
                 Reply(s, "200 vblank wait %d", (int)DevTools::swVblankWait);
             }
-            else if (!strcmp(sub, "GOTO") && path) {
+            else if ((!strcmp(sub, "GOTO") || !strcmp(sub, "LOOK")) && path) {
                 // SITE GOTO <ObjectName> [dx [n]]: moves the player (slot 0) next to the n-th entity of that class (0 by default; dx
                 // pixels to its left, 160 by default), e.g. GOTO DDWrecker for Green Hill 1's boss. Next frame.
+                // SITE LOOK, the same arguments: the camera alone goes there and stays until the stage is loaded again.
                 char name[48];
                 int dx = 160, nth = 0;
                 if (!path || sscanf(path, "%47s %d %d", name, &dx, &nth) < 1)
@@ -1165,6 +1167,7 @@ static void HandleSession(int ctrl)
                 if (found >= 0) {
                     sGotoX = objectEntityList[found].position.x - (dx << 16);
                     sGotoY = objectEntityList[found].position.y - (32 << 16);
+                    sGotoLook = !strcmp(sub, "LOOK");
                     sGoto  = true;
                     Reply(s, "200 entity %d at %ld %ld", found, (long)(objectEntityList[found].position.x >> 16), (long)(objectEntityList[found].position.y >> 16));
                 }
@@ -2295,9 +2298,14 @@ bool DevTools::FrameEnd()
     }
     if (sGoto) {
         sGoto = false;
-        objectEntityList[0].position.x = sGotoX;
-        objectEntityList[0].position.y = sGotoY;
-        objectEntityList[0].velocity.x = objectEntityList[0].velocity.y = 0;
+        if (sGotoLook) {
+            PortGame_LookAt(sGotoX, sGotoY);
+        }
+        else {
+            objectEntityList[0].position.x = sGotoX;
+            objectEntityList[0].position.y = sGotoY;
+            objectEntityList[0].velocity.x = objectEntityList[0].velocity.y = 0;
+        }
     }
     if (sPendingScene >= 0) {
         Port::LoadScene(sPendingCategory, sPendingScene);
