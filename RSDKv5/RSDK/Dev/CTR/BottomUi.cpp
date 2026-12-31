@@ -1065,7 +1065,9 @@ enum ArtId {
     ART_STOCK = ART_LIFE + 5, // Encore's stock letters (HUD.bin animation 12), the same order; absent from data without Plus
     ART_RING = ART_STOCK + 5,
     ART_ITEM, // the item boxes' contents icons, by ITEMBOX_* (ItemBox.bin animation 2)
-    ART_COUNT = ART_ITEM + ITEM_TYPES,
+    ART_SUPER = ART_ITEM + ITEM_TYPES, // the Super icon and its button (SuperButtons.bin: animation 0; the Switch's X)
+    ART_SUPER_KEY,
+    ART_COUNT,
 };
 enum { ART_W = 256, ART_H = 128 };
 struct ArtFrame {
@@ -1119,6 +1121,8 @@ static bool LoadArt(const uint16 *pal = NULL)
     src[ART_RING] = { "Global/Ring.bin", 0, 0 };
     for (int i = 0; i < ITEM_TYPES; ++i)
         src[ART_ITEM + i] = { "Global/ItemBox.bin", 2, i };
+    src[ART_SUPER]     = { "Global/SuperButtons.bin", 0, 0 };
+    src[ART_SUPER_KEY] = { "Global/SuperButtons.bin", 4, 3 };
     const SpriteFrame *frames[ART_COUNT];
     for (int i = 0; i < ART_COUNT; ++i)
         if (!(frames[i] = FindFrame(src[i].file, src[i].anim, src[i].frame)) && i < ART_ITEM && (i < ART_STOCK || i >= ART_RING))
@@ -1664,11 +1668,12 @@ static float GameText(const char *s, float x, float cy, int set, u32 col, u32 al
 void BottomUi::LoadArtAtBoot()
 {
     // Once the game config (and with it the global palette rows the HUD uses) is loaded and before the first scene:
-    // the three sprite files, kept for the whole game (global scope; the stages that load them get the same entry),
+    // the four sprite files, kept for the whole game (global scope; the stages that load them get the same entry),
     // so the GAME tab has the game's art on the title screen and in the menus too. A few hundred KB of the STG pool.
     LoadSpriteAnimation("Global/HUD.bin", SCOPE_GLOBAL);
     LoadSpriteAnimation("Global/Ring.bin", SCOPE_GLOBAL);
     LoadSpriteAnimation("Global/ItemBox.bin", SCOPE_GLOBAL);
+    LoadSpriteAnimation("Global/SuperButtons.bin", SCOPE_GLOBAL);
     LoadArt(globalPalette[0]); // no scene has set the palette yet: the game config's global rows, where the HUD's are
     LoadEmeraldArt();
     LoadSpinnerArt();
@@ -1771,6 +1776,9 @@ static void ExpireItems(const PortGameInfo &gi)
             ItemRemove(i);
     }
 }
+
+// The game's Super prompt, here while the top screen's HUD is hidden (TOP HUD on AUTO or HIDDEN): 0 no, 1 dimmed, 2 lit
+static int SuperShown(const PortGameInfo &gi) { return Port::hud != 0 && !NetPlay::Playing() ? gi.superReady : 0; }
 
 static bool Flash() { return (svcGetSystemTick() / (SYSCLOCK_ARM11 * 8 / 60)) & 1; } // the HUD's 8-frame blink
 
@@ -1973,8 +1981,18 @@ static void DrawGameTab()
     // The item boxes picked (PollItems), their icons in a row at twice their size
     ExpireItems(gi);
     if (sArtReady) {
+        // The Super prompt at the right end, as on the top screen: the button (half seen until it does something), the icon
+        const int super = SuperShown(gi);
+        if (super && sArt[ART_SUPER].w > 0 && sArt[ART_SUPER_KEY].w > 0) {
+            const ArtFrame &icon = sArt[ART_SUPER], &key = sArt[ART_SUPER_KEY];
+            const float ix = W - 8 - icon.w * ART_SCALE, kx = ix - 4 - key.w * ART_SCALE, iy = y - 2; // (the button is taller: whole on the screen)
+            C2D_ImageTint half;
+            C2D_AlphaImageTint(&half, 0.5f);
+            C2D_DrawImageAt(icon.img, ix, iy, 0.33f, NULL, ART_SCALE, ART_SCALE);
+            C2D_DrawImageAt(key.img, kx, iy + (icon.h - key.h) * ART_SCALE / 2.0f, 0.33f, super == 2 ? NULL : &half, ART_SCALE, ART_SCALE);
+        }
         float x = 10;
-        for (int i = 0; i < sItemCount; ++i) {
+        for (int i = super && sItemCount > 6 ? sItemCount - 6 : 0; i < sItemCount; ++i) { // (room for six beside it)
             const ArtFrame &a = sArt[ART_ITEM + sItems[i].type];
             if (!a.w)
                 continue;
@@ -5599,7 +5617,7 @@ static u32 ShownKey()
         PortGame_GetInfo(&gi);
         ExpireItems(gi);
         add(sceneInfo.activeCategory), add(sceneInfo.listPos), add(gi.gameMode), add(gi.character), add(gi.sidekick), add(gi.saveSlot);
-        add(gi.playerValid), add(gi.rings), add(gi.score), add(gi.lives), add(gi.emeralds), add(gi.teamCount);
+        add(gi.playerValid), add(gi.rings), add(gi.score), add(gi.lives), add(gi.emeralds), add(gi.teamCount), add(SuperShown(gi));
         for (int i = 0; i < gi.teamCount; ++i) add(gi.team[i]);
         for (int i = 0; i < sItemCount; ++i) add(sItems[i].type);
         add(sItemCount), add(LoadArt()), add(sEmeraldReady);
