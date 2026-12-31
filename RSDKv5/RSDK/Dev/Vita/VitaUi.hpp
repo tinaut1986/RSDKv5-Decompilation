@@ -50,6 +50,9 @@ void LoadItem(int i, int n);
 void LoadDetail(const char *file);
 void LoadEnd();
 
+// The console's Japanese font (opened at the first call, a couple of MB): the port's text can be in Japanese.
+bool HasJapanese();
+
 // A question in a box of its own loop (cross: the first button, circle: the second). 1 / 0; -1 without the GPU.
 // `no` NULL: a notice with one button (cross); `lines` may be NULL with lineCount 0.
 int Ask(const char *title, const char *const *lines, int lineCount, const char *yes, const char *no);

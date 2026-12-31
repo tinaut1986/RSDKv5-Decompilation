@@ -1,5 +1,8 @@
 #include "RSDK/Core/RetroEngine.hpp"
 #include "RSDK/Dev/CTR/PortText.hpp"
+#if RETRO_PLATFORM == RETRO_VITA
+#include "RSDK/Dev/Vita/VitaUi.hpp"
+#endif
 
 #if RETRO_PLATFORM == RETRO_3DS || RETRO_PLATFORM == RETRO_VITA
 
@@ -482,10 +485,10 @@ int Port::TextLanguage()
     const int l = gameVerInfo.language;
 #endif
 #if RETRO_PLATFORM == RETRO_VITA
-    return l >= LANGUAGE_EN && l < VITA_TEXT_COLS ? l : LANGUAGE_EN;
-#else
-    return l >= LANGUAGE_EN && l < COLS ? l : LANGUAGE_EN;
+    if (l == LANGUAGE_JP && !VitaUi::HasJapanese())
+        return LANGUAGE_EN;
 #endif
+    return l >= LANGUAGE_EN && l < COLS ? l : LANGUAGE_EN;
 }
 
 const char *Port::LanguageName()

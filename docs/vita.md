@@ -358,5 +358,7 @@ OPTIONS > ACCEPT BUTTON (asked on r/VitaPiracy): AUTO (the default) reads the co
 The SELECT menu, the loading box, the notices and the questions at boot follow the game's language (`Port::Tr`): first
 `Dev/Vita/VitaText.cpp` (the Vita's own texts), then the 3DS's table (`Dev/CTR/PortText.cpp`). Call sites keep the English
 text; a text with no row stays in English (the DEBUG tab, the achievements' names). `VitaUi.cpp` caches ASCII and Latin-1
-letters, so there is no Japanese. The game's own letters lack most accented capitals: the accent is drawn over the plain
+letters at boot. Any other character (Japanese) comes from the console's Japanese font (ScePvf), opened the first time the
+language needs it and read from its file, and is rendered once a size; it is that font with FONT: GAME too. If the font does
+not open the menu stays in English. Japanese lines break between characters (`CanBreak`). The game's own letters lack most accented capitals: the accent is drawn over the plain
 one. A text too wide for its place goes down a size at a time before it is cut.

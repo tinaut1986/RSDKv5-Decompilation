@@ -105,7 +105,7 @@ The bottom screen's themes (CLASSIC, OPTIONS, PAUSE, MAIN MENU) and the notice o
   * Four themes (OPTIONS > THEME): MAIN MENU, MANIA, PAUSE (the game's own menus, with its letters and art) and
     CLASSIC; the game's font or the system's (OPTIONS > FONT).
 * The menu, the loading box and the notices follow the language chosen in the game (English, French, Italian, German,
-  Spanish; English in the others).
+  Spanish, Japanese; English in the others).
 * **Scaling**: SHARP (even pixels with soft edges), SMOOTH, PIXEL, and two pixel-perfect ones, one game pixel to one
   screen pixel at 960x544 or two at 480x272 (x2), which fill the screen in the stages and show more around the player.
   Menus stay 424x240.
