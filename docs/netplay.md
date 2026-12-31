@@ -14,7 +14,10 @@ The ONLINE tab (the 3DS's bottom screen, the PS Vita's SELECT menu) links two co
 
 **State (2026-12-28):** played between a New 3DS, an Old 2DS and a PS Vita on one home network: versus over Wi-Fi in the 12 zones, co-op,
 short matches by room code, and a minute over LOCAL WIRELESS between the two 3DS consoles, with no resyncs. Between two networks (a 5G
-phone line and a home router) only with a New 3DS and an emulator on a PC. **Not tried:** two consoles on two networks, the bosses,
+phone line and a home router): a New 3DS with an emulator on a PC and, on 2026-12-31, a PS Vita on the phone's hotspot with an Old 2DS at
+home (v0.5.20): linked straight by room code every time (5 tries), a versus match and three minutes of co-op in Studiopolis 2 with no resyncs, ping
+70-150 ms, a delay of 7-11 passes. Earlier that day the phone's data line went silent for up to 35 s at a time (the PC saw it too, with no
+match on) and the link was lost after 30 s without a packet (`LOST_MS`). Studiopolis 2 was played online up to its boss (one home network). **Not tried:** the other bosses,
 closing the lid in a match, a long LOCAL WIRELESS match. TURN has only run on a PC.
 
 ## How it works
