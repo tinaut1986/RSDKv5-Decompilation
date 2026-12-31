@@ -2087,6 +2087,8 @@ static void ExplainVideos()
 {
     static char status[96], fmt[96];
     const int n = VideoFiles::Converted(), all = VideoFiles::Count();
+    if (n < 0)
+        return;
     snprintf(fmt, sizeof(fmt), "%s", Tr("%d OF %d VIDEOS ARE CONVERTED FOR THE 3DS."));
     snprintf(status, sizeof(status), fmt, n, all);
     const char *lines[] = { status, Tr("THE OTHERS PLAY AT A FEW FRAMES A SECOND. CONVERT THEM ON A PC WITH TOOLS/CONVERT-VIDEOS.PY AND COPY "
@@ -2152,8 +2154,11 @@ static void OptValue(int i, char *o, unsigned cap, u32 *col)
             break;
         case OPT_VIDEOS: { // converted / all (VideoFiles.cpp)
             const int n = VideoFiles::Converted(), all = VideoFiles::Count();
-            snprintf(o, cap, "%d/%d", n, all);
-            *col = n == all ? good : warn;
+            if (n < 0) // being counted
+                snprintf(o, cap, "-/%d", all);
+            else
+                snprintf(o, cap, "%d/%d", n, all);
+            *col = n < 0 ? dim : n == all ? good : warn;
             break;
         }
         default: // OPT_PLUS: a change counts from the next start, until then in the warning colour
