@@ -1,6 +1,7 @@
 #include "RSDK/Core/RetroEngine.hpp"
 #include "RSDK/Dev/Vita/VitaTrophies.hpp"
 #include "RSDK/Dev/Vita/VitaPort.hpp"
+#include "RSDK/Dev/CTR/PortText.hpp"
 #include "RSDK/Dev/Vita/VitaUi.hpp"
 #include "RSDK/Dev/CTR/DevTools.hpp"
 #include "RSDK/Graphics/Vita/VitaGxm.hpp"
@@ -273,9 +274,9 @@ void OfferPlugin(int rc)
     }
     if (!Exists(kPluginSrc)) // a build without it: nothing to offer
         return;
-    char where[160];
-    snprintf(where, sizeof(where), "INSTALL: THE GAME PUTS IT IN UR0:TAI AND UNDER *MAIN IN %s/CONFIG.TXT (A COPY OF THE FILE IS KEPT); "
-                                   "THEN THE CONSOLE MUST RESTART.",
+    char where[256];
+    snprintf(where, sizeof(where), Port::Tr("INSTALL: THE GAME PUTS IT IN UR0:TAI AND UNDER *MAIN IN %s/CONFIG.TXT (A COPY OF THE FILE IS KEPT); "
+                                            "THEN THE CONSOLE MUST RESTART."),
              ConfigDir()[1] == 'x' ? "UX0:TAI" : "UR0:TAI");
     const char *lines[] = { "THE ACHIEVEMENTS CAN BE VITA TROPHIES WITH RINNEGATAMANTE'S NOTRPDRM PLUGIN (FIRMWARE 3.60 TO 3.68).", where,
                             "NOT NOW: THEY STAY IN SELECT > ACHIEVEMENTS. THIS IS NOT ASKED AGAIN." };
@@ -288,8 +289,8 @@ void OfferPlugin(int rc)
         return;
     const char *failed = InstallPlugin();
     if (failed) {
-        char line[96];
-        snprintf(line, sizeof(line), "THE PLUGIN COULD NOT BE INSTALLED (%s).", failed);
+        char line[192];
+        snprintf(line, sizeof(line), Port::Tr("THE PLUGIN COULD NOT BE INSTALLED (%s)."), Port::Tr(failed));
         const char *note[] = { line, "THE TAI CONFIG WAS NOT CHANGED." };
         VitaUi::Ask("TROPHIES", note, 2, "OK", NULL);
         return;

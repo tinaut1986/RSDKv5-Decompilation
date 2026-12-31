@@ -8,6 +8,7 @@
 #include "RSDK/Graphics/Vita/VitaGxm.hpp"
 #include "RSDK/Graphics/Vita/VitaDev.hpp"
 #include "RSDK/Dev/CTR/Updater.hpp"
+#include "RSDK/Dev/CTR/PortText.hpp"
 #include "VitaVersion.h" // PORT_VERSION_LABEL (platforms/Vita.cmake)
 
 #if RETRO_PLATFORM == RETRO_VITA
@@ -300,7 +301,47 @@ struct FontSpec {
 };
 const FontSpec kFontSpec[F_COUNT] = { { 9, false }, { 11, false }, { 11, true }, { 14, true }, { 20, true }, { 30, true }, { 34, true }, { 15, false } };
 
-enum { GLYPH_FIRST = 32, GLYPH_COUNT = 95 };
+// The glyphs cached: ASCII, then Latin-1's signs and accented letters (the port's texts in other languages, UTF-8)
+enum { GLYPH_FIRST = 32, GLYPH_ASCII = 95, GLYPH_LATIN = 0xA1, GLYPH_COUNT = GLYPH_ASCII + 0x100 - GLYPH_LATIN };
+inline uint32 GlyphCode(int32 i) { return i < GLYPH_ASCII ? GLYPH_FIRST + i : GLYPH_LATIN + i - GLYPH_ASCII; }
+inline int32 GlyphSlot(uint32 c) // -1: not one of them
+{
+    return c >= GLYPH_FIRST && c < GLYPH_FIRST + GLYPH_ASCII ? c - GLYPH_FIRST : c >= GLYPH_LATIN && c <= 0xFF ? c - GLYPH_LATIN + GLYPH_ASCII : -1;
+}
+
+// An accented letter's plain one (itself for the rest), and its accent
+enum Accent { ACC_NONE, ACC_GRAVE, ACC_ACUTE, ACC_CIRCUMFLEX, ACC_TILDE, ACC_DIAERESIS, ACC_CEDILLA };
+uint32 BaseLetter(uint32 c, Accent *accent = NULL)
+{
+    static const char kBase[]   = "AAAAAAACEEEEIIIIDNOOOOOxOUUUUYPsaaaaaaaceeeeiiiidnooooo/ouuuuypy"; // from 0xC0
+    static const char kAccent[] = "12345..612351235.412345..12352..12345..612351235.412345..12352.5";
+    if (accent)
+        *accent = c >= 0xC0 && c <= 0xFF && kAccent[c - 0xC0] != '.' ? (Accent)(kAccent[c - 0xC0] - '0') : ACC_NONE;
+    return c == 0xA1 ? '!' : c == 0xBF ? '?' : c >= 0xC0 && c <= 0xFF ? (uint32)(uint8)kBase[c - 0xC0] : c;
+}
+
+// The character at s (UTF-8, Latin-1's range; '?' for the rest; a no-break space is a space, which Wrapped does not break
+// at) and its bytes
+uint32 CharAt(const char *s, int32 *bytes)
+{
+    const uint8 *u = (const uint8 *)s;
+    *bytes         = 1;
+    if (u[0] < 0x80)
+        return u[0];
+    while ((u[*bytes] & 0xC0) == 0x80) ++*bytes;
+    if (u[0] == 0xC2 && u[1] == 0xA0)
+        return ' ';
+    return *bytes == 2 && (u[0] == 0xC2 || u[0] == 0xC3) ? (uint32)(((u[0] & 3) << 6) | (u[1] & 0x3F)) : '?';
+}
+inline bool CharStart(char c) { return ((uint8)c & 0xC0) != 0x80; }
+
+// `s` in capitals (UTF-8: the accented letters too)
+void Upper(char *s)
+{
+    for (uint8 *p = (uint8 *)s; *p; ++p)
+        *p = p > (uint8 *)s && p[-1] == 0xC3 && *p >= 0xA0 && *p != 0xB7 && *p != 0xBF ? *p - 0x20 : *p < 0x80 ? (uint8)toupper(*p) : *p;
+}
+
 struct Glyph {
     int16 w, h;     // the bitmap
     int16 left, top; // from the pen: the bitmap's left edge, its top above the baseline
@@ -324,7 +365,8 @@ void StencilFont(FontCache &f, float cap, bool bold)
     const int k = cap / 7 < 1.5f ? 1 : (int)(cap / 7 + 0.5f);
     f.cap       = (int16)(7 * k);
     for (int i = 0; i < GLYPH_COUNT; ++i) {
-        const uint8 *src = devTextStencil + (GLYPH_FIRST + i) * 0x40;
+        const uint32 code = BaseLetter(GlyphCode(i)); // (no accents here)
+        const uint8 *src  = devTextStencil + (code < 128 ? code : '?') * 0x40;
         int l = 8, r = -1;
         for (int y = 0; y < 8; ++y)
             for (int x = 0; x < 8; ++x)
@@ -398,7 +440,9 @@ void InitFonts()
         for (int i = 0; i < GLYPH_COUNT; ++i) {
             Glyph &g = fc.g[i];
             memset(&g, 0, sizeof(g));
-            const ScePvfCharCode code = (ScePvfCharCode)(GLYPH_FIRST + i);
+            const ScePvfCharCode code = (ScePvfCharCode)GlyphCode(i);
+            if (code > 0x7F && code < 0xC0 && code != 0xA1 && code != 0xBF)
+                continue; // signs no text has
             if (scePvfGetCharInfo(h, code, &ci) < 0)
                 continue;
             g.adv = (int16)((ci.glyphMetrics.horizontalAdvance64 + 32) >> 6);
@@ -445,10 +489,12 @@ void InitFonts()
         scePvfDoneLib(lib);
 }
 
-inline const Glyph &GlyphOf(int font, char c)
+inline const Glyph &GlyphOf(int font, uint32 c)
 {
-    const unsigned char u = (unsigned char)c;
-    return sFont[font].g[(u >= GLYPH_FIRST && u < GLYPH_FIRST + GLYPH_COUNT ? u : '?') - GLYPH_FIRST];
+    int32 slot = GlyphSlot(c);
+    if (slot >= GLYPH_ASCII && !sFont[font].g[slot].adv) // the font lacks it: its plain letter
+        slot = GlyphSlot(BaseLetter(c));
+    return sFont[font].g[slot < 0 ? '?' - GLYPH_FIRST : slot];
 }
 
 // ---- text: the game's own letters (OPTIONS > FONT), copied out of its sprite sheets at boot (LoadArtAtBoot): the small
@@ -471,8 +517,9 @@ struct GameRef {
     const GameGlyph *g;
     int32 s, gap;
     bool space;
+    Accent accent; // drawn over (or under) the plain letter: the set has no such letter
 };
-GameRef GameGlyphOf(int font, char c)
+GameRef GameGlyphOf(int font, uint32 c)
 {
     int set = GS_SMALLFONT;
     int32 s = 1;
@@ -485,22 +532,30 @@ GameRef GameGlyphOf(int font, char c)
         case F_INFO: s = 2; break;                    // THEME MANIA's info label
         default: break;
     }
-    unsigned char u = (unsigned char)c;
     if (set != GS_SMALLFONT)
-        u = (unsigned char)toupper(u);
-    if (u < GLYPH_FIRST || u >= GLYPH_FIRST + GLYPH_COUNT)
-        u = '?';
-    while (!sGame[set][u - GLYPH_FIRST].has && set != GS_SMALLFONT) {
+        c = c < 0x80 ? (uint32)toupper(c) : c >= 0xE0 && c != 0xF7 && c != 0xFF ? c - 0x20 : c;
+    Accent accent = ACC_NONE;
+    if (GlyphSlot(c) < 0)
+        c = '?';
+    else if (c > 0x7F && !sGame[set][GlyphSlot(c)].has && !((c == 0xA1 || c == 0xBF) && sGame[GS_SMALLFONT][GlyphSlot(c)].has)) {
+        c = BaseLetter(c, &accent);
+        if (set != GS_SMALLFONT)
+            c = (uint32)toupper(c); // (the sharp s)
+    }
+    int32 slot = GlyphSlot(c);
+    if (slot < 0)
+        slot = '?' - GLYPH_FIRST;
+    while (!sGame[set][slot].has && set != GS_SMALLFONT) {
         // the medium capitals lack the digits: the small ones twice as large; the small capitals lack some signs
         if (set == GS_MEDIUM || set == GS_SLIM)
             set = GS_LETTERS, s *= 2;
         else
             set = GS_SMALLFONT;
     }
-    const GameGlyph *g = &sGame[set][u - GLYPH_FIRST];
+    const GameGlyph *g = &sGame[set][slot];
     if (!g->has)
         g = &sGame[GS_SMALLFONT]['?' - GLYPH_FIRST];
-    return { g, s, set == GS_MEDIUM ? -1 : 0, u == ' ' };
+    return { g, s, set == GS_MEDIUM ? -1 : 0, c == ' ', accent };
 }
 // A space 4 pixels wide at every size (the capitals' own are wider than their letters)
 int32 GameAdv(const GameRef &r) { return r.g->pix && !r.space ? (r.g->w + r.gap) * r.s : 4 * r.s; }
@@ -510,18 +565,48 @@ int32 GameAdv(const GameRef &r) { return r.g->pix && !r.space ? (r.g->w + r.gap)
 #define TXT_CROSS  "\x01"
 #define TXT_CIRCLE "\x02"
 enum { INLINE_BTN_W = 26 };
-inline bool InlineBtn(char c) { return c == 1 || c == 2; }
+inline bool InlineBtn(uint32 c) { return c == 1 || c == 2; }
 void DrawInlineBtn(char c, int32 x, int32 cy);
 
+// n: only its first n bytes
 int32 TextW(const char *s, int font = F_BODY, int32 n = -1)
 {
     int32 w = 0;
     if (GameText()) {
-        for (int32 i = 0; s[i] && (n < 0 || i < n); ++i) w += InlineBtn(s[i]) ? INLINE_BTN_W : GameAdv(GameGlyphOf(font, s[i]));
+        for (int32 i = 0, len; s[i] && (n < 0 || i < n); i += len) {
+            const uint32 c = CharAt(s + i, &len);
+            w += InlineBtn(c) ? INLINE_BTN_W : GameAdv(GameGlyphOf(font, c));
+        }
         return w;
     }
-    for (int32 i = 0; s[i] && (n < 0 || i < n); ++i) w += InlineBtn(s[i]) ? INLINE_BTN_W : GlyphOf(font, s[i]).adv;
+    for (int32 i = 0, len; s[i] && (n < 0 || i < n); i += len) {
+        const uint32 c = CharAt(s + i, &len);
+        w += InlineBtn(c) ? INLINE_BTN_W : GlyphOf(font, c).adv;
+    }
     return w;
+}
+
+// An accent over a game letter that has none of its own (under it: the cedilla), in the letters' pixels with their dark
+// edge around it. The capitals' ink starts a pixel down, their edge.
+void GameAccentAt(int32 x, int32 cy, const GameRef &r, uint32 c)
+{
+    static const char *const kShape[][3] = { { "", "", "" }, { "#..", ".#.", "" }, { "..#", ".#.", "" }, { ".#.", "#.#", "" },
+                                             { ".#.#", "#.#.", "" }, { "#.#", "", "" }, { ".#", "#.", "" } };
+    const GameGlyph &g = *r.g;
+    const char *const *shape = kShape[r.accent];
+    const int32 s = r.s, w = (int32)strlen(shape[0]), h = shape[1][0] ? 2 : 1;
+    const int32 left = (g.w - w) / 2, top = r.accent == ACC_CEDILLA ? g.h - 1 : -h;
+    for (int pass = 0; pass < 2; ++pass) // the edge, then the ink
+        for (int32 j = 0; j < h; ++j)
+            for (int32 i = 0; i < w; ++i) {
+                if (shape[j][i] != '#')
+                    continue;
+                const int32 px = x + (left + i) * s, py = cy + (g.py + top + j) * s;
+                if (!pass)
+                    Fill(px - s, py - s, 3 * s, (j == h - 1 && r.accent != ACC_CEDILLA ? 2 : 3) * s, WithAlpha(Rgba(0, 0, 0), A(c)));
+                else
+                    Fill(px, py, s, s, c);
+            }
 }
 
 // A game letter centred (by its pivot) on cy, its left edge at x; the light pixels (the letter, not its edge) tinted
@@ -545,6 +630,8 @@ void GameGlyphAt(int32 x, int32 cy, const GameRef &r, uint32 c)
             else
                 Fill(x + i * s, top + j * s, s, s, p);
         }
+    if (r.accent != ACC_NONE)
+        GameAccentAt(x, cy, r, c);
 }
 
 void GlyphAt(int32 x, int32 baseline, const Glyph &g, uint32 c)
@@ -563,15 +650,24 @@ void GlyphAt(int32 x, int32 baseline, const Glyph &g, uint32 c)
 
 enum { LEFT, CENTER, RIGHT };
 
-// `s` with its capitals centred on cy, from x (or centred on it, or ending at it), at most maxW pixels wide (cut with
-// "..."); returns its width.
+// `s` with its capitals centred on cy, from x (or centred on it, or ending at it), at most maxW pixels wide (bigger
+// letters go down a size at a time for it; what still does not fit is cut with "..."); returns its width.
 int32 Text(int32 x, int32 cy, const char *s, uint32 c, int font = F_BODY, int align = LEFT, int32 maxW = 0, bool shadow = true)
 {
     char buf[192];
     snprintf(buf, sizeof(buf), "%s", s);
+    while (maxW > 0 && TextW(buf, font) > maxW) {
+        const int smaller = font == F_BANNER ? F_LABEL : font == F_LABEL ? F_TITLE : font == F_TITLE ? F_HEAD : font == F_HEAD ? F_BOLD : font == F_BOLD ? F_SMALL : -1;
+        if (smaller < 0)
+            break;
+        font = smaller;
+    }
     if (maxW > 0 && TextW(buf, font) > maxW) {
         int32 n = (int32)strlen(buf);
-        while (n > 0 && TextW(buf, font, n) + TextW("...", font) > maxW) --n;
+        while (n > 0 && TextW(buf, font, n) + TextW("...", font) > maxW) {
+            --n;
+            while (n > 0 && !CharStart(buf[n])) --n;
+        }
         strcpy(buf + n, "...");
     }
     const int32 w = TextW(buf, font);
@@ -583,13 +679,14 @@ int32 Text(int32 x, int32 cy, const char *s, uint32 c, int font = F_BODY, int al
     if (GameText()) { // the game's letters carry their own edge: no shadow
         Mark(cy - 30, 60);
         int32 at = x;
-        for (const char *p = buf; *p; ++p) {
-            if (InlineBtn(*p)) {
-                DrawInlineBtn(*p, at, cy);
+        for (int32 i = 0, len; buf[i]; i += len) {
+            const uint32 ch = CharAt(buf + i, &len);
+            if (InlineBtn(ch)) {
+                DrawInlineBtn((char)ch, at, cy);
                 at += INLINE_BTN_W;
                 continue;
             }
-            const GameRef r = GameGlyphOf(font, *p);
+            const GameRef r = GameGlyphOf(font, ch);
             if (!r.space)
                 GameGlyphAt(at, cy, r, c);
             at += GameAdv(r);
@@ -601,24 +698,26 @@ int32 Text(int32 x, int32 cy, const char *s, uint32 c, int font = F_BODY, int al
     const int32 sh = font == F_TITLE ? 2 : 1;
     if (shadow) {
         int32 at = x;
-        for (const char *p = buf; *p; ++p) {
-            if (InlineBtn(*p)) {
+        for (int32 i = 0, len; buf[i]; i += len) {
+            const uint32 ch = CharAt(buf + i, &len);
+            if (InlineBtn(ch)) {
                 at += INLINE_BTN_W;
                 continue;
             }
-            const Glyph &g = GlyphOf(font, *p);
+            const Glyph &g = GlyphOf(font, ch);
             GlyphAt(at + sh, baseline + sh, g, Rgba(0, 0, 0, 160));
             at += g.adv;
         }
     }
     int32 at = x;
-    for (const char *p = buf; *p; ++p) {
-        if (InlineBtn(*p)) {
-            DrawInlineBtn(*p, at, cy);
+    for (int32 i = 0, len; buf[i]; i += len) {
+        const uint32 ch = CharAt(buf + i, &len);
+        if (InlineBtn(ch)) {
+            DrawInlineBtn((char)ch, at, cy);
             at += INLINE_BTN_W;
             continue;
         }
-        const Glyph &g = GlyphOf(font, *p);
+        const Glyph &g = GlyphOf(font, ch);
         GlyphAt(at, baseline, g, c);
         at += g.adv;
     }
@@ -640,11 +739,12 @@ int32 Wrapped(int32 x, int32 cy, const char *s, uint32 c, int32 width, int32 max
             if (s[n] == ' ')
                 lastSpace = n;
             ++n;
+            while (!CharStart(s[n])) ++n;
         }
         if (s[n] && lastSpace > 0)
             n = lastSpace;
         if (!n)
-            n = 1;
+            CharAt(s, &n);
         char line[192];
         snprintf(line, sizeof(line), "%.*s", (int)n, s);
         if (!measureOnly)
@@ -909,7 +1009,7 @@ int32 DrawBtn(int32 x, int32 cy, Btn b, bool literal = false)
 
 struct Hint {
     Btn b, b2; // b2 = b: one button
-    const char *label;
+    const char *label; // in English (translated where drawn)
 };
 
 // Hints in a row, centred on cx: buttons then their label
@@ -917,7 +1017,7 @@ int32 HintsW(const Hint *h, int32 n)
 {
     int32 total = 0;
     for (int32 i = 0; i < n; ++i)
-        total += BtnW(h[i].b) + (h[i].b2 != h[i].b ? BtnW(h[i].b2) + 4 : 0) + 8 + TextW(h[i].label, F_BOLD) + (i + 1 < n ? 32 : 0);
+        total += BtnW(h[i].b) + (h[i].b2 != h[i].b ? BtnW(h[i].b2) + 4 : 0) + 8 + TextW(Port::Tr(h[i].label), F_BOLD) + (i + 1 < n ? 32 : 0);
     return total;
 }
 
@@ -930,7 +1030,7 @@ void Hints(int32 cx, int32 cy, const Hint *h, int32 n, uint32 col)
         if (h[i].b2 != h[i].b)
             x += 4 + DrawBtn(x + 4, cy, h[i].b2);
         x += 8;
-        x += Text(x, cy, h[i].label, col, F_BOLD) + 32;
+        x += Text(x, cy, Port::Tr(h[i].label), col, F_BOLD) + 32;
     }
 }
 
@@ -1006,7 +1106,7 @@ bool CopyFrame(int artId, const SpriteFrame *f, const uint16 *pal)
     return true;
 }
 
-// The printable ASCII letters of a font animation (each frame names its character)
+// The printable ASCII and Latin-1 letters of a font animation (each frame names its character)
 int32 CopyGlyphs(int set, uint16 id, int anim, const uint16 *pal)
 {
     if (id >= SPRFILE_COUNT)
@@ -1018,10 +1118,11 @@ int32 CopyGlyphs(int set, uint16 id, int anim, const uint16 *pal)
     int32 n                       = 0;
     for (int i = 0; i < e.frameCount; ++i) {
         const uint16 ch = sa.frames[e.frameListOffset + i].unicodeChar;
-        if (ch < GLYPH_FIRST || ch >= GLYPH_FIRST + GLYPH_COUNT || sGame[set][ch - GLYPH_FIRST].has)
+        const int32 slot = GlyphSlot(ch);
+        if (slot < 0 || sGame[set][slot].has)
             continue;
         const SpriteFrame *f = FindFrame(id, anim, i);
-        GameGlyph &g         = sGame[set][ch - GLYPH_FIRST];
+        GameGlyph &g         = sGame[set][slot];
         if (!f) {
             if (ch == ' ') // a space may have no pixels at all
                 g.has = true, g.w = 4;
@@ -1548,7 +1649,11 @@ void ExpireItems(const PortGameInfo &gi)
 // ---------------------------------------------------------------- the menu
 
 enum Tab { TAB_GAME, TAB_ACH, TAB_OPTIONS, TAB_ONLINE, TAB_UPDATES, TAB_EXTRAS, TAB_DEBUG, TAB_COUNT };
-const char *const kTabName[TAB_COUNT] = { "GAME", "ACHIEVEMENTS", "OPTIONS", "ONLINE", "UPDATES", "EXTRAS", "DEBUG" };
+const char *TabName(int32 tab)
+{
+    static const char *const kName[TAB_COUNT] = { "GAME", "ACHIEVEMENTS", "OPTIONS", "ONLINE", "UPDATES", "EXTRAS", "DEBUG" };
+    return Port::Tr(kName[tab]);
+}
 
 bool sOpen;
 int32 sTab;
@@ -1701,34 +1806,34 @@ const char *const kNetItems[3]    = { "FIXED", "RANDOM", "TELEPORT" };
 // The status row's help: the whole of what is going on, or how the last match ended
 const char *OnlineHelp()
 {
-    static char s[256];
+    static char s[384];
     const NetPlay::Phase phase = NetPlay::GetPhase();
-    const char *status         = NetPlay::Status();
+    const char *status         = Port::Tr(NetPlay::Status());
     if (phase == NetPlay::CONNECTING && OverInternet()) {
         static const char *const kRouter[] = { "", " Your router: STRICT.", " Your router: NORMAL.", " Your router: OPEN." };
         const int32 router                 = NetPlay::Router();
-        snprintf(s, sizeof(s), "%s%s%s", status, router > 0 && router < 4 ? kRouter[router] : "",
-                 NetPlay::ServerMissing() ? " No answer from the server: peer to peer." : "");
+        snprintf(s, sizeof(s), "%s%s%s", status, router > 0 && router < 4 ? Port::Tr(kRouter[router]) : "",
+                 NetPlay::ServerMissing() ? Port::Tr(" No answer from the server: peer to peer.") : "");
     }
     else if (phase == NetPlay::CONNECTING)
-        snprintf(s, sizeof(s), "%s This console: %s", status, NetPlay::Address());
+        snprintf(s, sizeof(s), Port::Tr("%s This console: %s"), status, NetPlay::Address());
     else if (phase == NetPlay::PLAYING)
-        snprintf(s, sizeof(s), "The match goes on behind this menu. With %s: ping %d ms, delay %d.", NetPlay::PeerName(), NetPlay::PingMs(), NetPlay::InputDelay());
+        snprintf(s, sizeof(s), Port::Tr("The match goes on behind this menu. With %s: ping %d ms, delay %d."), NetPlay::PeerName(), NetPlay::PingMs(), NetPlay::InputDelay());
     else if (phase == NetPlay::LOBBY) {
         const NetPlay::MatchResult &r = NetPlay::LastResult();
         const int32 me                = NetPlay::IsHost() ? 0 : 1;
-        int32 at = snprintf(s, sizeof(s), "%s%sWith %s, ping %d ms. ", status, status[0] ? ". " : "", NetPlay::PeerName(), NetPlay::PingMs());
+        int32 at = snprintf(s, sizeof(s), Port::Tr("%s%sWith %s, ping %d ms. "), status, status[0] ? ". " : "", NetPlay::PeerName(), NetPlay::PingMs());
         if (r.valid && r.finished && r.mode == NetLink::MODE_VERSUS)
-            snprintf(s + at, sizeof(s) - at, "Last match: %s, %d'%02d\"%02d against %d'%02d\"%02d. Matches won: %d to %d.",
-                     r.winner == 3 ? "a draw" : r.winner & (1 << me) ? "you won" : "you lost", r.p[me].minutes, r.p[me].seconds, r.p[me].centis,
+            snprintf(s + at, sizeof(s) - at, Port::Tr("Last match: %s, %d'%02d\"%02d against %d'%02d\"%02d. Matches won: %d to %d."),
+                     r.winner == 3 ? Port::Tr("a draw") : r.winner & (1 << me) ? Port::Tr("you won") : Port::Tr("you lost"), r.p[me].minutes, r.p[me].seconds, r.p[me].centis,
                      r.p[1 - me].minutes, r.p[1 - me].seconds, r.p[1 - me].centis, NetPlay::Wins(me), NetPlay::Wins(1 - me));
         else
-            snprintf(s + at, sizeof(s) - at, "%s", NetPlay::IsHost() ? "Choose the stage and start." : "The other player chooses the stage and starts.");
+            snprintf(s + at, sizeof(s) - at, "%s", NetPlay::IsHost() ? Port::Tr("Choose the stage and start.") : Port::Tr("The other player chooses the stage and starts."));
     }
     else if (phase == NetPlay::FAILED && status[0])
         snprintf(s, sizeof(s), "%s.", status);
     else
-        snprintf(s, sizeof(s), "Two players, each on their own console (a Vita or a 3DS with the same version of the port), over the same Wi-Fi or the internet.");
+        snprintf(s, sizeof(s), Port::Tr("Two players, each on their own console (a Vita or a 3DS with the same version of the port), over the same Wi-Fi or the internet."));
     return s;
 }
 
@@ -1746,9 +1851,9 @@ void OnlineRowText(int32 id, CellText *t)
             t->name                           = "STATUS";
             t->count                          = 1;
             if (phase == NetPlay::LOBBY)
-                snprintf(t->value, cap, "WITH %s", NetPlay::PeerName());
+                snprintf(t->value, cap, Port::Tr("WITH %s"), NetPlay::PeerName());
             else
-                snprintf(t->value, cap, "%s", phase == NetPlay::CONNECTING && host ? "WAITING..." : kPhase[phase]);
+                snprintf(t->value, cap, "%s", phase == NetPlay::CONNECTING && host ? Port::Tr("WAITING...") : kPhase[phase]);
             t->help = OnlineHelp();
             break;
         }
@@ -1790,7 +1895,7 @@ void OnlineRowText(int32 id, CellText *t)
             t->count      = NetPlay::PlusHere() ? 5 : 3;
             snprintf(t->value, cap, "%s", kNetCharName[c]);
             static char help[96];
-            snprintf(help, sizeof(help), "%s plays as %s.", NetPlay::PeerName(), kNetCharName[NetPlay::Character(host ? 1 : 0)]);
+            snprintf(help, sizeof(help), Port::Tr("%s plays as %s."), NetPlay::PeerName(), kNetCharName[NetPlay::Character(host ? 1 : 0)]);
             t->help = help;
             break;
         }
@@ -1872,7 +1977,8 @@ void OnlineActivate(int32 id)
     }
 }
 
-void RowText(int32 tab, int32 row, CellText *t)
+// In English, but for what is put together from pieces
+void RowTextEnglish(int32 tab, int32 row, CellText *t)
 {
     row = OptRow(tab, row);
     t->help     = "";
@@ -1922,7 +2028,7 @@ void RowText(int32 tab, int32 row, CellText *t)
                     break;
                 case 3:
                     t->name = "SONIC MANIA PLUS";
-                    snprintf(t->value, cap, "%s%s", Port::plus ? "ON" : "OFF", Port::plus != Port::PlusApplied() ? " (NEXT START)" : "");
+                    snprintf(t->value, cap, Port::plus != Port::PlusApplied() ? Port::Tr("%s (NEXT START)") : "%s", Port::Tr(Port::plus ? "ON" : "OFF"));
                     t->index = Port::plus;
                     t->help  = "Mighty, Ray and Encore Mode. Turn it on only if you own Sonic Mania Plus. It changes from the next start.";
                     break;
@@ -2037,11 +2143,11 @@ void RowText(int32 tab, int32 row, CellText *t)
                             t->help = "A newer build: the accept button downloads and installs it, then the game starts again.";
                             break;
                         case UPDATE_DOWNLOADING:
-                            snprintf(t->value, cap, "DOWNLOADING %u%%", s.progress);
+                            snprintf(t->value, cap, Port::Tr("DOWNLOADING %u%%"), s.progress);
                             t->help = "The accept button cancels the download.";
                             break;
                         case UPDATE_VERIFYING: snprintf(t->value, cap, "VERIFYING"); break;
-                        case UPDATE_INSTALLING: snprintf(t->value, cap, "INSTALLING %u%%", s.progress); break;
+                        case UPDATE_INSTALLING: snprintf(t->value, cap, Port::Tr("INSTALLING %u%%"), s.progress); break;
                         case UPDATE_DONE: snprintf(t->value, cap, "RESTARTING"); break;
                         case UPDATE_ERROR:
                             snprintf(t->value, cap, "FAILED");
@@ -2090,6 +2196,17 @@ void RowText(int32 tab, int32 row, CellText *t)
             }
             break;
     }
+}
+
+void RowText(int32 tab, int32 row, CellText *t)
+{
+    RowTextEnglish(tab, row, t);
+    if (tab != TAB_ONLINE || OnlineRowAt(row) < ON_FOUND) // (the name of a console found is its own)
+        t->name = Port::Tr(t->name);
+    t->help           = Port::Tr(t->help);
+    const char *value = Port::Tr(t->value);
+    if (value != t->value)
+        snprintf(t->value, sizeof(t->value), "%s", value);
 }
 
 // Cross (or a tap on the chosen cell): the next value, or the action
@@ -2306,13 +2423,13 @@ void DrawTabBar()
         if (!TabShown(t))
             continue;
         const bool on  = t == sTab;
-        const int32 w  = on ? 56 + TextW(kTabName[t], F_HEAD) + 18 : 60;
+        const int32 w  = on ? 56 + TextW(TabName(t), F_HEAD) + 18 : 60;
         const uint32 e = on ? Hex(kMania[n & 3]) : Mix(Hex(kMania[n & 3]), kBg, 0.55f);
         const uint32 f = Mix(Hex(kMania[n & 3]), kBg, on ? 0.45f : 0.85f);
         Panel(x, 8, w, HEADER_H - 19, e, f, 1, false);
         TabIcon(t, x + 30, cy, on ? kText : kTabIcon);
         if (on)
-            Text(x + 56, cy, kTabName[t], kText, F_HEAD);
+            Text(x + 56, cy, TabName(t), kText, F_HEAD);
         AddHit(x, 0, w, HEADER_H, HIT_TAB + t);
         x += w + 6;
         ++n;
@@ -2417,10 +2534,10 @@ void DrawGameTab()
     int32 cy           = ContentTop() + 30;
     const bool playing = sceneInfo.activeCategory >= 1 && sceneInfo.activeCategory <= 6;
     snprintf(line, sizeof(line), "%s", sceneInfo.listData && playing ? sceneInfo.listData[sceneInfo.listPos].name : "");
-    for (char *c = line; *c; ++c) *c = (char)toupper((unsigned char)*c);
+    Upper(line);
     TailText(M, cy, line, kAccent, F_TITLE, LEFT, 600);
     static const char *const kModes[] = { "MANIA MODE", "ENCORE MODE", "TIME ATTACK", "COMPETITION" };
-    TailText(W - M, cy, gi.gameMode >= 0 && gi.gameMode < 4 ? kModes[gi.gameMode] : "", kDim, F_BOLD, RIGHT);
+    TailText(W - M, cy, gi.gameMode >= 0 && gi.gameMode < 4 ? Port::Tr(kModes[gi.gameMode]) : "", kDim, F_BOLD, RIGHT);
 
     // Who
     cy += 32;
@@ -2431,9 +2548,9 @@ void DrawGameTab()
         snprintf(line, sizeof(line), "%s", lead ? lead : ""); // nobody (the title screen): nothing
     TailText(M, cy, line, kCyan, F_BOLD, LEFT);
     if (gi.saveSlot >= 0)
-        snprintf(line, sizeof(line), "SAVE %d", gi.saveSlot + 1);
+        snprintf(line, sizeof(line), Port::Tr("SAVE %d"), gi.saveSlot + 1);
     else
-        snprintf(line, sizeof(line), "NO SAVE");
+        snprintf(line, sizeof(line), Port::Tr("NO SAVE"));
     TailText(W - M, cy, line, kDim, F_BODY, RIGHT);
 
     // TIME, RINGS, SCORE, LIVES with the game's HUD art
@@ -2507,7 +2624,7 @@ void DrawGameTab()
         for (int32 i = 0; i < 4; ++i) {
             const int32 bx = (i & 1) ? rx : lx, by = y + (i >> 1) * (bh + vgap);
             const int32 in = BoxFrame(kTint[i], bx, by, bw, bh);
-            Text(bx + pad + in, by + 24, kLabel[i], kDim, F_HEAD);
+            Text(bx + pad + in, by + 24, Port::Tr(kLabel[i]), kDim, F_HEAD);
             switch (i) {
                 case 0: snprintf(line, sizeof(line), "%d'%02d\"%02d", sceneInfo.minutes, sceneInfo.seconds, sceneInfo.milliseconds); break;
                 case 1: snprintf(line, sizeof(line), "%d", gi.rings); break;
@@ -2525,7 +2642,7 @@ void DrawGameTab()
                                         Rgba(190, 195, 205), Rgba(80, 220, 230), Rgba(235, 70, 70) };
     const int32 el = st ? LeanOf(68 - 4) : 0, ew = (W - 2 * M - gap + el) / 2, erx = lx + ew - el + gap;
     int32 in        = Panel(lx, y, ew, 68, kNoteEdge, kNoteFill, 2) / 2;
-    const int32 ex0 = lx + pad + in + Text(lx + pad + in, rowCy, "EMERALDS", kDim, F_BOLD) + 40, ex1 = lx + ew - (st ? pad + 16 : 34) - in;
+    const int32 ex0 = lx + pad + in + Text(lx + pad + in, rowCy, Port::Tr("EMERALDS"), kDim, F_BOLD) + 40, ex1 = lx + ew - (st ? pad + 16 : 34) - in;
     for (int32 i = 0; i < 7; ++i) {
         const int32 ex = ex0 + i * (ex1 - ex0) / 6, ey = rowCy;
         const bool got = gi.emeralds > 0 && (gi.emeralds & (1 << i));
@@ -2538,7 +2655,7 @@ void DrawGameTab()
         Tri((float)(ex - 12), (float)ey, (float)(ex + 12), (float)ey, (float)ex, (float)(ey + 12), col);
     }
     in              = Panel(erx, y, ew, 68, kNoteEdge, kNoteFill, 2) / 2;
-    const int32 ix0 = erx + pad + in + Text(erx + pad + in, rowCy, "ITEMS", kDim, F_BOLD) + 24;
+    const int32 ix0 = erx + pad + in + Text(erx + pad + in, rowCy, Port::Tr("ITEMS"), kDim, F_BOLD) + 24;
     ExpireItems(gi);
     if (sArtReady) {
         int32 x = ix0;
@@ -2568,7 +2685,7 @@ void DrawAchievementsTab()
     const int32 cy = HEADER_H + 26;
     snprintf(line, sizeof(line), "%d/%d", got, n);
     const int32 w = Text(M, cy, line, kAccent, F_TITLE);
-    Text(M + w + 12, cy, "UNLOCKED", kDim, F_BOLD);
+    Text(M + w + 12, cy, Port::Tr("UNLOCKED"), kDim, F_BOLD);
     // the share unlocked as a bar
     Fill(W - M - 320, cy - 7, 320, 14, kTabOffE);
     if (n)
@@ -2596,7 +2713,7 @@ void DrawAchievementsTab()
         const int32 tx = x + 62, right = x + cw - 18;
         const int32 dw = line[0] ? Text(right, y + 19, line, kDim, F_SMALL, RIGHT) + 12 : 0;
         Text(tx, y + 19, a.name.c_str(), gotIt ? kAccent : kDim, F_BOLD, LEFT, right - dw - tx);
-        Text(tx, y + 39, a.description.c_str(), gotIt ? kText : kDim, F_SMALL, LEFT, right - tx);
+        Text(tx, y + 39, Port::Tr(a.description.c_str()), gotIt ? kText : kDim, F_SMALL, LEFT, right - tx);
         AddHit(x, y, cw, ACH_CELL_H, HIT_ROW + i);
     }
     if (rows > ACH_VISIBLE_ROWS) {
@@ -2624,17 +2741,17 @@ void DrawAchDetail()
             for (;; ++lines) {
                 bh = 2 * PAD + NAME_H + lines * LINE_H + LAST_H;
                 bw = W - 2 * M - bh; // PopBox adds bh
-                if (lines >= 4 || Wrapped(0, 0, a.description.c_str(), 0, bw - RING_W - 40, 4, LINE_H, F_BODY, LEFT, true) <= lines)
+                if (lines >= 4 || Wrapped(0, 0, Port::Tr(a.description.c_str()), 0, bw - RING_W - 40, 4, LINE_H, F_BODY, LEFT, true) <= lines)
                     break;
             }
             const int32 bx = M + bh / 2, by = HEADER_H + (H - HEADER_H - bh) / 2, tx = bx + RING_W;
             PopBox(bx, by, bw, bh);
             AchMark(sAchDetail, bx + RING_W / 2, by + bh / 2, 96, a.achieved);
             Text(tx, by + PAD + NAME_H / 2, a.name.c_str(), a.achieved ? kAccent : kDim, F_HEAD, LEFT, bw - RING_W - 20);
-            Wrapped(tx, by + PAD + NAME_H + LINE_H / 2, a.description.c_str(), kText, bw - RING_W - 40, lines, LINE_H, F_BODY);
+            Wrapped(tx, by + PAD + NAME_H + LINE_H / 2, Port::Tr(a.description.c_str()), kText, bw - RING_W - 40, lines, LINE_H, F_BODY);
             AchDateText(sAchDetail, line, sizeof(line));
             char status[64];
-            snprintf(status, sizeof(status), "%s%s%s", a.achieved ? "UNLOCKED" : "LOCKED", line[0] ? "  " : "", line);
+            snprintf(status, sizeof(status), "%s%s%s", Port::Tr(a.achieved ? "UNLOCKED" : "LOCKED"), line[0] ? "  " : "", line);
             const int32 ly = by + bh - PAD - LAST_H / 2;
             Text(tx, ly, status, a.achieved ? kGreen : kDim, F_BOLD);
             const Hint h[] = { { BTN_BACK, BTN_BACK, "CLOSE" } };
@@ -2647,10 +2764,10 @@ void DrawAchDetail()
         PopBox(bx, by, bw, bh);
         AchMark(sAchDetail, W / 2, by + 64, 96, a.achieved);
         Text(W / 2, by + 132, a.name.c_str(), a.achieved ? kAccent : kDim, F_HEAD, CENTER, bw - 40);
-        Wrapped(bx + 40, by + 172, a.description.c_str(), kText, bw - 80, 3, 24, F_BODY, CENTER);
+        Wrapped(bx + 40, by + 172, Port::Tr(a.description.c_str()), kText, bw - 80, 3, 24, F_BODY, CENTER);
         AchDateText(sAchDetail, line, sizeof(line));
         char status[64];
-        snprintf(status, sizeof(status), "%s%s%s", a.achieved ? "UNLOCKED" : "LOCKED", line[0] ? "  " : "", line);
+        snprintf(status, sizeof(status), "%s%s%s", Port::Tr(a.achieved ? "UNLOCKED" : "LOCKED"), line[0] ? "  " : "", line);
         Text(W / 2, by + bh - 74, status, a.achieved ? kGreen : kDim, F_BOLD, CENTER);
         const Hint h[] = { { BTN_BACK, BTN_BACK, "CLOSE" } };
         Hints(W / 2, by + bh - 34, h, 1, kText);
@@ -2843,6 +2960,8 @@ void DrawUpdatesNotes(int32 x, int32 w, int32 y, int32 bottom, bool help, int32 
         lean = w - 4 - 2 * 18 - 22 - widest; // the margins, the scroll bar
         lean = lean < 0 ? 0 : lean > bh - 4 ? bh - 4 : lean;
     }
+    else if (cols == 1 && Styled())
+        lean = 48; // nothing but the line that says so: room for it
     const int32 in = Panel(x, y, w, bh, kNoteEdge, kNoteFill, 2, true, lean) / 2;
     x += in, w -= 2 * in; // (the contents in from the slanted sides)
     int32 top = y + 30;
@@ -2855,7 +2974,7 @@ void DrawUpdatesNotes(int32 x, int32 w, int32 y, int32 bottom, bool help, int32 
     }
     if (!count) {
         if (!help)
-            Wrapped(x + 20, y + 26, "NO RELEASE NOTES: CROSS ON VERSION LOOKS FOR A NEWER BUILD", kDim, w - 40, 3, 22, F_BOLD);
+            Wrapped(x + 20, y + 26, Port::Tr("NO RELEASE NOTES: CROSS ON VERSION LOOKS FOR A NEWER BUILD"), kDim, w - 40, 5, 22, F_BOLD);
         ShearEnd();
         return;
     }
@@ -2898,7 +3017,7 @@ int32 PickCount() { return sPick == 1 ? sceneInfo.categoryCount : sceneInfo.list
 void DrawPicker()
 {
     const int32 count = PickCount();
-    Text(M, HEADER_H + 26, sPick == 1 ? "STAGES" : sceneInfo.listCategory[sPickCat].name, kAccent, F_TITLE);
+    Text(M, HEADER_H + 26, sPick == 1 ? Port::Tr("STAGES") : sceneInfo.listCategory[sPickCat].name, kAccent, F_TITLE);
     const int32 rows = (count + PICK_COLS - 1) / PICK_COLS;
     if (sPickRow / PICK_COLS < sPickScroll)
         sPickScroll = sPickRow / PICK_COLS;
@@ -2959,7 +3078,7 @@ int32 AchUnlocked()
 
 // The name of what is shown: the tab, the stage picker's list or the room code's page
 bool SubPage() { return sPick || sCodePad; } // no tabs to go to from here
-const char *ShownName() { return sCodePad ? "ROOM CODE" : sPick == 1 ? "STAGES" : sPick == 2 ? sceneInfo.listCategory[sPickCat].name : kTabName[sTab]; }
+const char *ShownName() { return sCodePad ? Port::Tr("ROOM CODE") : sPick == 1 ? Port::Tr("STAGES") : sPick == 2 ? sceneInfo.listCategory[sPickCat].name : TabName(sTab); }
 
 // The hints of the tab shown (withTab: with L / R)
 const Hint *MenuHints(int32 *n, bool withTab)
@@ -2980,7 +3099,7 @@ void DrawPauseHeader()
 {
     char title[64];
     if (!sPick && sTab == TAB_ACH)
-        snprintf(title, sizeof(title), "%s %d/%d", kTabName[sTab], (int)AchUnlocked(), (int)AchCount());
+        snprintf(title, sizeof(title), "%s %d/%d", TabName(sTab), (int)AchUnlocked(), (int)AchCount());
     else
         snprintf(title, sizeof(title), "%s", ShownName());
     const int32 tw = TextW(title, F_TITLE), top = 6, h = 50, cy = top + h / 2;
@@ -2995,7 +3114,7 @@ void DrawPauseHeader()
         for (int32 side = 0; side < 2; ++side) {
             const int32 t = TabStep(side ? 1 : -1), x0 = x;
             x += DrawBtn(x, cy, side ? BTN_R : BTN_L) + 8;
-            x += Text(x, cy, kTabName[t], kDim, F_BOLD) + 22;
+            x += Text(x, cy, TabName(t), kDim, F_BOLD) + 22;
             AddHit(x0, 0, x - x0, HEADER_H, HIT_TAB + t);
         }
     }
@@ -3040,20 +3159,24 @@ void WarmManiaBackdrop()
     sDrawnLo = lo, sDrawnHi = hi;
 }
 
-const char *const kTabShort[TAB_COUNT] = { "GAME", "ACH.", "OPT.", "ONLINE", "UPD.", "EXTRAS", "DEBUG" };
+const char *TabShort(int32 tab)
+{
+    static const char *const kName[TAB_COUNT] = { "GAME", "ACH.", "OPT.", "ONLINE", "UPD.", "EXTRAS", "DEBUG" };
+    return Port::Tr(kName[tab]);
+}
 enum { MANIA_TABS_Y = 88, MANIA_TOP = 138, MENU_TABS_Y = 104, MENU_TOP = 152 };
 
 // UIButtonPrompt (THEME MAIN MENU): the button, its word on a black slanted tail. Returns its width.
-int32 MenuPromptW(Btn b, const char *label) { return BtnW(b) + 6 + TextW(label, F_HEAD) + 30; }
+int32 MenuPromptW(Btn b, const char *label) { return BtnW(b) + 6 + TextW(Port::Tr(label), F_HEAD) + 30; }
 void MenuPrompt(int32 x, int32 cy, Btn b, const char *label)
 {
     const int32 w = MenuPromptW(b, label);
     Slant(x + BTN_R_PX, cy - 11, w - BTN_R_PX, 22, 22, Rgba(0, 0, 0));
     const int32 bw = DrawBtn(x, cy, b);
-    Text(x + bw + 6, cy, label, kText, F_HEAD);
+    Text(x + bw + 6, cy, Port::Tr(label), kText, F_HEAD);
 }
 
-// UIHeading: the game's bar with the name (the game's own OPTIONS / EXTRAS heading when the game's letters are on);
+// UIHeading: the game's bar with the name (the game's own OPTIONS / EXTRAS heading when the game's letters are on, in English);
 // the hints at the right, the tabs under them
 void DrawManiaHeader()
 {
@@ -3064,7 +3187,7 @@ void DrawManiaHeader()
     else
         SlantBox(bx, by, 428, 64, Hex(0x2A6CF0));
     const int heading = sPick ? -1 : sTab == TAB_OPTIONS ? 0 : sTab == TAB_EXTRAS ? 1 : -1;
-    if (heading >= 0 && GameText() && sArt[ART_HEADING + heading].pix)
+    if (heading >= 0 && GameText() && Port::TextLanguage() == LANGUAGE_EN && sArt[ART_HEADING + heading].pix)
         DrawArtCentred(ART_HEADING + heading, bcx, bcy - 2, 2);
     else
         Text(bcx, bcy - 2, ShownName(), kAccent, F_BANNER, CENTER, 400);
@@ -3086,7 +3209,7 @@ void DrawManiaHeader()
         return;
     if (sTab == TAB_ACH) {
         char line[32];
-        snprintf(line, sizeof(line), "%d/%d UNLOCKED", (int)AchUnlocked(), (int)AchCount());
+        snprintf(line, sizeof(line), Port::Tr("%d/%d UNLOCKED"), (int)AchUnlocked(), (int)AchCount());
         if (menu) { // at the right of the tabs, on a tail from the side
             const int32 tw = TextW(line, F_BOLD);
             Slant(W - M - tw - 24, tabsY - 13, M + tw + 24 + 26, 26, 26, Rgba(0, 0, 0));
@@ -3099,7 +3222,7 @@ void DrawManiaHeader()
     int32 w = BtnW(BTN_L) + BtnW(BTN_R) + 24;
     for (int32 t = 0; t < TAB_COUNT; ++t)
         if (TabShown(t))
-            w += TextW(kTabShort[t], F_HEAD) + 14;
+            w += TextW(TabShort(t), F_HEAD) + 14;
     int32 x = menu ? (W - w) / 2 : W - M - w;
     if (menu)
         Slant(x - 34, tabsY - 17, w + 68, 34, 34, Rgba(0, 0, 0));
@@ -3107,7 +3230,7 @@ void DrawManiaHeader()
     for (int32 t = 0; t < TAB_COUNT; ++t) {
         if (!TabShown(t))
             continue;
-        const int32 tw = Text(x, tabsY, kTabShort[t], t == sTab ? kText : Hex(0x8C96C8), F_HEAD);
+        const int32 tw = Text(x, tabsY, TabShort(t), t == sTab ? kText : Hex(0x8C96C8), F_HEAD);
         AddHit(x - 6, tabsY - 18, tw + 12, 36, HIT_TAB + t);
         x += tw + 14;
     }
@@ -3211,12 +3334,12 @@ void GetItem(int32 src, int32 r, ListItem *it)
     if (src == TAB_ACH) {
         const AchievementInfo &a = achievementList[r];
         it->name                 = a.name.c_str();
-        it->help                 = a.description.c_str();
+        it->help                 = Port::Tr(a.description.c_str());
         it->mark                 = a.achieved ? 1 : 0;
         it->ach                  = r;
         AchDateText(r, it->value, sizeof(it->value));
         if (!it->value[0])
-            snprintf(it->value, sizeof(it->value), "%s", a.achieved ? "UNLOCKED" : "LOCKED");
+            snprintf(it->value, sizeof(it->value), "%s", Port::Tr(a.achieved ? "UNLOCKED" : "LOCKED"));
         return;
     }
     CellText t;
@@ -3569,7 +3692,7 @@ void DrawNotesWindow(int32 top, int32 bottom, int32 edge)
     }
     LoadNotesParas();
     if (!sParaCount) {
-        Wrapped(WIN_PAD, top + 30, "NO RELEASE NOTES: CROSS ON VERSION LOOKS FOR A NEWER BUILD", kDim, edge - top - 60 - 2 * WIN_PAD, 3, 22, F_BOLD);
+        Wrapped(WIN_PAD, top + 30, Port::Tr("NO RELEASE NOTES: CROSS ON VERSION LOOKS FOR A NEWER BUILD"), kDim, edge - top - 60 - 2 * WIN_PAD, 5, 22, F_BOLD);
         return;
     }
     const int32 shown = (bottom - top - 2 * WIN_PAD) / WIN_LINE_H;
@@ -3714,7 +3837,7 @@ void DrawCodePad()
     const int32 left = (W - PAD_W) / 2, titleY = top + (bottom - top - PAD_H) / 2, codeY = titleY + TITLE_H + PART, keysY = codeY + KEY_H + PART,
                 buttonsY = keysY + 4 * (KEY_H + GAP) - GAP + PART;
     const int32 len         = (int32)strlen(sTyped);
-    const char *const title = "Type the code on the other player's screen";
+    const char *const title = Port::Tr("Type the code on the other player's screen");
     if (Styled()) {
         const int32 tw = TextW(title, F_BOLD) + 2 * TITLE_H + 24;
         Slant((W - tw) / 2, titleY, tw, TITLE_H, TITLE_H, Rgba(0, 0, 0));
@@ -3738,7 +3861,7 @@ void DrawCodePad()
     for (int32 b = 0; b < 3; ++b) {
         const int32 x   = left + b * (bw + GAP);
         const bool live = b == 0 || (b == 1 ? len > 0 : len == NetLink::CODE_LEN);
-        PadKey(x, buttonsY, bw, KEY_H, kButton[b], kColour[b], PAD_KEYS + b == sPadAt, live);
+        PadKey(x, buttonsY, bw, KEY_H, Port::Tr(kButton[b]), kColour[b], PAD_KEYS + b == sPadAt, live);
         AddHit(x, buttonsY, bw, KEY_H, HIT_ROW + PAD_KEYS + b);
     }
 }
@@ -3805,7 +3928,7 @@ void DrawAsk()
     enum { ASK_LEAN = 150 };
     const int32 bw = Styled() ? W - 2 * M - ASK_LEAN : 680;
     int32 textH    = 0;
-    for (int32 i = 0; i < sAskLineCount; ++i) textH += Wrapped(0, 0, sAskLines[i], 0, bw - 80, 4, lineH, F_BODY, LEFT, true) * lineH + 10;
+    for (int32 i = 0; i < sAskLineCount; ++i) textH += Wrapped(0, 0, Port::Tr(sAskLines[i]), 0, bw - 80, 4, lineH, F_BODY, LEFT, true) * lineH + 10;
     const int32 bh = 84 + textH + 86;
     const int32 bx = (W - bw) / 2, by = (H - bh) / 2;
     if (Styled()) {
@@ -3814,9 +3937,9 @@ void DrawAsk()
     }
     else
         PopBox(bx, by, bw, bh);
-    Text(W / 2, by + 40, sAskTitle, Styled() ? kText : kAccent, F_TITLE, CENTER);
+    Text(W / 2, by + 40, Port::Tr(sAskTitle), Styled() ? kText : kAccent, F_TITLE, CENTER);
     int32 y = by + 92;
-    for (int32 i = 0; i < sAskLineCount; ++i) y += Wrapped(bx + 40, y, sAskLines[i], kText, bw - 80, 4, lineH, F_BODY) * lineH + 10;
+    for (int32 i = 0; i < sAskLineCount; ++i) y += Wrapped(bx + 40, y, Port::Tr(sAskLines[i]), kText, bw - 80, 4, lineH, F_BODY) * lineH + 10;
     const int32 btnW = 280, btnH = 50, btnY = by + bh - btnH - 24;
     const int32 buttons = sAskNo ? 2 : 1; // no second answer: one button in the middle
     for (int32 b = 0; b < buttons; ++b) {
@@ -3845,8 +3968,8 @@ void DrawLoadBoxStatic()
     WidePanel(BOX_X, BOX_Y, BOX_W, BOX_H, kNoteEdge, kNoteFill, Hex(0x183090)); // (THEME MANIA's blue: seen on a black screen)
     char line[64];
     snprintf(line, sizeof(line), "%s", sLoad.title);
-    for (char *c = line; *c; ++c) *c = (char)toupper((unsigned char)*c);
-    Text(W / 2, BOX_Y + 40, line, kAccent, F_TITLE, CENTER, BOX_W - 40);
+    Upper(line);
+    Text(W / 2, BOX_Y + 40, Port::Tr(line), kAccent, F_TITLE, CENTER, BOX_W - 40);
     Text(BOX_X + 26, BOX_Y + BOX_H - 30, "SONIC MANIA VITA", kFooter, F_BOLD);
     ShearEnd();
 }
@@ -3856,8 +3979,8 @@ void DrawLoadBoxDynamic()
     const int32 bx = BOX_X, by = BOX_Y, bw = BOX_W, bh = BOX_H;
     ShearBox(by, bh, Styled() ? LeanOf(bh - 4) : 0); // as DrawLoadBoxStatic's (WidePanel)
     char line[64];
-    Text(W / 2, by + 80, sLoad.step, kText, F_BOLD, CENTER, bw - 40);
-    Text(W / 2, by + 104, sLoad.detail, kDim, F_SMALL, CENTER, bw - 40);
+    Text(W / 2, by + 80, Port::Tr(sLoad.step), kText, F_BOLD, CENTER, bw - 40);
+    Text(W / 2, by + 104, Port::Tr(sLoad.detail), kDim, F_SMALL, CENTER, bw - 40);
     const int32 px = bx + 32, py = by + 126, pw = bw - 64, ph = 34;
     const float f = sLoad.frac < 0 ? 0 : sLoad.frac > 1 ? 1 : sLoad.frac;
     // the bar in the game's four colours, one after another along it; THEME MANIA and PAUSE: slanted as the box (each
@@ -3958,9 +4081,9 @@ void DrawToast()
     if (sUpdateToastUntil && sToastAch < 0) {
         const int32 w = 560, h = 80, x = (W - w) / 2, y = 12;
         WidePanel(x, y, w, h, kAccent, kPopFill);
-        Text(x + 24, y + 26, "UPDATE AVAILABLE", kAccent, F_HEAD);
+        Text(x + 24, y + 26, Port::Tr("UPDATE AVAILABLE"), kAccent, F_HEAD);
         char line[96];
-        snprintf(line, sizeof(line), "%s: SELECT > UPDATES", sUpdateToast);
+        snprintf(line, sizeof(line), Port::Tr("%s: SELECT > UPDATES"), sUpdateToast);
         Text(x + 24, y + 56, line, kText, F_BOLD, LEFT, w - 48);
         ShearEnd();
         return;
@@ -3970,7 +4093,7 @@ void DrawToast()
     const int32 w = 560, h = 80, x = (W - w) / 2, y = 12;
     WidePanel(x, y, w, h, kAccent, kPopFill);
     AchMark(sToastAch, x + 44, y + h / 2, 48, true);
-    Text(x + 88, y + 26, "ACHIEVEMENT!", kAccent, F_HEAD);
+    Text(x + 88, y + 26, Port::Tr("ACHIEVEMENT!"), kAccent, F_HEAD);
     Text(x + 88, y + 56, achievementList[sToastAch].name.c_str(), kText, F_BOLD, LEFT, w - 104);
     ShearEnd();
 }
@@ -4537,7 +4660,7 @@ void VitaUi::LoadPhase(const char *step, float lo, float hi)
     if (!sLoad.active)
         return;
     snprintf(sLoad.step, sizeof(sLoad.step), "%s", step);
-    for (char *c = sLoad.step; *c; ++c) *c = (char)toupper((unsigned char)*c);
+    Upper(sLoad.step);
     sLoad.detail[0] = 0;
     sLoad.lo = sLoad.frac = lo;
     sLoad.hi              = hi;
@@ -4560,7 +4683,7 @@ void VitaUi::LoadDetail(const char *file)
         return;
     const char *slash = strrchr(file, '/');
     snprintf(sLoad.detail, sizeof(sLoad.detail), "%s", slash ? slash + 1 : file);
-    for (char *c = sLoad.detail; *c; ++c) *c = (char)toupper((unsigned char)*c);
+    Upper(sLoad.detail);
     MaybeShowLoad(false);
 }
 

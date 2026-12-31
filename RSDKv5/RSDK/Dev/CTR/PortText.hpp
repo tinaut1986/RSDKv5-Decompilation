@@ -5,9 +5,10 @@
 // (port_text_i18n.c) does it: call sites keep the English literal (upper case) and Tr looks it up. The language is the
 // one the game uses (SKU::curSKU.language, which the game's options menu sets), read on every call, so the port follows
 // a change made in the game at once. Korean and the two Chinese fall back to English: the system font of the western
-// and Japanese consoles has no glyphs for them.
+// and Japanese consoles has no glyphs for them. Shared with the Vita's menu (Dev/Vita/VitaUi.cpp), which has a table of
+// its own too (Dev/Vita/VitaText.cpp) and stays in English in Japanese: it caches Latin letters only.
 
-#if RETRO_PLATFORM == RETRO_3DS
+#if RETRO_PLATFORM == RETRO_3DS || RETRO_PLATFORM == RETRO_VITA
 
 namespace RSDK
 {
@@ -21,6 +22,11 @@ const char *LanguageName();
 
 // `english` in the game's language; text with no entry comes back unchanged (new text degrades to English).
 const char *Tr(const char *english);
+
+#if RETRO_PLATFORM == RETRO_VITA
+enum { VITA_TEXT_COLS = 5 }; // EN, FR, IT, GE, SP
+extern const char *const kVitaText[][VITA_TEXT_COLS]; // a NULL row ends it
+#endif
 
 } // namespace Port
 } // namespace RSDK
