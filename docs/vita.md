@@ -318,6 +318,7 @@ Dev hooks of the Vita build (polled twice a second, files in the data folder; th
 | `debug/ach.txt` | an achievement's id (`ACH_GHZ`): unlocked as the game does (notice, tab, trophy; it stays), as the 3DS's `SITE ACH` |
 | `debug/char.txt` | EXTRAS > CHARACTER (0 default, 1 Sonic, 2 Tails, 3 Knuckles, 4 Mighty, 5 Ray), EXTRAS on with it; not saved. `debug/state.txt` has the mode and player 1's character |
 | `debug/spawn.txt` | an object class (`ActClear`), optionally a slot and `1` to freeze the engine (`GameOver 16 1`: the game over as a death with no lives left): made at player 1 as the game makes it; a class the scene has not loaded is logged |
+| `debug/look.txt` | `x y`, a place of the stage in pixels: the camera leaves the player and stays there until the stage loads again |
 | `debug/loadhold.txt` | a number of ms: every loading screen stays that much longer (Vita3K loads too fast to see it); delete it to stop |
 | `debug/uishot.req` | what is laid over the game (the SELECT menu, the loading screen; not in `shot.raw`) to `debug/uishot.raw` (u16 w, u16 h, RGBA rows), while the menu is open or during a `loadhold.txt` wait |
 | `debug/gpu.txt` | `gpu 0` / `record 0` / `gpu3d 1`: switch the renderer paths; `uilayer 0`: no UI layer (the in-stage menus drawn at the stage's size, as before) |
