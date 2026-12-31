@@ -479,6 +479,7 @@ bool Port::HideHud(uint16 classID)
         return false;
     if (hud == 0 || (hud == 1 && (tab != 0 || bottomOff))) // tab 0: GAME, which shows what the HUD shows (unless turned off)
         return false;
+    PortGame_hudPrompts = hud == 1; // AUTO hides the numbers only; HIDDEN everything
     // The HUD's stage class ID, looked up again when the stage's class list changes.
     static uint32 hudHash[4];
     static bool hashed;
