@@ -99,10 +99,13 @@ The bottom screen's themes (CLASSIC, OPTIONS, PAUSE, MAIN MENU) and the notice o
     ball in the bottom right corner, as the original), and the accept button (AUTO follows the console's own; cross or
     circle swaps accept and back in the game's menus and this one).
   * UPDATES: version, update, betas, check at start, and the notes of what is new.
-  * EXTRAS (when turned on): immortal, air jump (hold triangle), the character (Mania Mode: Sonic, Tails, Knuckles, and
-    Mighty and Ray with Plus; it changes at once in a stage) and a stage select.
+  * EXTRAS (when turned on): immortal, air jump (hold square), the character (Mania Mode: Sonic, Tails, Knuckles, and
+    Mighty and Ray with Plus; it changes at once in a stage), a stage select, and the monitors hidden near the goal
+    shown half transparent.
   * Four themes (OPTIONS > THEME): MAIN MENU, MANIA, PAUSE (the game's own menus, with its letters and art) and
     CLASSIC; the game's font or the system's (OPTIONS > FONT).
+* The menu, the loading box and the notices follow the language chosen in the game (English, French, Italian, German,
+  Spanish, Japanese; English in the others).
 * **Scaling**: SHARP (even pixels with soft edges), SMOOTH, PIXEL, and two pixel-perfect ones, one game pixel to one
   screen pixel at 960x544 or two at 480x272 (x2), which fill the screen in the stages and show more around the player.
   Menus stay 424x240.

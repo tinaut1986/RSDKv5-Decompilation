@@ -19,6 +19,7 @@ typedef struct {
     int invincible;       // frames of invincibility left (the item box's, not the hit's)
     int speedShoes;       // frames of speed shoes left
     int hyperRing;        // the hyper ring is on
+    int superReady;       // the HUD's Super prompt (50 rings, seven emeralds): 1 its button dimmed, 2 lit (now, in the air)
     int teamCount;        // Encore: the characters the HUD shows, leader first (0 elsewhere)
     int team[5];          // their IDs (ID_SONIC 1 .. ID_RAY 16): the leader, the buddy, then the stock (up to three)
 } PortGameInfo;
@@ -39,6 +40,9 @@ int Port_HasSecondPad(void);
 
 // EXTRAS > SPECIAL SPEED: the Special Stages' speed key (Sonic Mania Plus) works without the game's Debug Mode.
 extern int PortGame_ssSpeed;
+
+// EXTRAS > HIDDEN MONITORS: the item boxes the goal's signpost uncovers are drawn half transparent where they wait.
+extern int PortGame_hiddenBoxes;
 
 // EXTRAS > CHARACTER: called every frame with the character asked for (ID_SONIC 1 .. ID_RAY 16; 0: the game's own
 // choice, nothing done). Mania Mode only (not Encore, Time Attack or Competition, which have their own rules about
@@ -71,7 +75,10 @@ void PortGame_SceneMode(const char *category);
 // An entity whose draw the port skipped (the HUD hidden while the GAME tab shows its numbers). HUD_Draw also counts the
 // Encore character swap's cooldown down (HUD->swapCooldown, one step per drawn frame); with it skipped the cooldown
 // stayed at 60 after the first swap and every further one failed. It is counted down here instead.
+// With TOP HUD on AUTO (PortGame_hudPrompts) what the GAME tab does not show stays on the top screen: Time Attack's replay
+// and thumbs up, Encore's arrow over the character just swapped in. The Super icon goes to the tab with the numbers.
 void PortGame_HiddenDraw(unsigned short classID);
+extern int PortGame_hudPrompts;
 
 // Item boxes opened since the last call: their contents (the game's ITEMBOX_* numbering, which is also the frame of
 // the contents icon in Global/ItemBox.bin animation 2), at most `max`; returns how many. `reset` after a scene load:

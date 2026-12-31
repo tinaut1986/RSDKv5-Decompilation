@@ -32,6 +32,17 @@ void PortGame_GetInfo(PortGameInfo *out)
             out->invincible  = p->invincibleTimer;
             out->speedShoes  = p->speedShoesTimer;
             out->hyperRing   = p->hyperRing;
+            // The HUD's own conditions (HUD_LateUpdate for the icon, HUD_Draw for its button)
+            if (globals->gameMode < MODE_TIMEATTACK && SceneInfo->timeEnabled && p->rings >= 50 && p->superState < SUPERSTATE_SUPER
+                && out->emeralds >= 0x7F) {
+                out->superReady = 1;
+                if (p->state == Player_State_Air && p->jumpAbilityState == 1
+#if MANIA_USE_PLUS
+                    && (!Player->canSuperCB || Player->canSuperCB(true))
+#endif
+                )
+                    out->superReady = 2;
+            }
 #if MANIA_USE_PLUS
             // Encore's HUD shows the characters in place of the lives: the leader, the buddy (the sidekick's entity) and
             // the stock (HUD_Draw: GET_STOCK_ID 1..3)
@@ -49,10 +60,30 @@ void PortGame_GetInfo(PortGameInfo *out)
     }
 }
 
+int PortGame_hudPrompts = 0;
+
 void PortGame_HiddenDraw(unsigned short classID)
 {
+    if (!HUD || classID != HUD->classID)
+        return;
+    if (PortGame_hudPrompts && globals->gameMode != MODE_COMPETITION) {
+        // The game's own draw with its numbers out of the screen: what is left is what the bottom screen does not show
+        RSDK_THIS(HUD);
+        const Vector2 score = self->scorePos, time = self->timePos, rings = self->ringsPos, life = self->lifePos;
+        const int32 prompt = self->actionPromptPos;
+        self->scorePos.x = self->timePos.x = self->ringsPos.x = self->lifePos.x = -TO_FIXED(1024);
+        if (globals->gameMode < MODE_TIMEATTACK)
+            self->actionPromptPos = -TO_FIXED(32); // the Super icon: the GAME tab's
+        HUD_Draw(); // counts the swap's cooldown down too
+        self->actionPromptPos = prompt;
+        self->scorePos = score;
+        self->timePos  = time;
+        self->ringsPos = rings;
+        self->lifePos  = life;
+        return;
+    }
 #if MANIA_USE_PLUS
-    if (HUD && classID == HUD->classID && HUD->swapCooldown > 0)
+    if (HUD->swapCooldown > 0)
         --HUD->swapCooldown;
 #endif
 }
@@ -165,6 +196,108 @@ void PortGame_Describe(char *out, unsigned cap)
 }
 
 int PortGame_cameraAhead = 0;
+
+// Press Garden 2's boss (Heavy Shinobi), two faults of the game:
+// - The capsule (480 px past the boss) sets the camera's limits round itself as soon as a player is within 256 px, the boss
+//   beaten or not. Past the middle of the arena's right trunk that shuts the player between the new left limit and the
+//   trunk, which only goes when the boss is beaten, and the boss is out of reach. It waits for the boss now.
+// - A shuriken a player breaks takes two off the count of shurikens (its state goes on with the entity already cleared,
+//   so its time has run out too). The count goes below 0 (255) and the boss, which only jumps with none about, stands
+//   still until a player comes near. Counted from the entities now.
+static void BossGate_EggPrison_Update(void)
+{
+    bool32 alive = false;
+    if (HeavyShinobi && HeavyShinobi->classID) {
+        foreach_all(HeavyShinobi, boss)
+        {
+            if (boss->type == SHINOBI_MAIN)
+                alive = true;
+        }
+    }
+    if (!alive) {
+        EggPrison_Update();
+        return;
+    }
+
+    int32 boundsL[PLAYER_COUNT], boundsR[PLAYER_COUNT];
+    bool32 activeL[PLAYER_COUNT], activeR[PLAYER_COUNT];
+    for (int32 p = 0; p < PLAYER_COUNT; ++p) {
+        boundsL[p] = Zone->cameraBoundsL[p];
+        boundsR[p] = Zone->cameraBoundsR[p];
+        activeL[p] = Zone->playerBoundActiveL[p];
+        activeR[p] = Zone->playerBoundActiveR[p];
+    }
+    EggPrison_Update();
+    for (int32 p = 0; p < PLAYER_COUNT; ++p) {
+        Zone->cameraBoundsL[p]      = boundsL[p];
+        Zone->cameraBoundsR[p]      = boundsR[p];
+        Zone->playerBoundActiveL[p] = activeL[p];
+        Zone->playerBoundActiveR[p] = activeR[p];
+    }
+}
+
+static void HeavyShinobiFixes(void)
+{
+    if (!HeavyShinobi || !HeavyShinobi->classID)
+        return;
+    if (EggPrison && EggPrison->classID)
+        Port_SetUpdate(EggPrison->classID, BossGate_EggPrison_Update);
+    uint8 count = 0;
+    foreach_all(HeavyShinobi, shuriken)
+    {
+        if (shuriken->state == HeavyShinobi_StateAsteron_Thrown || shuriken->state == HeavyShinobi_StateAsteron_Explode)
+            ++count;
+    }
+    HeavyShinobi->activeShurikens = count;
+}
+
+// Studiopolis 2's boss (Weather Mobile), a fault of the game with two players: player 2's position wakes objects up too, so
+// a second player running ahead sets the arena, with player 1's camera limits, before player 1 is anywhere near. The last
+// bounds marker on the way (x 14724) then puts the bottom limit back to 2468, under the arena's floor (2240). The fight
+// goes on, but beating the boss in the wind or the rain takes the top limit from the bottom one: the camera goes under the
+// floor, and the capsule, which comes down with the screen, after it. The arena waits for player 1 now. On his own he
+// wakes the boss from nearer than this (half a screen and 128 px).
+static void WeatherMobileFix(void)
+{
+    if (!WeatherMobile || !WeatherMobile->classID)
+        return;
+    EntityPlayer *player1 = RSDK_GET_ENTITY(SLOT_PLAYER1, Player);
+    foreach_all(WeatherMobile, boss)
+    {
+        if (boss->state == WeatherMobile_State_SetupArena
+            && abs(boss->position.x - player1->position.x) > TO_FIXED(ScreenInfo->center.x + 256))
+            boss->timer = 0;
+    }
+}
+
+// EXTRAS > HIDDEN MONITORS: some acts hide item boxes near the goal, out of sight until the falling signpost lands on them
+// (SignPost_State_Falling). Drawn half transparent, as the game's own editor does. Only the drawing changes.
+int PortGame_hiddenBoxes = 0;
+static void Port_ItemBox_Draw(void)
+{
+    RSDK_THIS(ItemBox);
+    if (!self->hidden) {
+        ItemBox_Draw();
+        return;
+    }
+    const int32 inkEffect = self->inkEffect, alpha = self->alpha, drawFX = self->drawFX;
+    Vector2 contentsPos = self->position;
+    contentsPos.y += self->direction == FLIP_NONE ? -TO_FIXED(3) : TO_FIXED(3);
+    self->inkEffect = INK_ALPHA;
+    self->alpha     = 0x80;
+    self->drawFX    = FX_FLIP;
+    RSDK.DrawSprite(&self->boxAnimator, NULL, false);
+    RSDK.DrawSprite(&self->contentsAnimator, &contentsPos, false);
+    self->inkEffect = inkEffect;
+    self->alpha     = alpha;
+    self->drawFX    = drawFX;
+}
+
+static void HiddenBoxes(void)
+{
+    if (ItemBox && ItemBox->classID) // (not in a netplay match: one console's option)
+        Port_SetDraw(ItemBox->classID, PortGame_hiddenBoxes && !PortGame_netMatch ? Port_ItemBox_Draw : ItemBox_Draw);
+}
 
 // OPTIONS > CAMERA, AHEAD: each camera that follows a player looks ahead of him, by Camera.lookPos.x, which the game
 // adds to the screen's position (Camera_SetCameraBounds) before clamping it to the stage's bounds and uses for nothing
@@ -578,6 +711,9 @@ void PortGame_Tick(void)
         Port_SetDraw(PaperRoller->classID, Fast_PaperRoller_Draw);
 #endif
     MedalAchievements();
+    HeavyShinobiFixes();
+    WeatherMobileFix();
+    HiddenBoxes();
     CameraAhead();
 #if MANIA_USE_PLUS
     if (UFO_HUD && UFO_HUD->classID)

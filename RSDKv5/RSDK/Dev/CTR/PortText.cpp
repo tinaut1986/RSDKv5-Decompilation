@@ -1,7 +1,10 @@
 #include "RSDK/Core/RetroEngine.hpp"
 #include "RSDK/Dev/CTR/PortText.hpp"
+#if RETRO_PLATFORM == RETRO_VITA
+#include "RSDK/Dev/Vita/VitaUi.hpp"
+#endif
 
-#if RETRO_PLATFORM == RETRO_3DS
+#if RETRO_PLATFORM == RETRO_3DS || RETRO_PLATFORM == RETRO_VITA
 
 #include <string.h>
 
@@ -288,6 +291,13 @@ static const char *const kText[][COLS] = {
       "SPECIAL STAGES: JEDER DRUCK AUF X ERHÖHT DAS TEMPO UM EINE STUFE. NUR MIT PLUS",
       "FASES ESPECIALES: CADA PULSACIÓN DE X SUBE LA VELOCIDAD UN NIVEL. SOLO CON PLUS",
       "スペシャルステージ：Xを押すたびにスピードが1段階上がります。プラスのみ" },
+    { "HIDDEN MONITORS", "MONITEURS CACHÉS", "MONITOR NASCOSTI", "VERST. MONITORE", "MONIT. OCULTOS", "隠しモニター" },
+    { "SHOWS THE MONITORS HIDDEN NEAR THE GOAL. THE FALLING SIGNPOST STILL HAS TO HIT THEM",
+      "MONTRE LES MONITEURS CACHÉS PRÈS DE L'ARRIVÉE. LE PANNEAU DOIT TOUJOURS TOMBER DESSUS",
+      "MOSTRA I MONITOR NASCOSTI VICINO AL TRAGUARDO. IL CARTELLO DEVE COMUNQUE CADERCI SOPRA",
+      "ZEIGT DIE VERSTECKTEN MONITORE NAHE DEM ZIEL. DAS FALLENDE SCHILD MUSS SIE WEITERHIN TREFFEN",
+      "MUESTRA LOS MONITORES OCULTOS CERCA DE LA META. EL CARTEL TIENE QUE CAERLES ENCIMA IGUALMENTE",
+      "ゴール付近に隠されたモニターを表示します。落ちてくるゴール板を当てる必要があるのは同じです" },
     { "GO STRAIGHT TO ANY STAGE OF THE GAME", "ALLEZ DIRECTEMENT À N'IMPORTE QUEL NIVEAU DU JEU", "VAI DIRETTAMENTE A QUALSIASI LIVELLO DEL GIOCO",
       "SPRINGE DIREKT IN JEDES LEVEL DES SPIELS", "VE DIRECTAMENTE A CUALQUIER NIVEL DEL JUEGO", "ゲームのどのステージにもすぐに行けます" },
     { "CHARACTER", "PERSONNAGE", "PERSONAGGIO", "FIGUR", "PERSONAJE", "キャラクター" },
@@ -474,6 +484,10 @@ int Port::TextLanguage()
 #else
     const int l = gameVerInfo.language;
 #endif
+#if RETRO_PLATFORM == RETRO_VITA
+    if (l == LANGUAGE_JP && !VitaUi::HasJapanese())
+        return LANGUAGE_EN;
+#endif
     return l >= LANGUAGE_EN && l < COLS ? l : LANGUAGE_EN;
 }
 
@@ -488,6 +502,11 @@ const char *Port::Tr(const char *english)
     const int l = TextLanguage();
     if (!english || l == LANGUAGE_EN)
         return english;
+#if RETRO_PLATFORM == RETRO_VITA
+    for (int i = 0; kVitaText[i][0]; ++i)
+        if (!strcmp(kVitaText[i][0], english))
+            return kVitaText[i][l];
+#endif
     for (unsigned i = 0; i < sizeof(kText) / sizeof(kText[0]); ++i)
         if (!strcmp(kText[i][0], english))
             return kText[i][l];

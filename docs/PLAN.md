@@ -167,6 +167,11 @@ So the GPU order is: **tile layers** (largest everywhere), **Special Stage 3D** 
   (GameInfo.c) reports each box that reaches ItemBox_State_IconFinish once; an icon stays 2 s, a lasting power (shield,
   invincibility, speed shoes, hyper ring, super) as long as the player has it. Checked in Azahar with a lightning
   shield (`GOTO ItemBox 120` then `INPUT 11` breaks Green Hill 1's first box).
+- [x] The author's name (2026-12-28, `feat/author-credit`, owner): 3DS beside the OPTIONS heading and in UPDATES, Vita in UPDATES > VERSION and the LiveArea. Seen in Azahar and Vita3K.
+- [x] The charging battery (2026-12-28, `feat/battery-bubbles`, the owner's pick of several prototypes): gold shell, small
+  bubbles of light that drift from the tip to the left, calm so that the eye stays on the game. Only the battery is drawn
+  again, inside the top picture's frame (`DrawInTopFrame`), at each 80 ms step. The Vita's menu has it too. Checked with a
+  simulated battery in Azahar (`EXTRA_DEFINES=-DBATTERY_FAKE`) and Vita3K; not on a console yet, nor its cost on an Old 3DS.
 - [ ] U1.5 (2026-10-24, `feat/upstream-folder`, off `feat/game-tab-hud-art`) As in ../zelda-tmc-3ds: `Data.rsdk` is read
   from the original port's `/3ds/SonicMania/` when our folder has none (`LoadDataPack` -> `Port::UpstreamFallback`), and
   at boot, before the game reads its saves, a question on the bottom screen (`BottomUi::Ask`) offers once to copy that
@@ -251,6 +256,9 @@ So the GPU order is: **tile layers** (largest everywhere), **Special Stage 3D** 
   refuses, the screen says so with its code and the old power off and on advice.
 - 2026-11-30 (`feat/low-memory-autorestart`): RESTART goes by itself after a 5 s countdown in its label
   (`BottomUi::Ask`'s autoSeconds); EXIT (B) stops it. Checked on the New 3DS and the Old 2DS.
+  2026-12-29 (`fix/exit-without-home`): after that restart HOME is not running until the player presses HOME, and
+  leaving from the game's menu (EXIT) left the New 3DS dead. `Port::LeaveWithoutHome`, the end of `main`, asks APT for
+  HOME (C880CFFA, not found) and restarts the console, which ends in HOME. Checked on the New 3DS and the Old 2DS. As in ../legend-of-doom-3ds (#27).
 - 2026-11-30 (`fix/video-black`): on a New 3DS the converted videos flickered black with 3D on, looked wrong
   without it and, after a video, stayed black (Discord, KrystalKlarity; reproduced on the owner's New 3DS with her
   files, identical to ours). `SITE VIDSHOT` showed the Y2R slots all zero (`SET y2r 0`, the CPU, lit them): `EndY2R`

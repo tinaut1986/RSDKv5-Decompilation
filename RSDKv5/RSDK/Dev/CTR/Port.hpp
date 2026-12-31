@@ -32,6 +32,7 @@ extern bool achSound;   // ACHIEVEMENTS > SOUND: a sparkle when one unlocks
 extern bool extras;     // OPTIONS > EXTRAS: shows the EXTRAS tab (IMMORTAL, AIR JUMP, STAGES); off by default
 extern bool immortal;   // EXTRAS > IMMORTAL: player 1 kept invincible (PortGame_Immortal); saved, with EXTRAS on
 extern bool ssSpeed;    // EXTRAS > SPECIAL SPEED: X raises the Special Stages' speed level (Plus only; PortGame_ssSpeed); saved, with EXTRAS on
+extern bool hiddenBoxes; // EXTRAS > HIDDEN MONITORS: the boxes under the signpost drawn half transparent (PortGame_hiddenBoxes); saved, with EXTRAS on
 extern bool airJump;    // EXTRAS > AIR JUMP: hold the 3DS Y button in the air to keep rising (PortGame_AirJump); saved, with EXTRAS on
 // EXTRAS > CHARACTER: 0 the game's own choice, 1 Sonic, 2 Tails, 3 Knuckles, 4 Mighty, 5 Ray (Plus); player 1 becomes it
 // in Mania Mode, at once in a stage (PortGame_Character); saved, with EXTRAS on
@@ -68,6 +69,9 @@ void OfferPlus();
 bool LowMemoryStop(bool storageFailed = false);
 // Restarts the console into this title in the model's full memory mode (NS_RebootToTitle). Returns only on failure.
 Result RebootIntoGame();
+// The last thing main does. After RebootIntoGame the HOME menu is not running until the player presses HOME: leaving the
+// game then left the console on a dead black screen, so the console restarts instead, which ends in HOME.
+void LeaveWithoutHome();
 // One line on the memory the game got and who started it, for the boot log and the NOT ENOUGH MEMORY screen:
 // "MEM 64 MB, LIMIT 64 MB, TYPE 6, FROM 000400000F800100" (FROM: the title that jumped to the game, NONE from HOME).
 // Worked out on the first call (it reads the launch argument once) and kept.

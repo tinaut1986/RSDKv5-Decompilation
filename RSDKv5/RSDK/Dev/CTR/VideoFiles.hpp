@@ -14,7 +14,7 @@ namespace VideoFiles
 {
 
 int Count();     // the videos the game plays (the PC tool's list)
-int Converted(); // of those, the ones with a converted copy (looked up on the SD card at most every 5 s)
+int Converted(); // of those, the ones with a converted copy, counted by a thread each time OPTIONS opens (-1 until the first count ends)
 
 } // namespace VideoFiles
 } // namespace RSDK

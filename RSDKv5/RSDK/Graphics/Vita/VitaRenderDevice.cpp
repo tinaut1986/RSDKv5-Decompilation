@@ -505,6 +505,7 @@ static void ApplyGameSize()
 {
     int32 w, h;
     Port::GameSize(&w, &h);
+    h &= 0xFFF0; // as SetScreenSize does: 362 (WIDE VIEW) is 352, and compared as 362 it was set again every frame
     if (screens[0].size.x == w && screens[0].size.y == h)
         return;
     const int32 oldX = screens[0].center.x, oldY = screens[0].center.y;

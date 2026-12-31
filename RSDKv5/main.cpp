@@ -1,5 +1,8 @@
 #include "RSDK/Core/RetroEngine.hpp"
 #include "main.hpp"
+#if RETRO_PLATFORM == RETRO_3DS
+#include "RSDK/Dev/CTR/Port.hpp"
+#endif
 
 #if RETRO_PLATFORM == RETRO_VITA
 // newlib's heap (malloc): the engine's storage pools and the game. What is left of the ~365 MB user memory stays
@@ -176,6 +179,10 @@ int32 RSDK_main(int32 argc, char **argv, void *linkLogicPtr)
     int32 exitCode = RSDK::RunRetroEngine(argc, argv);
 
     RSDK::ReleaseCoreAPI();
+
+#if RETRO_PLATFORM == RETRO_3DS
+    RSDK::Port::LeaveWithoutHome();
+#endif
 
     return exitCode;
 }

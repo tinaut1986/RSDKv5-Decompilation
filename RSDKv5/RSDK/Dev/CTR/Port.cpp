@@ -38,6 +38,7 @@ bool Port::extras     = false;
 bool Port::immortal   = false;
 bool Port::airJump    = false;
 bool Port::ssSpeed    = false;
+bool Port::hiddenBoxes = false;
 int Port::character    = Port::CHAR_DEFAULT;
 bool Port::cameraAhead = false;
 bool Port::loadIcon    = false;
@@ -100,6 +101,8 @@ static bool ReadSettings(const char *path)
             Port::airJump = v != 0;
         else if (!strcmp(key, "ssspeed"))
             Port::ssSpeed = v != 0;
+        else if (!strcmp(key, "hiddenboxes"))
+            Port::hiddenBoxes = v != 0;
         else if (!strcmp(key, "character"))
             Port::character = v < 0 || v >= Port::CHAR_COUNT ? Port::CHAR_DEFAULT : v;
         else if (!strcmp(key, "camera"))
@@ -169,10 +172,10 @@ void Port::Save()
     char text[sizeof(sSaveText)];
     int n = snprintf(text, sizeof(text),
                      "frameskip=%d\nlock30=%d\ngpumode=%d\nfps=%d\nhud=%d\ntab=%d\nautoupdate=%d\nbetas=%d\nlook=%d\naccent=%d\nplus=%d\nplusasked=%d\n"
-                     "achnotice=%d\nachsound=%d\ndepth3d=%d\nextras=%d\nimmortal=%d\nairjump=%d\nssspeed=%d\ncamera=%d\ncharacter=%d\nloading=%d\nbottomoff=%d\n",
+                     "achnotice=%d\nachsound=%d\ndepth3d=%d\nextras=%d\nimmortal=%d\nairjump=%d\nssspeed=%d\nhiddenboxes=%d\ncamera=%d\ncharacter=%d\nloading=%d\nbottomoff=%d\n",
                      (int)frameSkip, (int)lock30, (int)GpuMode(), fps, hud, tab, (int)autoUpdate, (int)betas, theme, accent, (int)plus,
                      (int)plusAsked, achNotice, (int)achSound, depth3d, (int)extras, (int)(extras && immortal), (int)(extras && airJump),
-                     (int)(extras && ssSpeed),
+                     (int)(extras && ssSpeed), (int)(extras && hiddenBoxes),
                      (int)cameraAhead, extras ? character : 0, (int)loadIcon, (int)bottomOff);
 #if MANIA_DEV_TOOLS
     if (n > 0 && n < (int)sizeof(text))
@@ -217,7 +220,7 @@ void Port::SetExtras(bool on)
 {
     extras = on;
     if (!on)
-        immortal = airJump = ssSpeed = false, character = CHAR_DEFAULT;
+        immortal = airJump = ssSpeed = hiddenBoxes = false, character = CHAR_DEFAULT;
 }
 
 int Port_HasSecondPad(void) { return 0; }
@@ -229,6 +232,7 @@ void Port::ApplyExtras()
     PortGame_Immortal(immortal);
     PortGame_AirJump(airJump);
     PortGame_ssSpeed = ssSpeed; // read by GameInfo.c's Port_UFO_HUD_Update
+    PortGame_hiddenBoxes = hiddenBoxes; // read by GameInfo.c's HiddenBoxes
     PortGame_Character(character > CHAR_DEFAULT && character < CHAR_COUNT ? 1 << (character - 1) : 0);
     PortGame_cameraAhead = cameraAhead; // OPTIONS > CAMERA, read by PortGame_Tick
 }
@@ -402,6 +406,29 @@ Result Port::RebootIntoGame()
     return MAKERESULT(RL_PERMANENT, RS_CANCELED, RM_APPLICATION, RD_TIMEOUT);
 }
 
+void Port::LeaveWithoutHome()
+{
+    // APT answers "not found" (C880CFFA) while HOME is not running
+    bool home  = true;
+    Result res = APT_GetAppletInfo(APPID_HOMEMENU, NULL, NULL, &home, NULL, NULL);
+    const bool notFound = R_FAILED(res) && R_DESCRIPTION(res) == RD_NOT_FOUND;
+    DEV_LOG("exit: HOME running=%d (%08lX)", (int)(home && !notFound), (unsigned long)res);
+    if (!notFound && (R_FAILED(res) || home))
+        return;
+    res = APT_HardwareResetAsync();
+    DEV_LOG("exit: console restart asked (%08lX)", (unsigned long)res);
+    if (R_FAILED(res)) {
+        if (R_SUCCEEDED(res = nsInit()))
+            res = NS_RebootSystem();
+        DEV_LOG("exit: console restart asked to NS (%08lX)", (unsigned long)res);
+        if (R_FAILED(res))
+            return;
+    }
+    // the console goes down from here; wait for it rather than run on (10 s at most)
+    for (int i = 0; i < 100; ++i)
+        svcSleepThread(100000000LL);
+}
+
 void Port::OfferPlus()
 {
     if (plusAsked || plus || !BottomUi::Ready() || !DataHasPlus())
@@ -456,6 +483,7 @@ bool Port::HideHud(uint16 classID)
         return false;
     if (hud == 0 || (hud == 1 && (tab != 0 || bottomOff))) // tab 0: GAME, which shows what the HUD shows (unless turned off)
         return false;
+    PortGame_hudPrompts = hud == 1; // AUTO hides the numbers only; HIDDEN everything
     // The HUD's stage class ID, looked up again when the stage's class list changes.
     static uint32 hudHash[4];
     static bool hashed;

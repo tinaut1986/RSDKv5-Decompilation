@@ -766,8 +766,95 @@ static void BatteryThread(void *)
             sBatLevel = level;
         if (R_SUCCEEDED(PTMU_GetBatteryChargeState(&charging)))
             sBatCharging = charging != 0;
+#ifdef BATTERY_FAKE // to see it in an emulator (EXTRA_DEFINES=-DBATTERY_FAKE): 4 s at 72 %, 2 s at 12 %, 14 s charging
+        static int turn;
+        sBatPercent  = turn == 2 ? 12 : 72;
+        sBatCharging = turn > 2;
+        turn         = (turn + 1) % 10;
+#endif
         svcSleepThread(2000000000LL);
     }
+}
+
+// While it charges: a gold shell, the charge as water, and small bubbles of light that drift in it from the tip (at the
+// right) to the left. Calm on purpose, so that the eye stays on the game. A step every 80 ms, in a round of 40; -1: not charging.
+enum { BAT_X = W - 30, BAT_Y = 6, BAT_W = 26, BAT_H = 12, BAT_STEP_MS = 80, BAT_ROUND = 40, BUBBLE_LIFE = 30 };
+static int sBatDrawn = -1; // the step on the screen
+static int BatteryStep()
+{
+    return sBatCharging ? (int)(svcGetSystemTick() / (SYSCLOCK_ARM11 / 1000) / BAT_STEP_MS % BAT_ROUND) : -1;
+}
+
+static void DrawBubbles(int step, int filled)
+{
+    static const struct {
+        u8 start, y;
+    } kBubbles[] = { { 0, 7 }, { 9, 3 }, { 17, 8 }, { 26, 4 }, { 33, 6 } };
+    for (const auto &b : kBubbles) {
+        const int age = (step + BAT_ROUND - b.start) % BAT_ROUND;
+        if (age >= BUBBLE_LIFE)
+            continue;
+        const int col = BAT_W - 4 - age * 3 / 4;
+        float a       = age < 4 ? age / 4.0f : age > BUBBLE_LIFE - 5 ? (BUBBLE_LIFE - age) / 5.0f : 1; // in and out softly
+        a *= col <= filled ? 0.75f : 0.35f;                                                          // fainter out of the water
+        const float x = BAT_X + 1 + col, y = BAT_Y + b.y - (age / 6 & 1);
+        const u32 halo = C2D_Color32(190, 230, 255, (u8)(a * 153));
+        C2D_DrawRectSolid(x, y, 0.745f, 1, 1, C2D_Color32(235, 250, 255, (u8)(a * 255)));
+        C2D_DrawRectSolid(x + 1, y, 0.745f, 1, 1, halo);
+        C2D_DrawRectSolid(x, y + 1, 0.745f, 1, 1, halo);
+    }
+}
+
+// In pixels, 4x7 a digit: the system font is a blur at this size. With a dark edge, so what drifts behind does not eat it.
+static void DrawBatteryNumber(int value, bool edge)
+{
+    static const u8 kDigits[10][7] = { // a row each, bit 3 at the left
+        { 0x6, 0x9, 0x9, 0x9, 0x9, 0x9, 0x6 },
+        { 0x4, 0xC, 0x4, 0x4, 0x4, 0x4, 0xE },
+        { 0x6, 0x9, 0x1, 0x2, 0x4, 0x8, 0xF },
+        { 0xE, 0x1, 0x1, 0x6, 0x1, 0x1, 0xE },
+        { 0x2, 0x6, 0xA, 0xA, 0xF, 0x2, 0x2 },
+        { 0xF, 0x8, 0xE, 0x1, 0x1, 0x9, 0x6 },
+        { 0x6, 0x8, 0x8, 0xE, 0x9, 0x9, 0x6 },
+        { 0xF, 0x1, 0x2, 0x2, 0x4, 0x4, 0x4 },
+        { 0x6, 0x9, 0x9, 0x6, 0x9, 0x9, 0x6 },
+        { 0x6, 0x9, 0x9, 0x7, 0x1, 0x1, 0x6 }
+    };
+    char s[12];
+    const int n = snprintf(s, sizeof(s), "%d", value), x0 = BAT_X + BAT_W / 2 - (n * 5 - 1) / 2, y0 = BAT_Y + 3;
+    const auto lit = [&](int x, int y) { // x, y from the number's corner
+        return x >= 0 && y >= 0 && y < 7 && x < n * 5 && x % 5 < 4 && (kDigits[s[x / 5] - '0'][y] >> (3 - x % 5) & 1);
+    };
+    for (int y = -1; y < 8; ++y)
+        for (int x = -1; x <= n * 5; ++x) {
+            if (lit(x, y))
+                C2D_DrawRectSolid(x0 + x, y0 + y, 0.75f, 1, 1, Rgb(255, 255, 255));
+            else if (edge && (lit(x - 1, y) || lit(x + 1, y) || lit(x, y - 1) || lit(x, y + 1)))
+                C2D_DrawRectSolid(x0 + x, y0 + y, 0.748f, 1, 1, C2D_Color32(15, 45, 80, 210));
+        }
+}
+
+// The charge in percent inside it (BatteryThread). It covers all it draws on, so it can be drawn again alone (DrawInTopFrame).
+static void DrawBattery()
+{
+    const int percent = sBatPercent, level = sBatLevel, step = BatteryStep();
+    const bool charging = step >= 0;
+    const float bx = BAT_X, by = BAT_Y;
+    const u32 shell = charging ? Rgb(240, 205, 90) : T().battery;
+    C2D_DrawRectSolid(bx, by, 0.72f, BAT_W, BAT_H, shell);
+    C2D_DrawRectSolid(bx + BAT_W, by + 3, 0.72f, 2, 6, shell);
+    C2D_DrawRectSolid(bx + 1, by + 1, 0.73f, BAT_W - 2, BAT_H - 2, T().slant ? Rgb(0, 0, 0) : T().bg);
+    const bool low = percent >= 0 ? percent <= 15 : level <= 1, mid = percent >= 0 ? percent <= 35 : level == 2;
+    u32 fill = charging ? Rgb(90, 190, 240) : low ? Rgb(240, 100, 100) : mid ? Rgb(240, 200, 80) : Rgb(110, 220, 130);
+    const float share = percent >= 0 ? percent / 100.0f : (level > 5 ? 5 : level) / 5.0f, width = (BAT_W - 4) * share;
+    if (percent >= 0 || charging)
+        fill = MixC(fill, Rgb(0, 0, 0), 0.4f); // darker, so the white number and the bubbles read on it
+    C2D_DrawRectSolid(bx + 2, by + 2, 0.74f, width, BAT_H - 4, fill);
+    if (charging)
+        DrawBubbles(step, (int)(width + 0.5f));
+    sBatDrawn = step;
+    if (percent >= 0)
+        DrawBatteryNumber(percent, charging);
 }
 
 static void DrawTabBar()
@@ -797,24 +884,9 @@ static void DrawTabBar()
         DrawTabIcon(tabs[i], x + TAB_W / 2.0f, y + TAB_H / 2.0f, on ? Rgb(255, 255, 255) : T().tabIcon, 0.74f);
     }
 
-    // Battery, then the clock, at the right end: the charge in percent inside it (BatteryThread)
-    const int percent = sBatPercent, level = sBatLevel;
-    const bool charging = sBatCharging;
-    const float bx = W - 30, by = 6, bw = 26, bh = 12;
-    C2D_DrawRectSolid(bx, by, 0.72f, bw, bh, T().battery);
-    C2D_DrawRectSolid(bx + bw, by + 3, 0.72f, 2, 6, T().battery);
-    C2D_DrawRectSolid(bx + 1, by + 1, 0.73f, bw - 2, bh - 2, T().bg);
-    const bool low = percent >= 0 ? percent <= 15 : level <= 1, mid = percent >= 0 ? percent <= 35 : level == 2;
-    u32 fill = charging ? Rgb(100, 220, 255) : low ? Rgb(240, 100, 100) : mid ? Rgb(240, 200, 80) : Rgb(110, 220, 130);
-    const float share = percent >= 0 ? percent / 100.0f : (level > 5 ? 5 : level) / 5.0f;
-    if (percent >= 0)
-        fill = MixC(fill, Rgb(0, 0, 0), 0.4f); // darker, so the white number reads on it
-    C2D_DrawRectSolid(bx + 2, by + 2, 0.74f, (bw - 4) * share, bh - 4, fill);
-    if (percent >= 0) {
-        char pct[8];
-        snprintf(pct, sizeof(pct), "%d", percent);
-        Text(pct, bx + bw / 2.0f, by + 0.5f, 0.36f, Rgb(255, 255, 255), C2D_AlignCenter, 0.75f);
-    }
+    // Battery, then the clock, at the right end
+    DrawBattery();
+    const float bx = BAT_X, by = BAT_Y, bh = BAT_H;
     char clock[8];
     const time_t now = time(NULL);
     const struct tm *tm = gmtime(&now); // the 3DS clock is local time already
@@ -993,7 +1065,9 @@ enum ArtId {
     ART_STOCK = ART_LIFE + 5, // Encore's stock letters (HUD.bin animation 12), the same order; absent from data without Plus
     ART_RING = ART_STOCK + 5,
     ART_ITEM, // the item boxes' contents icons, by ITEMBOX_* (ItemBox.bin animation 2)
-    ART_COUNT = ART_ITEM + ITEM_TYPES,
+    ART_SUPER = ART_ITEM + ITEM_TYPES, // the Super icon and its button (SuperButtons.bin: animation 0; the Switch's X)
+    ART_SUPER_KEY,
+    ART_COUNT,
 };
 enum { ART_W = 256, ART_H = 128 };
 struct ArtFrame {
@@ -1047,6 +1121,8 @@ static bool LoadArt(const uint16 *pal = NULL)
     src[ART_RING] = { "Global/Ring.bin", 0, 0 };
     for (int i = 0; i < ITEM_TYPES; ++i)
         src[ART_ITEM + i] = { "Global/ItemBox.bin", 2, i };
+    src[ART_SUPER]     = { "Global/SuperButtons.bin", 0, 0 };
+    src[ART_SUPER_KEY] = { "Global/SuperButtons.bin", 4, 3 };
     const SpriteFrame *frames[ART_COUNT];
     for (int i = 0; i < ART_COUNT; ++i)
         if (!(frames[i] = FindFrame(src[i].file, src[i].anim, src[i].frame)) && i < ART_ITEM && (i < ART_STOCK || i >= ART_RING))
@@ -1592,11 +1668,12 @@ static float GameText(const char *s, float x, float cy, int set, u32 col, u32 al
 void BottomUi::LoadArtAtBoot()
 {
     // Once the game config (and with it the global palette rows the HUD uses) is loaded and before the first scene:
-    // the three sprite files, kept for the whole game (global scope; the stages that load them get the same entry),
+    // the four sprite files, kept for the whole game (global scope; the stages that load them get the same entry),
     // so the GAME tab has the game's art on the title screen and in the menus too. A few hundred KB of the STG pool.
     LoadSpriteAnimation("Global/HUD.bin", SCOPE_GLOBAL);
     LoadSpriteAnimation("Global/Ring.bin", SCOPE_GLOBAL);
     LoadSpriteAnimation("Global/ItemBox.bin", SCOPE_GLOBAL);
+    LoadSpriteAnimation("Global/SuperButtons.bin", SCOPE_GLOBAL);
     LoadArt(globalPalette[0]); // no scene has set the palette yet: the game config's global rows, where the HUD's are
     LoadEmeraldArt();
     LoadSpinnerArt();
@@ -1699,6 +1776,9 @@ static void ExpireItems(const PortGameInfo &gi)
             ItemRemove(i);
     }
 }
+
+// The game's Super prompt, here while the top screen's HUD is hidden (TOP HUD on AUTO or HIDDEN): 0 no, 1 dimmed, 2 lit
+static int SuperShown(const PortGameInfo &gi) { return Port::hud != 0 && !NetPlay::Playing() ? gi.superReady : 0; }
 
 static bool Flash() { return (svcGetSystemTick() / (SYSCLOCK_ARM11 * 8 / 60)) & 1; } // the HUD's 8-frame blink
 
@@ -1901,8 +1981,18 @@ static void DrawGameTab()
     // The item boxes picked (PollItems), their icons in a row at twice their size
     ExpireItems(gi);
     if (sArtReady) {
+        // The Super prompt at the right end, as on the top screen: the button (half seen until it does something), the icon
+        const int super = SuperShown(gi);
+        if (super && sArt[ART_SUPER].w > 0 && sArt[ART_SUPER_KEY].w > 0) {
+            const ArtFrame &icon = sArt[ART_SUPER], &key = sArt[ART_SUPER_KEY];
+            const float ix = W - 8 - icon.w * ART_SCALE, kx = ix - 4 - key.w * ART_SCALE, iy = y - 2; // (the button is taller: whole on the screen)
+            C2D_ImageTint half;
+            C2D_AlphaImageTint(&half, 0.5f);
+            C2D_DrawImageAt(icon.img, ix, iy, 0.33f, NULL, ART_SCALE, ART_SCALE);
+            C2D_DrawImageAt(key.img, kx, iy + (icon.h - key.h) * ART_SCALE / 2.0f, 0.33f, super == 2 ? NULL : &half, ART_SCALE, ART_SCALE);
+        }
         float x = 10;
-        for (int i = 0; i < sItemCount; ++i) {
+        for (int i = super && sItemCount > 6 ? sItemCount - 6 : 0; i < sItemCount; ++i) { // (room for six beside it)
             const ArtFrame &a = sArt[ART_ITEM + sItems[i].type];
             if (!a.w)
                 continue;
@@ -1997,6 +2087,8 @@ static void ExplainVideos()
 {
     static char status[96], fmt[96];
     const int n = VideoFiles::Converted(), all = VideoFiles::Count();
+    if (n < 0)
+        return;
     snprintf(fmt, sizeof(fmt), "%s", Tr("%d OF %d VIDEOS ARE CONVERTED FOR THE 3DS."));
     snprintf(status, sizeof(status), fmt, n, all);
     const char *lines[] = { status, Tr("THE OTHERS PLAY AT A FEW FRAMES A SECOND. CONVERT THEM ON A PC WITH TOOLS/CONVERT-VIDEOS.PY AND COPY "
@@ -2062,8 +2154,11 @@ static void OptValue(int i, char *o, unsigned cap, u32 *col)
             break;
         case OPT_VIDEOS: { // converted / all (VideoFiles.cpp)
             const int n = VideoFiles::Converted(), all = VideoFiles::Count();
-            snprintf(o, cap, "%d/%d", n, all);
-            *col = n == all ? good : warn;
+            if (n < 0) // being counted
+                snprintf(o, cap, "-/%d", all);
+            else
+                snprintf(o, cap, "%d/%d", n, all);
+            *col = n < 0 ? dim : n == all ? good : warn;
             break;
         }
         default: // OPT_PLUS: a change counts from the next start, until then in the warning colour
@@ -2580,6 +2675,10 @@ static void DrawUpdatesTab()
     }
     const char *hint = sUpdConfirm ? "UNSAVED PROGRESS IS LOST" : sUpdHint ? sUpdHint : st.version[0] ? "TAP RELEASE FOR WHAT'S NEW" : "";
     Text(Tr(hint), W / 2.0f, USTATUS_Y + USTATUS_H + 8, 0.4f, sUpdConfirm ? warn : T().footer, C2D_AlignCenter, 0.32f);
+    // Who makes the port and where it comes from: its installers get shared without the page. Here and not in OPTIONS
+    // because every theme has this tab as it is
+    Text("SONIC MANIA 3DS BY TINAUT1986", W / 2.0f, UACTION_Y - 40, 0.42f, T().text, C2D_AlignCenter, 0.32f);
+    Text("github.com/tinaut1986/RSDKv5-Decompilation", W / 2.0f, UACTION_Y - 25, 0.4f, T().footer, C2D_AlignCenter, 0.32f);
 
     Button(8, UACTION_Y, W - 16, 26, UpdateAction(st), sPressed == UHIT_ACTION, sUpdConfirm ? warn : T().cellEdge, T().text, 0.3f);
 }
@@ -3482,23 +3581,24 @@ static int PickInput(u32 held, u32 down, const touchPosition &t)
 
 // ---------------------------------------------------------------- EXTRAS tab
 
-// OPTIONS > EXTRAS on: IMMORTAL, AIR JUMP and SPECIAL SPEED (switches), CHARACTER (a choice; all saved while EXTRAS is on) and STAGES,
+// OPTIONS > EXTRAS on: IMMORTAL, AIR JUMP, SPECIAL SPEED and HIDDEN MONITORS (switches), CHARACTER (a choice; all saved while EXTRAS is on) and STAGES,
 // which opens the list above over this tab. The cells are the OPTIONS tab's; under them, what the last one touched does.
-enum { EXT_IMMORTAL, EXT_AIRJUMP, EXT_CHARACTER, EXT_STAGES, EXT_SPEED, EXT_COUNT };
-static const char *const kExtName[EXT_COUNT] = { "IMMORTAL", "AIR JUMP", "CHARACTER", "STAGES", "SPECIAL SPEED" };
+enum { EXT_IMMORTAL, EXT_AIRJUMP, EXT_CHARACTER, EXT_STAGES, EXT_SPEED, EXT_HIDDEN, EXT_COUNT };
+static const char *const kExtName[EXT_COUNT] = { "IMMORTAL", "AIR JUMP", "CHARACTER", "STAGES", "SPECIAL SPEED", "HIDDEN MONITORS" };
 static const char *const kExtHelp[EXT_COUNT] = {
     "ENEMIES AND SPIKES DO NOT HURT, AND THERE IS NO DROWNING OR CRUSHING. PITS STILL KILL",
     "HOLD Y IN THE AIR TO KEEP RISING",
     "MANIA MODE: PLAYER 1 BECOMES THIS CHARACTER AT ONCE IN A STAGE, OR FROM THE NEXT STAGE ON. DEFAULT: THE SAVE'S OWN",
     "GO STRAIGHT TO ANY STAGE OF THE GAME",
     "SPECIAL STAGES: EACH PRESS OF X RAISES THE SPEED ONE LEVEL. ONLY WITH PLUS",
+    "SHOWS THE MONITORS HIDDEN NEAR THE GOAL. THE FALLING SIGNPOST STILL HAS TO HIT THEM",
 };
 static const char *const kCharName[Port::CHAR_COUNT] = { "DEFAULT", "SONIC", "TAILS", "KNUCKLES", "MIGHTY", "RAY" };
 // EXTRAS > CHARACTER's choices: Mighty and Ray with Plus only
 static int CharCount() { return Port::plus ? Port::CHAR_COUNT : Port::CHAR_MIGHTY; }
 static const char *ExtValue(int i, bool *on)
 {
-    *on = i == EXT_IMMORTAL ? Port::immortal : i == EXT_AIRJUMP ? Port::airJump : i == EXT_SPEED ? Port::ssSpeed : i == EXT_CHARACTER ? Port::character != Port::CHAR_DEFAULT : false;
+    *on = i == EXT_IMMORTAL ? Port::immortal : i == EXT_AIRJUMP ? Port::airJump : i == EXT_SPEED ? Port::ssSpeed : i == EXT_HIDDEN ? Port::hiddenBoxes : i == EXT_CHARACTER ? Port::character != Port::CHAR_DEFAULT : false;
     return i == EXT_STAGES ? "OPEN" : i == EXT_CHARACTER ? kCharName[Port::character] : *on ? "ON" : "OFF";
 }
 static int sLastExt = -1;
@@ -3541,6 +3641,7 @@ static void ExtrasTap(int i)
         case EXT_IMMORTAL: Port::immortal = !Port::immortal; break;
         case EXT_AIRJUMP: Port::airJump = !Port::airJump; break;
         case EXT_SPEED: Port::ssSpeed = !Port::ssSpeed; break;
+        case EXT_HIDDEN: Port::hiddenBoxes = !Port::hiddenBoxes; break;
         case EXT_CHARACTER: Port::character = (Port::character + 1) % CharCount(); break;
         case EXT_STAGES:
             sPick       = 1;
@@ -3751,12 +3852,13 @@ static void DrawManiaHeading(int heading)
         GameText(heading ? "EXTRAS" : "OPTIONS", cx, cy, GS_MEDIUM, MlAccent(), C2D_AlignCenter, 0.31f);
     if (menu)
         return;
-    GameText("SONIC MANIA 3DS", W - 8, by + 10, GS_SMALLFONT, MlDim(), C2D_AlignRight, 0.31f);
+    GameText("SONIC MANIA 3DS", W - 8, by + 4, GS_SMALLFONT, MlDim(), C2D_AlignRight, 0.31f);
     char ver[32]; // the version without the build's commit
     snprintf(ver, sizeof(ver), "V%s", PORT_VERSION_LABEL);
     if (strchr(ver, '+'))
         *strchr(ver, '+') = 0;
-    GameText(ver, W - 8, by + 22, GS_SMALLFONT, MlDim(), C2D_AlignRight, 0.31f);
+    GameText("BY TINAUT1986", W - 8, by + 15, GS_SMALLFONT, MlDim(), C2D_AlignRight, 0.31f);
+    GameText(ver, W - 8, by + 26, GS_SMALLFONT, MlDim(), C2D_AlignRight, 0.31f);
 }
 
 // PauseMenu's red band, its right end slanted back, the name on a black slanted box in it; the port's name at the right
@@ -3775,8 +3877,9 @@ static void DrawPauseHeading(int heading)
     snprintf(ver, sizeof(ver), "V%s", PORT_VERSION_LABEL);
     if (strchr(ver, '+'))
         *strchr(ver, '+') = 0;
-    GameText("SONIC MANIA 3DS", W - 8, top + 7, GS_SMALLFONT, MlDim(), C2D_AlignRight, 0.31f);
-    GameText(ver, W - 8, top + 19, GS_SMALLFONT, MlDim(), C2D_AlignRight, 0.31f);
+    GameText("SONIC MANIA 3DS", W - 8, top + 2, GS_SMALLFONT, MlDim(), C2D_AlignRight, 0.31f);
+    GameText("BY TINAUT1986", W - 8, top + 13, GS_SMALLFONT, MlDim(), C2D_AlignRight, 0.31f);
+    GameText(ver, W - 8, top + 24, GS_SMALLFONT, MlDim(), C2D_AlignRight, 0.31f);
 }
 
 // UIInfoLabel: the chosen row's help (the system font: the game's small one is too wide to read in four lines), centred on a black slanted box at the bottom; returns its top
@@ -4893,10 +4996,14 @@ void BottomUi::DrawInTopFrame()
     // a frame of its own waits for the GPU to finish the top picture, which the four redraws a second can afford and
     // sixty could not.
     // And the RINGS box while there are none, at each turn of its label's blink.
+    // And, on every tab, the charging battery at each step of its bubbles.
     // Not over the screen turned off, nor over its wipe (issue #31: the two boxes went on flashing on the black).
     if (Port::bottomOff || sWipe.active)
         return;
-    if (!sReady || !(sTimeBox.shown || sRingsBox.shown) || Port::tab != TAB_GAME || UpdatePromptShown())
+    // (what covers the tab bar holds the bubbles still: the notices, the dimmed boxes)
+    const bool battery = sBatDrawn >= 0 && BatteryStep() >= 0 && BatteryStep() != sBatDrawn && !sInfo.open && sToastAch < 0 && !NetWaitShown();
+    const bool boxes   = (sTimeBox.shown || sRingsBox.shown) && Port::tab == TAB_GAME;
+    if (!sReady || !(boxes || battery) || UpdatePromptShown())
         return;
     float p;
     unsigned secs;
@@ -4907,15 +5014,15 @@ void BottomUi::DrawInTopFrame()
     if (!DevTools::swBottomUi)
         return;
 #endif
-    const bool timeMoved = sTimeBox.shown && (sTimeBox.m != sceneInfo.minutes || sTimeBox.sec != sceneInfo.seconds || sTimeBox.ms != sceneInfo.milliseconds);
+    const bool timeMoved = boxes && sTimeBox.shown && (sTimeBox.m != sceneInfo.minutes || sTimeBox.sec != sceneInfo.seconds || sTimeBox.ms != sceneInfo.milliseconds);
     PortGameInfo gi;
     bool blink = false;
-    if (sRingsBox.shown && Flash() != sRingsBox.flash) {
+    if (boxes && sRingsBox.shown && Flash() != sRingsBox.flash) {
         PortGame_GetInfo(&gi);
         blink = gi.playerValid && !gi.rings;
         sRingsBox.flash = Flash();
     }
-    if (!timeMoved && !blink)
+    if (!timeMoved && !blink && !battery)
         return;
     sTimeBox.m   = (int8)sceneInfo.minutes;
     sTimeBox.sec = (int8)sceneInfo.seconds;
@@ -4932,6 +5039,8 @@ void BottomUi::DrawInTopFrame()
         DrawTimeBox(0, sTimeBox.x, sTimeBox.y, sTimeBox.w, sTimeBox.h, true);
     if (blink)
         DrawRingsBox(sRingsBox.x, sRingsBox.y, sRingsBox.w, sRingsBox.h, true, 0);
+    if (battery)
+        DrawBattery();
     sNoShadow = false;
     C2D_Flush();
 }
@@ -5515,7 +5624,7 @@ static u32 ShownKey()
         PortGame_GetInfo(&gi);
         ExpireItems(gi);
         add(sceneInfo.activeCategory), add(sceneInfo.listPos), add(gi.gameMode), add(gi.character), add(gi.sidekick), add(gi.saveSlot);
-        add(gi.playerValid), add(gi.rings), add(gi.score), add(gi.lives), add(gi.emeralds), add(gi.teamCount);
+        add(gi.playerValid), add(gi.rings), add(gi.score), add(gi.lives), add(gi.emeralds), add(gi.teamCount), add(SuperShown(gi));
         for (int i = 0; i < gi.teamCount; ++i) add(gi.team[i]);
         for (int i = 0; i < sItemCount; ++i) add(sItems[i].type);
         add(sItemCount), add(LoadArt()), add(sEmeraldReady);
