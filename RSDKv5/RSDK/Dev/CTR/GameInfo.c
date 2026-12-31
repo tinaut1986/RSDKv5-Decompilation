@@ -271,13 +271,20 @@ static void WeatherMobileFix(void)
 }
 
 // EXTRAS > HIDDEN MONITORS: some acts hide item boxes near the goal, out of sight until the falling signpost lands on them
-// (SignPost_State_Falling). Drawn half transparent, as the game's own editor does. Only the drawing changes.
+// (SignPost_State_Falling). Drawn half transparent, as the game's own editor does. They are buried in the floor, which most
+// zones have in FG High, over the objects: they are drawn after it (in Lava Reef, after the rock piles that cover its
+// floor). Only the drawing changes.
 int PortGame_hiddenBoxes = 0;
 static void Port_ItemBox_Draw(void)
 {
     RSDK_THIS(ItemBox);
     if (!self->hidden) {
         ItemBox_Draw();
+        return;
+    }
+    const int32 drawGroup = LRZRockPile && LRZRockPile->classID ? Zone->playerDrawGroup[1] : Zone->objectDrawGroup[1];
+    if (SceneInfo->currentDrawGroup < drawGroup) {
+        RSDK.AddDrawListRef(drawGroup, SceneInfo->entitySlot);
         return;
     }
     const int32 inkEffect = self->inkEffect, alpha = self->alpha, drawFX = self->drawFX;
