@@ -431,7 +431,7 @@ NetLink::MatchConfig Config(bool resync)
             if (!strcmp(sceneInfo.listCategory[i].name, "Mania Mode")) {
                 c.category = (uint8)i;
                 c.listPos  = (uint16)(sceneInfo.listCategory[i].sceneOffsetStart
-                                     + PortGame_ZoneListPos(sPick.zone, sPick.act, c.mode == NetLink::MODE_COOP && c.character[0] == 4));
+                                     + PortGame_ZoneListPos(sPick.zone, sPick.act, c.mode == NetLink::MODE_VERSUS || c.character[0] == 4));
             }
         const uint8 last = c.plus ? 16 : 4; // Mighty and Ray: Plus only
         for (uint8 &id : c.character)
@@ -587,7 +587,7 @@ Choice &NetPlay::Pick() { return sPick; }
 bool NetPlay::VersusAct(int zone, int act)
 {
     // bit 0: act 1, bit 1: act 2
-    static const uint8 kActs[ZONES] = { 3, 3, 3, 3, 3, 3, 3, 2, 3, 3, 3, 3 };
+    static const uint8 kActs[ZONES] = { 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3 };
     return zone >= 0 && zone < ZONES && (kActs[zone] >> (act & 1) & 1);
 }
 

@@ -291,6 +291,8 @@ static const VersusGoal kVersusGoals[] = {
     { "LRZ1", 0, 686, 21760, 2024, 512, 256, 0, 0, 80, 128 },
     { "LRZ2", 1, 1058, 16000, 1320, 512, 256, 0, 0, 64, 32 }, // two ways out
     { "LRZ2", 1, 943, 17024, 280, 512, 256, 0, 0, 225, 32 },
+    // not at the gate: from here on the way up is climbed or glided, and not everybody can. Every way falls into this valley
+    { "MSZ", 0, 791, 8500, 4010, 512, 256, 0, -42, 700, 32 },
     { "MMZ", 0, 780, 15520, 2280, 512, 256, 0, 0, 92, 32 },
     { "MMZ", 1, 923, 16068, 2616, 512, 5126, 0, 0, 2563, 42 },
     { "PSZ1", -1, 728, 15608, 744, 512, 256, 0, 0, 426, 32 },
@@ -1114,6 +1116,104 @@ static void VersusFarPlanes(void)
     }
 }
 
+// Mirage Saloon 1, by Knuckles' way in (the other one is a ride on the Tornado, for one player). Up at the top the colours go
+// from dusk to day, for everybody, when player 1 gets there. Each screen goes by its own player here, and back again when
+// they come down (a player who dies, or the swap monitor). Palette 3 is dusk, 4 is day; 1 and 2 are the day's sparkle.
+#define DAY_FADE (256)
+static struct {
+    int32 day[2]; // how far each screen is (0: dusk, DAY_FADE: day)
+    uint8 begun, waves, sparkle;
+} sVersusSaloon;
+
+static void Versus_MSZ1_Background(void)
+{
+    const int32 day = sVersusSaloon.day[SceneInfo->currentScreenID & 1];
+    if (day < DAY_FADE) {
+        if (day)
+            RSDK.SetLimitedFade(0, 3, 4, day, 128, 255);
+        else
+            RSDK.CopyPalette(3, 128, 0, 128, 128);
+    }
+    else {
+        RSDK.CopyPalette(4, 128, 0, 128, 128);
+        RSDK.SetLimitedFade(0, 1, 2, sVersusSaloon.sparkle, 204, 207);
+    }
+    const uint8 waves = day >= DAY_FADE; // the heat haze over the background
+    if (waves != sVersusSaloon.waves) {
+        sVersusSaloon.waves = waves;
+        for (int32 i = 0; i < 0x400; ++i) MSZSetup->background1->deformationData[i] = waves ? MSZSetup->deformData[i & 0x1F] : 0;
+    }
+}
+
+// The way up in the middle of the act is climbed or glided too: two springs for who cannot. The first, on the platform over
+// the spikes, is stronger than any of the game's and goes all the way up; the second is for who falls back half way.
+// Their slots are past the scene's.
+#define SALOON_SPRING_X (6476)
+static void VersusSaloonSprings(void)
+{
+    static const int16 springs[][2] = { { SALOON_SPRING_X, 3764 }, { 6508, 3480 } };
+    for (int32 i = 0; i < 2; ++i) {
+        EntitySpring *spring = RSDK_GET_ENTITY(RESERVE_ENTITY_COUNT + 2000 + i, Spring);
+        RSDK.ResetEntity(spring, Spring->classID, NULL);
+        spring->classID     = Spring->classID;
+        spring->interaction = true;
+        spring->type        = 1; // a red one that looks up
+        spring->position.x  = TO_FIXED(springs[i][0]);
+        spring->position.y  = TO_FIXED(springs[i][1]);
+        Entity *current     = SceneInfo->entity;
+        SceneInfo->entity   = (Entity *)spring;
+        Spring_Create(NULL);
+        if (!i)
+            spring->velocity.y = -TO_FIXED(19);
+        SceneInfo->entity = current;
+    }
+}
+
+static void VersusSaloon(void)
+{
+    if (!sVersusSaloon.begun) {
+        sVersusSaloon.begun = true;
+        foreach_all(MSZSetup, setup) { destroyEntity(setup); } // the one that waits for player 1
+        VersusSaloonSprings();
+        RSDK.CopyPalette(4, 128, 1, 128, 128);
+        RSDK.CopyPalette(4, 128, 2, 128, 128);
+        RSDK.RotatePalette(2, 204, 207, false);
+    }
+    if (!(Zone->timer & 3)) {
+        ++MSZSetup->background1->deformationOffset;
+        RSDK.RotatePalette(3, 240, 243, false); // (the game turns palette 0's, which is written again for every screen)
+        RSDK.RotatePalette(4, 240, 243, false);
+    }
+    const int32 sparkle = sVersusSaloon.sparkle + 6;
+    if (sparkle > 255) {
+        RSDK.RotatePalette(1, 204, 207, false);
+        RSDK.RotatePalette(2, 204, 207, false);
+    }
+    sVersusSaloon.sparkle = sparkle;
+    for (int32 p = 0; p < 2; ++p) {
+        EntityPlayer *player = RSDK_GET_ENTITY(p, Player);
+        if (player->classID != Player->classID || !Player_CheckValidState(player))
+            continue;
+        // the gap over the first spring is a narrow one: off it, in the middle
+        if (player->velocity.y < -TO_FIXED(18) && abs(player->position.x - TO_FIXED(SALOON_SPRING_X)) < TO_FIXED(32)
+            && abs(player->position.y - TO_FIXED(3730)) < TO_FIXED(40))
+            player->position.x = TO_FIXED(SALOON_SPRING_X);
+        int32 *day = &sVersusSaloon.day[p];
+        if (player->position.y < TO_FIXED(*day ? 1900 : 1600))
+            *day = MIN(*day + 4, DAY_FADE);
+        else
+            *day = MAX(*day - 4, 0);
+    }
+}
+
+static void Versus_PaintingEyes_Draw(void)
+{
+    if (globals->gameMode != MODE_COMPETITION)
+        PaintingEyes_Draw();
+    else
+        VersusOwnScreen(PaintingEyes_Draw);
+}
+
 static struct {
     uint8 begun, dead[2];
 } sVersusPlay;
@@ -1128,6 +1228,7 @@ static void VersusClear(void)
     memset(sVersusLoopShift, 0, sizeof(sVersusLoopShift));
     memset(sVersusSub, 0, sizeof(sVersusSub));
     memset(sVersusCity, 0, sizeof(sVersusCity));
+    memset(&sVersusSaloon, 0, sizeof(sVersusSaloon));
     memset(&sVersusPlay, 0, sizeof(sVersusPlay));
 }
 
@@ -1156,6 +1257,8 @@ static void VersusActs(void)
         Port_SetUpdate(CrashTest->classID, Versus_CrashTest_Update);
     if (MetalArm && MetalArm->classID)
         Port_SetUpdate(MetalArm->classID, Versus_MetalArm_Update);
+    if (PaintingEyes && PaintingEyes->classID)
+        Port_SetDraw(PaintingEyes->classID, Versus_PaintingEyes_Draw);
     if (FarPlane && FarPlane->classID) {
         Port_SetLateUpdate(FarPlane->classID, Versus_FarPlane_LateUpdate);
         Port_SetDraw(FarPlane->classID, Versus_FarPlane_Draw);
@@ -1214,6 +1317,10 @@ static void VersusActs(void)
     }
     if (FarPlane && FarPlane->classID && FarPlane->layerID != (uint16)-1)
         VersusFarPlanes();
+    if (MSZSetup && MSZSetup->classID && RSDK.CheckSceneFolder("MSZ") && !Zone->actID) {
+        RSDK.SetDrawGroupProperties(0, false, Versus_MSZ1_Background);
+        VersusSaloon();
+    }
 
     if (PortGame_netMatch && PortGame_endlessLives) {
         for (int32 p = 0; p < 2; ++p) {
