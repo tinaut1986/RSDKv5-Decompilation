@@ -291,6 +291,7 @@ static const VersusGoal kVersusGoals[] = {
     { "LRZ1", 0, 686, 21760, 2024, 512, 256, 0, 0, 80, 128 },
     { "LRZ2", 1, 1058, 16000, 1320, 512, 256, 0, 0, 64, 32 }, // two ways out
     { "LRZ2", 1, 943, 17024, 280, 512, 256, 0, 0, 225, 32 },
+    { "MMZ", 0, 780, 15520, 2280, 512, 256, 0, 0, 92, 32 },
     { "MMZ", 1, 923, 16068, 2616, 512, 5126, 0, 0, 2563, 42 },
     { "PSZ1", -1, 728, 15608, 744, 512, 256, 0, 0, 426, 32 },
     { "OOZ2", -1, 479, 15296, 1736, 512, 256, 0, 0, 1692, 32 },
@@ -904,6 +905,215 @@ static void Versus_MetalArm_Update(void)
     }
 }
 
+// Metallic Madness 1: the see-saws throw the player into the background, a part of the map further down that the game draws at
+// half the size behind the part it belongs to. One background, one place for it and one camera, player 1's, for the whole
+// game: each screen has its own here. Nothing the game goes by may come from the drawing: a console can skip a picture.
+#define FARPLANE_Y (3072) // from here down the map is background
+
+static EntityFarPlane *VersusFarPlane(int32 x) // the one a place belongs to (each is straight above its background)
+{
+    EntityFarPlane *nearest = NULL;
+    foreach_all(FarPlane, plane)
+    {
+        if (!nearest || abs(plane->position.x - x) < abs(nearest->position.x - x))
+            nearest = plane;
+    }
+    return nearest;
+}
+
+static EntityFarPlane *VersusFarPlaneOn(int32 screen) // the one that screen has in sight
+{
+    const RSDKScreenInfo *view = &ScreenInfo[screen];
+    foreach_all(FarPlane, plane)
+    {
+        if (abs(plane->position.x - TO_FIXED(view->position.x + view->center.x)) <= plane->updateRange.x + TO_FIXED(view->center.x)
+            && abs(plane->position.y - TO_FIXED(view->position.y + view->center.y)) <= plane->updateRange.y + TO_FIXED(view->center.y))
+            foreach_return plane;
+    }
+    return NULL;
+}
+
+static void VersusFarPlanePlaces(const EntityFarPlane *plane)
+{
+    FarPlane->originPos = plane->origin;
+    FarPlane->position  = plane->position;
+}
+
+static void Versus_FarPlane_LateUpdate(void)
+{
+    RSDK_THIS(FarPlane);
+    if (globals->gameMode != MODE_COMPETITION) {
+        FarPlane_LateUpdate();
+        return;
+    }
+    if (self->active == ACTIVE_ALWAYS) {
+        FarPlane_SetupEntities();
+        for (int32 i = 0; i < self->entityCount; ++i) { // (the see-saws tell which side they are on by their size, set when drawn)
+            Entity *child = RSDK_GET_ENTITY_GEN(self->entitySlots[i]);
+            child->drawFX |= FX_SCALE;
+            child->scale.x = child->scale.y = 0x100;
+        }
+    }
+    else if (self->active == ACTIVE_BOUNDS) {
+        self->active = ACTIVE_NORMAL;
+        FarPlane_SetEntityActivities(ACTIVE_NORMAL);
+    }
+    else if (!RSDK.CheckOnScreen(self, NULL)) {
+        self->active = ACTIVE_BOUNDS;
+        FarPlane_SetEntityActivities(ACTIVE_NEVER);
+    }
+}
+
+static void Versus_FarPlane_Draw(void)
+{
+    RSDK_THIS(FarPlane);
+    if (globals->gameMode != MODE_COMPETITION || SceneInfo->currentDrawGroup) {
+        FarPlane_Draw();
+        return;
+    }
+    if (!SceneInfo->currentScreenID)
+        RSDK.AddDrawListRef(1, SceneInfo->entitySlot); // once: the list is the same for every screen
+    if (VersusFarPlaneOn(SceneInfo->currentScreenID) != self)
+        return;
+    const RSDKScreenInfo *view = &ScreenInfo[SceneInfo->currentScreenID];
+    const int32 x              = TO_FIXED(view->position.x + view->center.x);
+    const int32 y              = TO_FIXED(view->position.y + view->center.y);
+    FarPlane->screenPos.x      = (x + self->origin.x - self->position.x) & 0xFFFE0000;
+    FarPlane->screenPos.y      = (y + self->origin.y - self->position.y) & 0xFFFE0000;
+    FarPlane->worldPos.x       = self->position.x - ((self->position.x - x) >> 1) + 0x8000;
+    FarPlane->worldPos.y       = self->position.y - ((self->position.y - y) >> 1) + 0x8000;
+}
+
+// What is in the background, to where the screen shows it, and back before the next screen
+static struct {
+    Vector2 *place, old;
+} sVersusFar[0x280];
+static int32 sVersusFarCount;
+static void VersusFarMove(Vector2 *place, const EntityFarPlane *plane)
+{
+    if (sVersusFarCount >= (int32)(sizeof(sVersusFar) / sizeof(sVersusFar[0])))
+        return;
+    sVersusFar[sVersusFarCount].place = place;
+    sVersusFar[sVersusFarCount++].old = *place;
+    place->x = FarPlane->worldPos.x + ((place->x - plane->origin.x) >> 1);
+    place->y = FarPlane->worldPos.y + ((place->y - plane->origin.y) >> 1);
+}
+
+static void Versus_FarPlane_Apply(void)
+{
+    sVersusFarCount             = 0;
+    const EntityFarPlane *plane = VersusFarPlaneOn(SceneInfo->currentScreenID);
+    if (!plane)
+        return;
+    for (int32 group = 1; group <= 2; ++group) {
+        for (int32 i = 0; i < 0x200; ++i) {
+            Entity *entity = RSDK.GetDrawListRef(group, i);
+            if (!entity)
+                break;
+            if (entity->classID == FarPlane->classID)
+                continue;
+            VersusFarMove(&entity->position, plane);
+            entity->drawFX |= FX_SCALE;
+            entity->scale.x = entity->scale.y = 0x100;
+        }
+    }
+    foreach_active(InvincibleStars, stars)
+    {
+        if (stars->drawGroup < 3) {
+            stars->starOffset = 10;
+            stars->drawFX     = FX_SCALE;
+            stars->scale.x = stars->scale.y = 0x100;
+            for (int32 i = 0; i < 8; ++i) VersusFarMove(&stars->starPos[i], plane);
+        }
+    }
+    foreach_active(ImageTrail, trail)
+    {
+        if (trail->drawGroup < 3) {
+            trail->scale.x = trail->scale.y = 0x100;
+            VersusFarMove(&trail->currentPos, plane);
+            for (int32 i = 0; i < 7; ++i) VersusFarMove(&trail->statePos[i], plane);
+        }
+    }
+}
+
+static void Versus_FarPlane_Remove(void)
+{
+    while (sVersusFarCount > 0) {
+        --sVersusFarCount;
+        *sVersusFar[sVersusFarCount].place = sVersusFar[sVersusFarCount].old;
+    }
+}
+
+// On the way there and back: the game moves player 1's bottom limit, whoever it is
+static void VersusFarTravel(void (*state)(void))
+{
+    EntityPlayer *self   = RSDK_GET_ENTITY(SceneInfo->entitySlot, Player);
+    const int32 p        = self->playerID;
+    const int32 boundary = Zone->deathBoundary[0];
+    VersusFarPlanePlaces(VersusFarPlane(self->position.x));
+    state();
+    const int32 change     = Zone->deathBoundary[0] - boundary;
+    Zone->deathBoundary[0] = boundary;
+    Zone->deathBoundary[p] += change;
+}
+static void Versus_PlayerState_ToBG(void) { VersusFarTravel(PlaneSeeSaw_PlayerState_ToBG); }
+static void Versus_PlayerState_ToFG(void) { VersusFarTravel(PlaneSeeSaw_PlayerState_ToFG); }
+
+static void Versus_PlaneSeeSaw_Update(void)
+{
+    RSDK_THIS(PlaneSeeSaw);
+    const bool32 versus = globals->gameMode == MODE_COMPETITION;
+    if (versus)
+        VersusFarPlanePlaces(VersusFarPlane(self->position.x));
+    PlaneSeeSaw_Update();
+    for (int32 p = 0; p < 2 && versus; ++p) {
+        EntityPlayer *player = RSDK_GET_ENTITY(p, Player);
+        if (player->state == PlaneSeeSaw_PlayerState_ToBG)
+            player->state = Versus_PlayerState_ToBG;
+        else if (player->state == PlaneSeeSaw_PlayerState_ToFG)
+            player->state = Versus_PlayerState_ToFG;
+    }
+}
+
+static void VersusFarPlanes(void)
+{
+    RSDK.ClearCameras(); // the game leaves player 1's only: nothing moved round player 2
+    for (int32 s = 0; s < 2; ++s) {
+        EntityCamera *camera = RSDK_GET_ENTITY(SLOT_CAMERA1 + s, Camera);
+        RSDK.AddCamera(&camera->center, TO_FIXED(ScreenInfo[s].center.x), TO_FIXED(ScreenInfo[s].center.y), false);
+        RSDK.GetTileLayer(FarPlane->layerID)->drawGroup[s]  = VersusFarPlaneOn(s) ? 0 : DRAWGROUP_COUNT;
+        RSDK.GetTileLayer(Zone->fgLayer[0])->drawGroup[s] = 2;
+        RSDK.GetTileLayer(Zone->fgLayer[1])->drawGroup[s] = 7;
+    }
+    RSDK.SetDrawGroupProperties(1, false, Versus_FarPlane_Apply);
+    RSDK.SetDrawGroupProperties(3, false, Versus_FarPlane_Remove);
+
+    // Who dies in there comes back out of it, and the swap monitor can take a player in or out: everything goes by the place
+    for (int32 p = 0; p < 2; ++p) {
+        EntityPlayer *player = RSDK_GET_ENTITY(p, Player);
+        if (player->classID != Player->classID || !Player_CheckValidState(player) || player->state == Versus_PlayerState_ToBG
+            || player->state == Versus_PlayerState_ToFG)
+            continue;
+        const bool32 far           = player->position.y > TO_FIXED(FARPLANE_Y);
+        const bool32 deep          = Zone->deathBoundary[p] > TO_FIXED(FARPLANE_Y + 1024);
+        const EntityFarPlane *plane = VersusFarPlane(player->position.x);
+        if (far != deep)
+            Zone->deathBoundary[p] += far ? TO_FIXED(2048) : -TO_FIXED(2048);
+        if (player->camera) {
+            player->camera->targetMoveVel.x = far ? plane->position.x - plane->origin.x : 0;
+            player->camera->targetMoveVel.y = far ? plane->position.y - plane->origin.y : 0;
+        }
+        if (far == (player->drawGroup == 2) && far == !!(player->drawFX & FX_SCALE))
+            continue;
+        EntityShield *shield = RSDK_GET_ENTITY(Player->playerCount + p, Shield);
+        player->drawGroup    = far ? 2 : Zone->playerDrawGroup[0];
+        player->scale.x = player->scale.y = far ? 0x100 : 0x200;
+        player->drawFX = far ? player->drawFX | FX_SCALE : player->drawFX & ~FX_SCALE;
+        if (shield->classID == Shield->classID)
+            shield->drawFX = far ? shield->drawFX | FX_SCALE : shield->drawFX & ~FX_SCALE;
+    }
+}
+
 static struct {
     uint8 begun, dead[2];
 } sVersusPlay;
@@ -946,6 +1156,11 @@ static void VersusActs(void)
         Port_SetUpdate(CrashTest->classID, Versus_CrashTest_Update);
     if (MetalArm && MetalArm->classID)
         Port_SetUpdate(MetalArm->classID, Versus_MetalArm_Update);
+    if (FarPlane && FarPlane->classID) {
+        Port_SetLateUpdate(FarPlane->classID, Versus_FarPlane_LateUpdate);
+        Port_SetDraw(FarPlane->classID, Versus_FarPlane_Draw);
+        Port_SetUpdate(PlaneSeeSaw->classID, Versus_PlaneSeeSaw_Update);
+    }
     if (!globals || globals->gameMode != MODE_COMPETITION || !Zone || !Zone->classID || !Player || !Player->classID)
         return;
 
@@ -997,6 +1212,8 @@ static void VersusActs(void)
         RSDK.SetDrawGroupProperties(0, false, Versus_TMZ1_Background);
         VersusCity();
     }
+    if (FarPlane && FarPlane->classID && FarPlane->layerID != (uint16)-1)
+        VersusFarPlanes();
 
     if (PortGame_netMatch && PortGame_endlessLives) {
         for (int32 p = 0; p < 2; ++p) {
