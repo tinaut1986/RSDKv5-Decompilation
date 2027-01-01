@@ -45,7 +45,8 @@ struct MatchConfig {
     uint16_t listPos;     // the scene, in the game's scene list
     uint8_t category;
     uint8_t emeralds;     // co-op, carried over a resync
-    uint8_t lives, continues;
+    uint8_t lives;        // versus: 0, no limit
+    uint8_t continues;
     uint8_t nextSpecial;  // co-op: the Special Stage that comes next, and the stage to go back to from one
     uint16_t storedStage;
     int32_t score;

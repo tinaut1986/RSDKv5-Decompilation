@@ -4371,7 +4371,7 @@ enum {
     ON_JOIN = 810,
     ON_KEY  = 820, // + the letter
     ON_FOUND = 860,
-    ON_DEL = 870, ON_KEYBACK, ON_KEYJOIN, ON_CANCEL, ON_OK, ON_MODE, ON_ZONE_PREV, ON_ZONE_NEXT, ON_ACT, ON_ITEMS, ON_CHAR, ON_START, ON_LEAVE,
+    ON_DEL = 870, ON_KEYBACK, ON_KEYJOIN, ON_CANCEL, ON_OK, ON_MODE, ON_ZONE_PREV, ON_ZONE_NEXT, ON_ACT, ON_ITEMS, ON_LIVES, ON_CHAR, ON_START, ON_LEAVE,
     ON_LEAVEMATCH, ON_NET, ON_NETBACK, ON_P2P, ON_SERVER, ON_EDIT, ON_AKEY = 900, // + the character of the address
 };
 struct OnButton {
@@ -4452,9 +4452,12 @@ static int OnlineButtons(OnButton out[48])
                 add(8, top + 80, 30, 30, ON_ZONE_PREV, "<");
                 add(206, top + 80, 30, 30, ON_ZONE_NEXT, ">");
             }
-            add(240, top + 80, 72, 30, ON_ACT, c.act ? "ACT 2" : "ACT 1", host);
-            if (c.mode == NetLink::MODE_VERSUS)
-                add(162, top + 114, 150, 30, ON_ITEMS, kNetItems[c.items], host);
+            const bool versus = c.mode == NetLink::MODE_VERSUS;
+            add(240, top + 80, 72, 30, ON_ACT, c.act ? "ACT 2" : "ACT 1", host && (!versus || NetPlay::VersusAct(c.zone, c.act ^ 1)));
+            if (versus) {
+                add(162, top + 113, 150, 28, ON_ITEMS, kNetItems[c.items], host);
+                add(162, top + 144, 150, 28, ON_LIVES, c.lives == 1 ? "1 LIFE" : c.lives ? "3 LIVES" : "ENDLESS LIVES", host);
+            }
             add(8, H - 34, 100, 28, ON_LEAVE, "LEAVE");
             if (host)
                 add(114, H - 34, 198, 28, ON_START, NetPlay::Starting() ? "PLEASE WAIT" : "START", !NetPlay::Starting());
@@ -4533,10 +4536,11 @@ static void OnlineTap(int id)
                 sKeypad = false;
                 NetPlay::Join(NetPlay::WAY_INTERNET, sTyped);
                 break;
-            case ON_MODE: c.mode = c.mode == NetLink::MODE_VERSUS ? NetLink::MODE_COOP : NetLink::MODE_VERSUS; break;
-            case ON_ZONE_PREV: c.zone = (c.zone + NetPlay::ZONES - 1) % NetPlay::ZONES; break;
-            case ON_ZONE_NEXT: c.zone = (c.zone + 1) % NetPlay::ZONES; break;
-            case ON_ACT: c.act ^= 1; break;
+            case ON_MODE: NetPlay::NextMode(); break;
+            case ON_ZONE_PREV: NetPlay::NextZone(-1); break;
+            case ON_ZONE_NEXT: NetPlay::NextZone(1); break;
+            case ON_ACT: NetPlay::NextAct(); break;
+            case ON_LIVES: NetPlay::NextLives(); break;
             case ON_ITEMS: c.items = (c.items + 1) % 3; break;
             case ON_CHAR: NetPlay::NextCharacter(); break;
             case ON_START: NetPlay::StartMatch(); break;
@@ -5615,7 +5619,7 @@ static u32 ShownKey()
             const NetPlay::MatchResult &r = NetPlay::LastResult();
             str(NetPlay::PeerName());
             add(phase == NetPlay::PLAYING ? NetPlay::PingMs() / 16 : NetPlay::PingMs()), add(NetPlay::InputDelay()), add(NetPlay::Starting());
-            add(c.mode), add(c.zone), add(c.act), add(c.items), add(r.valid), add(r.finished), add(r.mode), add(r.winner);
+            add(c.mode), add(c.zone), add(c.act), add(c.items), add(c.lives), add(r.valid), add(r.finished), add(r.mode), add(r.winner);
             for (int i = 0; i < 2; ++i) add(NetPlay::Character(i)), add(NetPlay::Wins(i)), add(r.p[i].score), add(r.p[i].centis);
         }
     }

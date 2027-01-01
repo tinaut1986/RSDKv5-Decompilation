@@ -419,7 +419,7 @@ static int WatchFiles(SceSize, void *)
 }
 
 // debug/net.txt, one command a line (the file is deleted once read): "host", "join" (SAME WI-FI), "hostnet", "joinnet CODE" (INTERNET), "choose N", "pick MODE
-// ZONE ACT ITEMS" (the host's: 0 versus / 1 co-op, 0-11, 0-1, 0-2), "char N", "start", "finish [here|special|bonus]" (NetPlay::TestOrder), "leavematch", "leave", "state" (the link
+// ZONE ACT ITEMS [LIVES]" (the host's: 0 versus / 1 co-op, 0-11, 0-1, 0-2; 1, 3 or 0 for no limit), "char N", "start", "finish [here|special|bonus]" (NetPlay::TestOrder), "leavematch", "leave", "state" (the link
 // to debug/net-state.txt; every other command writes it too)
 void VitaDev::NetPoll()
 {
@@ -439,8 +439,8 @@ void VitaDev::NetPoll()
     char *rest = NULL;
     for (char *line = strtok_r(text, "\r\n", &rest); line; line = strtok_r(NULL, "\r\n", &rest)) {
         char cmd[16] = "";
-        int a[4]     = {};
-        sscanf(line, "%15s %d %d %d %d", cmd, &a[0], &a[1], &a[2], &a[3]);
+        int a[5]     = { 0, 0, 0, 0, 1 };
+        sscanf(line, "%15s %d %d %d %d %d", cmd, &a[0], &a[1], &a[2], &a[3], &a[4]);
         if (strcmp(cmd, "state"))
             Log("net: %s", line);
         if (!strcmp(cmd, "host"))
@@ -454,7 +454,7 @@ void VitaDev::NetPoll()
         else if (!strcmp(cmd, "choose"))
             NetPlay::ChooseFound(a[0]);
         else if (!strcmp(cmd, "pick") && a[0] >= 0 && a[0] < 2 && a[1] >= 0 && a[1] < NetPlay::ZONES && a[2] >= 0 && a[2] < 2 && a[3] >= 0 && a[3] < 3)
-            NetPlay::Pick() = { a[0], a[1], a[2], a[3] };
+            NetPlay::Pick() = { a[0], a[1], a[2], a[3], a[4] };
         else if (!strcmp(cmd, "char"))
             for (int i = 0; i < 5 && NetPlay::Character(NetPlay::IsHost() ? 0 : 1) != a[0]; ++i) NetPlay::NextCharacter();
         else if (!strcmp(cmd, "start"))

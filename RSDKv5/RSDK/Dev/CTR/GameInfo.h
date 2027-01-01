@@ -118,7 +118,8 @@ typedef struct {
     int zone, act;
     int plus;
     unsigned input;   // the input device both players' slots are given
-    int lives, continues, score, emeralds, nextSpecial, storedStage; // co-op
+    int lives; // versus: 0, no limit
+    int continues, score, emeralds, nextSpecial, storedStage; // co-op
 } PortNetStart;
 
 typedef struct {
@@ -138,6 +139,8 @@ int PortGame_ZoneListPos(int zone, int act, int knuckles);
 // drops as after the act's boss, or beside player 1 (`here`, or an act without one). Run by both consoles in the same pass.
 // In a Special Stage: the UFO is caught.
 void PortGame_NetFinish(int here);
+// Tests, versus: each player to a place of their own (x, y, x, y; 0 0: stays), on a collision plane each
+void PortGame_NetMove(const int at[6]);
 // The same for the way into a Special Stage (what the giant ring does) or a bonus stage (the star post's stars). Co-op.
 void PortGame_NetStage(int bonus);
 // Tests (SITE LOOK): the camera leaves the player and stays at a place of the stage (16.16)
