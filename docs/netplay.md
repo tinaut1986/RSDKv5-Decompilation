@@ -146,7 +146,12 @@ Garden 2, Hydrocity 2, Mirage Saloon 2. The others have no signpost for two play
 | Lava Reef 2 | two goals, one per way out, that count as one |
 | Metallic Madness 2 | turning poles that only let player 1 go, the falling spikes' marks per screen, the size a player comes back with |
 | Oil Ocean 1 | nothing else |
+| Flying Battery 2 | doors that put the limits of the place they lead to on player 1, whoever went through |
+| Press Garden 1 | the level goes round (2560 px): each player on their own, objects to the end somebody is at, the background per screen |
+| Oil Ocean 2 | a submarine for each player (going in is a short fade, not the dive), the smoke only on who is outside |
+| Titanic Monarch 1 | city or sky behind each screen by its own height (no fade between them); crash test cars and metal arms start with either player |
+| Titanic Monarch 2 | the doors, as above; the four wings towards the last portal are shared: what one player clears is cleared for both |
 
-Not offered yet: Flying Battery 2, Press Garden 1, Mirage Saloon 1, Oil Ocean 2, Metallic Madness 1, Titanic Monarch 1 and 2.
+Not offered yet: Mirage Saloon 1 and Metallic Madness 1.
 
 LIVES in the lobby: 1 (the game's own), 3 or endless (`MatchConfig::lives` 0). Who loses one goes on from the last star post (#60).

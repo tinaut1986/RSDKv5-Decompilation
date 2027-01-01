@@ -587,7 +587,7 @@ Choice &NetPlay::Pick() { return sPick; }
 bool NetPlay::VersusAct(int zone, int act)
 {
     // bit 0: act 1, bit 1: act 2
-    static const uint8 kActs[ZONES] = { 3, 3, 3, 1, 2, 3, 3, 2, 1, 3, 2, 0 };
+    static const uint8 kActs[ZONES] = { 3, 3, 3, 3, 3, 3, 3, 2, 3, 3, 2, 3 };
     return zone >= 0 && zone < ZONES && (kActs[zone] >> (act & 1) & 1);
 }
 

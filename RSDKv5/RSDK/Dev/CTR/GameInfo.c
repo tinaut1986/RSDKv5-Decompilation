@@ -280,7 +280,7 @@ int PortGame_endlessLives; // a match with no limit of lives (PortGame_NetBegin)
 // the gate's own slot, which is free: the gate goes away outside Time Attack.
 typedef struct {
     const char *folder;
-    int8 act;
+    int8 act; // -1: the folder has only one
     int16 slot, x, y; // the slot as the scene file counts them
     int16 sizeX, sizeY, offsetX, offsetY; // where the camera stops at the goal
     int16 up, down;                       // how far over and under it the line goes
@@ -292,6 +292,10 @@ static const VersusGoal kVersusGoals[] = {
     { "LRZ2", 1, 1058, 16000, 1320, 512, 256, 0, 0, 64, 32 }, // two ways out
     { "LRZ2", 1, 943, 17024, 280, 512, 256, 0, 0, 225, 32 },
     { "MMZ", 1, 923, 16068, 2616, 512, 5126, 0, 0, 2563, 42 },
+    { "PSZ1", -1, 728, 15608, 744, 512, 256, 0, 0, 426, 32 },
+    { "OOZ2", -1, 479, 15296, 1736, 512, 256, 0, 0, 1692, 32 },
+    { "TMZ1", -1, 899, 2552, 360, 512, 246, 0, 0, 162, 32 },
+    { "TMZ2", -1, 529, 5280, 4808, 512, 256, 0, 0, 108, 32 },
 };
 
 static void VersusGoals(void)
@@ -301,7 +305,7 @@ static void VersusGoals(void)
     for (uint32 i = 0; i < sizeof(kVersusGoals) / sizeof(kVersusGoals[0]); ++i) {
         const VersusGoal *goal = &kVersusGoals[i];
         EntitySignPost *post   = RSDK_GET_ENTITY(RESERVE_ENTITY_COUNT + goal->slot, SignPost);
-        if (goal->act != Zone->actID || post->classID || !RSDK.CheckSceneFolder(goal->folder))
+        if ((goal->act >= 0 && goal->act != Zone->actID) || post->classID || !RSDK.CheckSceneFolder(goal->folder))
             continue;
         // Its Create reads the type and the reach, and a new entity is all zeros (a signpost that Competition throws away):
         // filled in first, as the scene's own are
@@ -407,6 +411,516 @@ static void VersusSizes(void)
     }
 }
 
+// Press Garden 1 goes round: its last 384 px downwards are its first ones again, 2560 px lower. The game takes player 1 from
+// one end to the other, and every object of the ends to the side player 1 is on; player 2 was moved with the objects, out
+// of sight of their own camera, and found the other side empty. Each player goes round on their own here, and an object
+// goes to its other place when a player is near that one and nobody is near the one it is at.
+#define LOOP_Y (2560)
+static int32 sVersusLoops[2]; // times round, for the background
+// Many crates and rings are in the scene twice, once at each end: those stay, or the two would end up in the same place
+static uint8 sVersusTwins[ENTITY_COUNT];
+static bool32 sVersusTwinsFound;
+static void VersusFindTwins(void)
+{
+    sVersusTwinsFound = true;
+    for (int32 i = RESERVE_ENTITY_COUNT; i < ENTITY_COUNT; ++i) {
+        Entity *top = RSDK_GET_ENTITY_GEN(i);
+        if (!top->classID || top->position.y > TO_FIXED(384))
+            continue;
+        for (int32 e = RESERVE_ENTITY_COUNT; e < ENTITY_COUNT; ++e) {
+            Entity *bottom = RSDK_GET_ENTITY_GEN(e);
+            if (bottom->classID == top->classID && bottom->position.x == top->position.x
+                && bottom->position.y == top->position.y + TO_FIXED(LOOP_Y))
+                sVersusTwins[i] = sVersusTwins[e] = true;
+        }
+    }
+}
+
+static bool32 VersusNear(int32 x, int32 y)
+{
+    for (int32 p = 0; p < 2; ++p) {
+        EntityPlayer *player = RSDK_GET_ENTITY(p, Player);
+        if (player->classID == Player->classID && abs(player->position.x - x) < TO_FIXED(512) && abs(player->position.y - y) < TO_FIXED(400))
+            return true;
+    }
+    return false;
+}
+
+static void VersusLoop(void)
+{
+    bool32 looping = false;
+    for (int32 p = 0; p < 2; ++p) {
+        EntityPlayer *player = RSDK_GET_ENTITY(p, Player);
+        if (player->classID != Player->classID || !player->camera || Zone->cameraBoundsB[p] < 2943)
+            continue;
+        looping                = true;
+        Zone->cameraBoundsB[p] = 2943; // (PSZ1Setup_StaticUpdate looks for 2944)
+        if (player->camera->boundsB > 2943) // or the camera takes it for a limit that closes in, and lets go of it slowly
+            player->camera->boundsB = 2943;
+
+        // Side by side at the seam, they stay on the same side of it for as long as the picture allows
+        EntityPlayer *other = RSDK_GET_ENTITY(p ^ 1, Player);
+        const bool32 beside = other->classID == Player->classID && abs(other->position.x - player->position.x) < TO_FIXED(512);
+        int32 move          = 0;
+        if (player->position.y >= TO_FIXED(beside && other->position.y > TO_FIXED(2300) ? 2800 : 2720))
+            move = -LOOP_Y;
+        else if (player->position.y <= TO_FIXED(beside && other->position.y < TO_FIXED(560) ? 124 : 144))
+            move = LOOP_Y;
+        if (move) {
+            EntityCamera *camera = player->camera;
+            player->position.y += TO_FIXED(move);
+            camera->position.y += TO_FIXED(move);
+            camera->center.y += move;
+            ScreenInfo[camera->screenID].position.y += move;
+            sVersusLoops[p] += move < 0 ? 1 : -1;
+        }
+    }
+    if (!looping)
+        return;
+    if (!sVersusTwinsFound)
+        VersusFindTwins();
+
+    for (int32 i = RESERVE_ENTITY_COUNT; i < ENTITY_COUNT; ++i) {
+        EntityPlatform *entity = RSDK_GET_ENTITY(i, Platform);
+        if (!entity->classID || entity->classID == BoundsMarker->classID || sVersusTwins[i])
+            continue;
+        int32 move = 0;
+        if (entity->position.y <= TO_FIXED(384))
+            move = TO_FIXED(LOOP_Y);
+        else if (entity->position.y >= TO_FIXED(LOOP_Y - 896))
+            move = -TO_FIXED(LOOP_Y);
+        if (!move || !VersusNear(entity->position.x, entity->position.y + move) || VersusNear(entity->position.x, entity->position.y))
+            continue;
+        entity->position.y += move;
+        if (entity->classID == PrintBlock->classID || entity->classID == Platform->classID || entity->classID == Crate->classID) {
+            entity->drawPos.y += move;
+            entity->centerPos.y += move;
+        }
+    }
+}
+
+static int32 sVersusLoopShift[2]; // what the backgrounds have on them now
+static void Versus_PSZ1_Background(void)
+{
+    static const int32 kShift[2] = { 160, 640 }, kHeight[2] = { 512, 768 };
+    const int32 loops = sVersusLoops[SceneInfo->currentScreenID & 1];
+    for (int32 l = 0; l < 2; ++l) {
+        const int32 shift = TO_FIXED(((loops * kShift[l]) % kHeight[l] + kHeight[l]) % kHeight[l]);
+        RSDK.GetTileLayer(l)->scrollPos += shift - sVersusLoopShift[l];
+        sVersusLoopShift[l] = shift;
+    }
+}
+
+// Doors that take a player elsewhere (Flying Battery 2, Oil Ocean 2, Titanic Monarch 2): the limits of the place they lead to
+// were always put on player 1, and one player in a door's way shut it for the other. The same, each player on their own.
+static void VersusLimits(EntityPlayer *player)
+{
+    const int32 p = RSDK.GetEntitySlot(player);
+    if (WarpDoor && WarpDoor->classID && WarpDoor->boundCount) {
+        // (WarpDoor_SetupBoundaries writes player 1's)
+        int32 *const limits[] = { Zone->cameraBoundsL, Zone->cameraBoundsR, Zone->cameraBoundsT, Zone->cameraBoundsB, Zone->playerBoundsL,
+                                  Zone->playerBoundsR, Zone->playerBoundsT, Zone->playerBoundsB, Zone->deathBoundary };
+        int32 *const active[] = { Zone->playerBoundActiveL, Zone->playerBoundActiveR, Zone->playerBoundActiveT, Zone->playerBoundActiveB };
+        int32 limits1[9], active1[4];
+        for (int32 i = 0; i < 9; ++i) limits1[i] = limits[i][0];
+        for (int32 i = 0; i < 4; ++i) active1[i] = active[i][0];
+        const bool32 found = WarpDoor_SetupBoundaries(-1, &player->position);
+        for (int32 i = 0; i < 9 && found; ++i) limits[i][p] = limits[i][0];
+        for (int32 i = 0; i < 4 && found; ++i) active[i][p] = active[i][0];
+        for (int32 i = 0; i < 9 && p; ++i) limits[i][0] = limits1[i];
+        for (int32 i = 0; i < 4 && p; ++i) active[i][0] = active1[i];
+    }
+    if (player->camera) {
+        player->camera->boundsL = Zone->cameraBoundsL[p];
+        player->camera->boundsR = Zone->cameraBoundsR[p];
+        player->camera->boundsT = Zone->cameraBoundsT[p];
+        player->camera->boundsB = Zone->cameraBoundsB[p];
+    }
+    Zone->playerBoundsL[p] = TO_FIXED(Zone->cameraBoundsL[p]);
+    Zone->playerBoundsR[p] = TO_FIXED(Zone->cameraBoundsR[p]);
+    Zone->playerBoundsT[p] = TO_FIXED(Zone->cameraBoundsT[p]);
+    Zone->playerBoundsB[p] = TO_FIXED(Zone->cameraBoundsB[p]);
+    Zone->deathBoundary[p] = TO_FIXED(Zone->cameraBoundsB[p]);
+    if (BoundsMarker && BoundsMarker->classID)
+        BoundsMarker_ApplyAllBounds(player, true);
+}
+
+static void VersusTake(EntityPlayer *player, int32 x, int32 y)
+{
+    EntityCamera *camera = player->camera;
+    if (camera) {
+        camera->position.x += x - player->position.x;
+        camera->position.y += y - player->position.y;
+        ScreenInfo[camera->screenID].position.x = FROM_FIXED(camera->position.x);
+        ScreenInfo[camera->screenID].position.y = FROM_FIXED(camera->position.y);
+        camera->state                           = Camera_State_FollowXY;
+        player->scrollDelay                     = 0;
+    }
+    player->position.x = x;
+    player->position.y = y;
+    VersusLimits(player);
+}
+
+static void Versus_WarpDoor_Update(void)
+{
+    if (globals->gameMode != MODE_COMPETITION) {
+        WarpDoor_Update();
+        return;
+    }
+    RSDK_THIS(WarpDoor);
+    if (self->fadeTimer > 0)
+        self->fadeTimer -= 16;
+    EntityWarpDoor *tag = self->destinationTag >= 1 && self->destinationTag < 256 ? WarpDoor->tags[self->destinationTag] : NULL;
+    if (!tag)
+        return;
+    for (int32 p = 0; p < 2; ++p) {
+        EntityPlayer *player = RSDK_GET_ENTITY(p, Player);
+        const int32 bit      = 1 << p; // (hasWarped: who has just come out of this door and has not left it yet)
+        if (player->classID != Player->classID || !Player_CheckValidState(player) || !Player_CheckCollisionTouch(player, self, &self->hitbox)) {
+            self->hasWarped &= ~bit;
+            continue;
+        }
+        if (self->hasWarped & bit)
+            continue;
+        if (self->forcePlayerState) {
+            player->nextAirState    = StateMachine_None;
+            player->nextGroundState = StateMachine_None;
+            player->onGround        = false;
+            player->state           = Player_State_Hurt;
+            RSDK.SetSpriteAnimation(player->aniFrames, ANI_HURT, &player->animator, false, 0);
+        }
+        tag->hasWarped |= bit;
+        VersusTake(player, tag->position.x + (self->warpToCenter ? 0 : player->position.x - self->position.x),
+                   tag->position.y + (self->warpToCenter ? 0 : player->position.y - self->position.y));
+        if (RSDK.CheckSceneFolder("FBZ")) {
+            RSDK.PlaySfx(WarpDoor->sfxWarpDoor, false, 0xFF);
+            tag->fadeOut   = self->go != 0;
+            tag->fadeTimer = self->go ? 256 : 320;
+        }
+        else if (RSDK.CheckSceneFolder("TMZ2") && self->effect == 1) { // (TMZ2_WARPDOOR_EFFECT_MIST)
+            const int32 sfx = RSDK.Rand(0, 6);
+            RSDK.PlaySfx(WarpDoor->sfxRubyAttackL[sfx], false, 0xFF);
+            RSDK.PlaySfx(WarpDoor->sfxRubyAttackR[sfx], false, 0xFF);
+            foreach_all(TMZBarrier, barrier)
+            {
+                if (barrier->warpTag == self->tag)
+                    barrier->cleared = true;
+            }
+            tag->fadeTimer = 512;
+            if (self->destinationTag == 99 || self->destinationTag == 100)
+                TMZ2Setup_DrawDynTiles_Eggman();
+            else
+                TMZ2Setup_DrawDynTiles_Ruby();
+        }
+    }
+}
+
+// (the flash, only for who came through)
+static void Versus_WarpDoor_Draw(void)
+{
+    if (globals->gameMode == MODE_COMPETITION) {
+        RSDK_THIS(WarpDoor);
+        EntityPlayer *player = RSDK_GET_ENTITY(SceneInfo->currentScreenID, Player);
+        if (abs(player->position.x - self->position.x) > TO_FIXED(400) || abs(player->position.y - self->position.y) > TO_FIXED(400))
+            return;
+    }
+    WarpDoor_Draw();
+}
+
+// Oil Ocean 2's submarines. The first player in took the submarine with them: the tiles of all of them move as one, the
+// screen goes dark for both, and a hatch only works once. Each player has their own here: where it is depends on what that
+// player has done, which the hatch keeps (timer, a bit for each). Going in and out is a short fade to black, not the dive.
+#define SUB_FADE (24)
+static struct {
+    Vector2 scroll; // where this player's submarine is, as the tile layer counts it
+    int32 timer, hatch;
+    // Out of the inside they are shot by a cork cannon, and go on like that outside up to the next one
+    int32 velocity, tileCollisions;
+    bool32 interaction;
+    void (*state)(void);
+} sVersusSub[2];
+
+static void VersusSubBegin(EntityPlayer *player, EntityHatch *hatch)
+{
+    const int32 p           = RSDK.GetEntitySlot(player);
+    sVersusSub[p].velocity       = player->velocity.y;
+    sVersusSub[p].tileCollisions = player->tileCollisions;
+    sVersusSub[p].interaction    = player->interaction;
+    sVersusSub[p].state          = (void (*)(void))player->state;
+
+    player->velocity.x      = 0;
+    player->velocity.y      = 0;
+    player->groundVel       = 0;
+    player->nextAirState    = StateMachine_None;
+    player->nextGroundState = StateMachine_None;
+    player->interaction     = false;
+    player->tileCollisions  = TILECOLLISION_NONE;
+    player->blinkTimer      = 0;
+    player->state           = Player_State_Static;
+    if (hatch->go != HATCH_GO_SUBEXIT)
+        RSDK.SetSpriteAnimation(player->aniFrames, ANI_JUMP, &player->animator, false, 0);
+    RSDK.PlaySfx(hatch->go == HATCH_GO_SUBEXIT ? Hatch->sfxSurface : Hatch->sfxDescend, false, 0xFF);
+    sVersusSub[p].timer = 1;
+    sVersusSub[p].hatch = RSDK.GetEntitySlot(hatch);
+}
+
+static void Versus_Hatch_Update(void)
+{
+    if (globals->gameMode != MODE_COMPETITION) {
+        Hatch_Update();
+        return;
+    }
+    RSDK_THIS(Hatch);
+    const bool32 entry = self->go == HATCH_GO_SUBENTRYHATCH || self->go == HATCH_GO_SUBENTRYHATCH_SMOGONLY;
+    bool32 open        = false;
+    for (int32 p = 0; p < 2; ++p) {
+        EntityPlayer *player = RSDK_GET_ENTITY(p, Player);
+        if (player->classID != Player->classID || !Player_CheckValidState(player) || sVersusSub[p].timer)
+            continue;
+        const bool32 used = (self->timer >> p) & 1;
+        if (self->go == HATCH_GO_SUBEXIT) {
+            if (Player_CheckCollisionTouch(player, self, &Hatch->hitboxSubExit))
+                VersusSubBegin(player, self);
+            continue;
+        }
+        if ((self->go == HATCH_GO_SUBENTRYHATCH ? !used : self->go == HATCH_GO_SUBENTRYHATCH_SMOGONLY || used)
+            && Player_CheckCollisionTouch(player, self, &self->hitbox)) {
+            sVersusSub[p].scroll.x = used && self->go == HATCH_GO_SUBEXITHATCH_COPYTILES ? -TO_FIXED(self->dest) : 0;
+            sVersusSub[p].scroll.y = used && self->go != HATCH_GO_SUBEXITHATCH_COPYTILES ? -TO_FIXED(self->depth) : 0;
+            player->collisionLayers |= Zone->moveLayerMask;
+            player->moveLayerPosition = sVersusSub[p].scroll;
+        }
+        if (!entry || used)
+            continue;
+        if (Player_CheckCollisionBox(player, self, &Hatch->hitboxL) == C_TOP || Player_CheckCollisionBox(player, self, &Hatch->hitboxR) == C_TOP
+            || Player_CheckCollisionTouch(player, self, &Hatch->hitboxRange))
+            open = true;
+        if (Player_CheckCollisionBox(player, self, &Hatch->hitboxEntry) == C_TOP && player->onGround)
+            VersusSubBegin(player, self);
+    }
+    if (entry) {
+        RSDK.ProcessAnimation(&self->hatchAnimator);
+        if (open != (self->hatchAnimator.animationID == 1)) {
+            RSDK.PlaySfx(open ? Hatch->sfxHatchOpen : Hatch->sfxHatchClose, false, 0xFF);
+            RSDK.SetSpriteAnimation(Hatch->aniFrames, open ? 1 : 2, &self->hatchAnimator, false, 0);
+        }
+    }
+}
+
+static void Versus_Hatch_Draw(void)
+{
+    RSDK_THIS(Hatch);
+    if (globals->gameMode != MODE_COMPETITION || !((self->timer >> SceneInfo->currentScreenID) & 1))
+        Hatch_Draw();
+}
+
+#define VERSUS_IN_SUB(player) ((player)->position.y > TO_FIXED(2100)) // Oil Ocean 2: the submarines' insides are all down there
+
+static void Versus_OOZ2_Background(void)
+{
+    const int32 p     = SceneInfo->currentScreenID & 1;
+    TileLayer *layer  = RSDK.GetTileLayer(Zone->moveLayer);
+    layer->scrollPos  = sVersusSub[p].scroll.y;
+    layer->scrollInfo[0].scrollPos = sVersusSub[p].scroll.x;
+    if (OOZSetup->smogTimer > 600) // (the smoke's colours)
+        RSDK.SetLimitedFade(0, 1, 2, VERSUS_IN_SUB(RSDK_GET_ENTITY(p, Player)) ? 0 : (OOZSetup->smogTimer - 600) >> 2, 0, 255);
+}
+
+static void Versus_OOZ2_Fade(void)
+{
+    const int32 timer = sVersusSub[SceneInfo->currentScreenID & 1].timer;
+    if (timer) {
+        const int32 alpha = 0x200 * (timer <= SUB_FADE ? timer : 2 * SUB_FADE - timer) / SUB_FADE;
+        RSDK.FillScreen(0x000000, MIN(alpha, 0xFF), MIN(alpha, 0xFF), MIN(alpha, 0xFF));
+    }
+}
+
+static void VersusSubs(uint8 back)
+{
+    bool32 outside = false;
+    for (int32 p = 0; p < 2; ++p) {
+        EntityPlayer *player = RSDK_GET_ENTITY(p, Player);
+        if (player->classID != Player->classID)
+            continue;
+        if (!VERSUS_IN_SUB(player))
+            outside = true;
+        if (back & (1 << p)) { // from the last star post: every submarine where it was
+            memset(&sVersusSub[p], 0, sizeof(sVersusSub[p]));
+            foreach_all(Hatch, used) { used->timer &= ~(1 << p); }
+        }
+        if (!sVersusSub[p].timer)
+            continue;
+        if (++sVersusSub[p].timer >= 2 * SUB_FADE) {
+            sVersusSub[p].timer = 0;
+            continue;
+        }
+        if (sVersusSub[p].timer != SUB_FADE)
+            continue;
+
+        EntityHatch *hatch     = RSDK_GET_ENTITY(sVersusSub[p].hatch, Hatch);
+        EntityWarpDoor *door   = RSDK_GET_ENTITY(sVersusSub[p].hatch - 1, WarpDoor);
+        EntityWarpDoor *to     = door->classID == WarpDoor->classID ? WarpDoor->tags[door->destinationTag & 0xFF] : NULL;
+        player->state          = Player_State_Air;
+        player->interaction    = true;
+        player->visible        = true;
+        player->tileCollisions = TILECOLLISION_DOWN;
+        if (!to)
+            continue;
+        hatch->timer |= 1 << p;
+        int32 x = to->position.x + player->position.x - hatch->position.x, y = to->position.y;
+        if (hatch->go == HATCH_GO_SUBEXIT) {
+            player->onGround = false;
+            if (hatch->depth) { // (the others come out of a hatch, by a jump)
+                player->velocity.y     = sVersusSub[p].velocity;
+                player->tileCollisions = sVersusSub[p].tileCollisions;
+                player->interaction    = sVersusSub[p].interaction;
+                player->state          = (void *)sVersusSub[p].state;
+            }
+            foreach_all(Hatch, out)
+            {
+                if ((out->go != HATCH_GO_SUBEXITHATCH_COPYTILES && out->go != HATCH_GO_SUBEXITHATCH_NOCOPY)
+                    || abs(out->position.x - to->position.x) > TO_FIXED(32) || abs(out->position.y - to->position.y) > TO_FIXED(32))
+                    continue;
+                out->timer |= 1 << p;
+                if (out->go == HATCH_GO_SUBEXITHATCH_COPYTILES) { // it comes up further on, and the player out of the top
+                    x                      = out->position.x + TO_FIXED(out->dest);
+                    player->velocity.y     = -0xA0000;
+                    player->applyJumpCap   = false;
+                    sVersusSub[p].scroll.x = -TO_FIXED(out->dest);
+                    RSDK.PlaySfx(Hatch->sfxGasPop, false, 0xFF);
+                }
+                else {
+                    sVersusSub[p].scroll.y = -TO_FIXED(out->depth);
+                }
+            }
+        }
+        else {
+            // Inside they stand: rolled up in the air, they would break the cork they land on
+            y += player->position.y - hatch->position.y;
+            player->state          = Player_State_Ground;
+            sVersusSub[p].scroll.x = sVersusSub[p].scroll.y = 0;
+            RSDK.SetSpriteAnimation(player->aniFrames, ANI_IDLE, &player->animator, true, 0);
+        }
+        VersusTake(player, x, y);
+    }
+    // The smoke takes rings off who is out in it
+    OOZSetup->useSmogEffect = outside;
+}
+
+static void Versus_Smog_Update(void)
+{
+    int32 super[2];
+    const bool32 versus = globals->gameMode == MODE_COMPETITION;
+    for (int32 p = 0; p < 2 && versus; ++p) {
+        EntityPlayer *player = RSDK_GET_ENTITY(p, Player);
+        super[p]             = player->superState;
+        if (player->classID == Player->classID && VERSUS_IN_SUB(player))
+            player->superState = SUPERSTATE_SUPER;
+    }
+    Smog_Update();
+    for (int32 p = 0; p < 2 && versus; ++p) RSDK_GET_ENTITY(p, Player)->superState = super[p];
+}
+
+// Things drawn by where player 1's screen is: by this one's
+static void VersusOwnScreen(void (*draw)(void))
+{
+    const Vector2 position = ScreenInfo->position;
+    ScreenInfo->position   = ScreenInfo[SceneInfo->currentScreenID].position;
+    draw();
+    ScreenInfo->position = position;
+}
+
+static void Versus_Smog_Draw(void)
+{
+    if (globals->gameMode != MODE_COMPETITION)
+        Smog_Draw();
+    else if (!VERSUS_IN_SUB(RSDK_GET_ENTITY(SceneInfo->currentScreenID, Player)))
+        VersusOwnScreen(Smog_Draw);
+}
+
+// Titanic Monarch 1: city below, sky above, by the height of player 1's screen, for both. Each screen has its own here. The
+// game is told it is in the lift, where it leaves the background alone; the change has no fade (the colours are everybody's).
+static uint8 sVersusCity[2];
+static bool32 VersusInLift(int32 screen) { return BGSwitch->layerIDs[screen] == TMZ1_BG_LIFT; }
+
+static void Versus_TMZ1_Background(void)
+{
+    RSDK.CopyPalette(sVersusCity[SceneInfo->currentScreenID & 1] ? 3 : 4, 128, 0, 128, 56);
+}
+
+static void Versus_MonarchBG_Draw(void)
+{
+    if (globals->gameMode != MODE_COMPETITION)
+        MonarchBG_Draw();
+    else if (!VersusInLift(SceneInfo->currentScreenID))
+        VersusOwnScreen(MonarchBG_Draw);
+}
+
+static void VersusCity(void)
+{
+    TMZ1Setup->stageState = TMZ1_STAGESTATE_LIFT;
+    foreach_all(TMZ1Setup, change) { destroyEntity(change); }
+    foreach_all(MonarchBG, monarch) { monarch->visible = true; }
+    for (int32 s = 0; s < 2; ++s) {
+        const int32 y = ScreenInfo[s].position.y + ScreenInfo[s].center.y;
+        if (y > 4528 || (!Zone->timer && y > 4192))
+            sVersusCity[s] = true;
+        else if (y < 4192)
+            sVersusCity[s] = false;
+        if (VersusInLift(s))
+            continue;
+        for (int32 l = 0; l < 4; ++l) RSDK.GetTileLayer(l)->drawGroup[s] = (l >= 2) == sVersusCity[s] ? 0 : DRAWGROUP_COUNT;
+        RSDK.GetTileLayer(4)->drawGroup[s] = DRAWGROUP_COUNT;
+    }
+}
+
+// Titanic Monarch: the crash test cars and the metal arms only started with player 1 on them
+static void Versus_CrashTest_Update(void)
+{
+    RSDK_THIS(CrashTest);
+    CrashTest_Update();
+    if (globals->gameMode == MODE_COMPETITION && self->state == CrashTest_State_AwaitPlayer && (self->activePlayers & 2)) {
+        self->active = ACTIVE_NORMAL;
+        self->timer  = 40;
+        self->state  = CrashTest_State_Rev;
+        RSDK.PlaySfx(CrashTest->sfxTrafficLight, false, 255);
+    }
+}
+
+static void Versus_MetalArm_Update(void)
+{
+    RSDK_THIS(MetalArm);
+    MetalArm_Update();
+    if (globals->gameMode != MODE_COMPETITION || !(self->stoodPlayers & 2))
+        return;
+    if (self->state == MetalArm_State_Idle) {
+        self->moveTimer = 0;
+        self->holdTimer = 0;
+        self->active    = ACTIVE_NORMAL;
+        self->state     = MetalArm_State_MoveToHold;
+    }
+    else if (self->state == MetalArm_State_Holding) {
+        self->holdTimer = 0;
+    }
+}
+
+static struct {
+    uint8 begun, dead[2];
+} sVersusPlay;
+
+// What is left of the last match, before a new one
+static void VersusClear(void)
+{
+    memset(sVersusSize, 0, sizeof(sVersusSize));
+    memset(sVersusLoops, 0, sizeof(sVersusLoops));
+    memset(sVersusTwins, 0, sizeof(sVersusTwins));
+    sVersusTwinsFound = false;
+    memset(sVersusLoopShift, 0, sizeof(sVersusLoopShift));
+    memset(sVersusSub, 0, sizeof(sVersusSub));
+    memset(sVersusCity, 0, sizeof(sVersusCity));
+    memset(&sVersusPlay, 0, sizeof(sVersusPlay));
+}
+
 static void VersusActs(void)
 {
     // (one function for every mode: a class keeps it once it has it)
@@ -414,6 +928,24 @@ static void VersusActs(void)
         Port_SetDraw(SpikeCorridor->classID, Versus_SpikeCorridor_Draw);
     if (RPlaneShifter && RPlaneShifter->classID)
         Port_SetUpdate(RPlaneShifter->classID, Versus_RPlaneShifter_Update);
+    if (WarpDoor && WarpDoor->classID) {
+        Port_SetUpdate(WarpDoor->classID, Versus_WarpDoor_Update);
+        Port_SetDraw(WarpDoor->classID, Versus_WarpDoor_Draw);
+    }
+    if (Hatch && Hatch->classID) {
+        Port_SetUpdate(Hatch->classID, Versus_Hatch_Update);
+        Port_SetDraw(Hatch->classID, Versus_Hatch_Draw);
+    }
+    if (Smog && Smog->classID) {
+        Port_SetUpdate(Smog->classID, Versus_Smog_Update);
+        Port_SetDraw(Smog->classID, Versus_Smog_Draw);
+    }
+    if (MonarchBG && MonarchBG->classID)
+        Port_SetDraw(MonarchBG->classID, Versus_MonarchBG_Draw);
+    if (CrashTest && CrashTest->classID)
+        Port_SetUpdate(CrashTest->classID, Versus_CrashTest_Update);
+    if (MetalArm && MetalArm->classID)
+        Port_SetUpdate(MetalArm->classID, Versus_MetalArm_Update);
     if (!globals || globals->gameMode != MODE_COMPETITION || !Zone || !Zone->classID || !Player || !Player->classID)
         return;
 
@@ -431,6 +963,40 @@ static void VersusActs(void)
     }
     if (SizeLaser && SizeLaser->classID && StarPost && StarPost->classID)
         VersusSizes();
+
+    uint8 back = 0; // who has just come back at a star post
+    for (int32 p = 0; p < 2; ++p) {
+        EntityPlayer *player = RSDK_GET_ENTITY(p, Player);
+        if (player->classID != Player->classID)
+            continue;
+        const bool32 dead = player->state == Player_State_Death || player->state == Player_State_Drown;
+        if (!dead && sVersusPlay.dead[p])
+            back |= 1 << p;
+        sVersusPlay.dead[p] = dead;
+    }
+    if (WarpDoor && WarpDoor->classID && WarpDoor->boundCount) {
+        if (!sVersusPlay.begun && WarpDoor->hasSetupStartBounds) { // (the game's own only looks at player 1)
+            sVersusPlay.begun = true;
+            back |= 2;
+        }
+        for (int32 p = 0; p < 2; ++p) {
+            if (back & (1 << p))
+                VersusLimits(RSDK_GET_ENTITY(p, Player));
+        }
+    }
+    if (PSZ1Setup && PSZ1Setup->classID) {
+        RSDK.SetDrawGroupProperties(0, false, Versus_PSZ1_Background);
+        VersusLoop();
+    }
+    if (Hatch && Hatch->classID && RSDK.CheckSceneFolder("OOZ2")) {
+        RSDK.SetDrawGroupProperties(0, false, Versus_OOZ2_Background);
+        RSDK.SetDrawGroupProperties(Zone->hudDrawGroup, false, Versus_OOZ2_Fade);
+        VersusSubs(back);
+    }
+    if (TMZ1Setup && TMZ1Setup->classID && RSDK.CheckSceneFolder("TMZ1")) {
+        RSDK.SetDrawGroupProperties(0, false, Versus_TMZ1_Background);
+        VersusCity();
+    }
 
     if (PortGame_netMatch && PortGame_endlessLives) {
         for (int32 p = 0; p < 2; ++p) {
@@ -1125,7 +1691,7 @@ void PortGame_NetRestore(void)
 void PortGame_NetBegin(const PortNetStart *s)
 {
     NetPut(&netBoot);
-    memset(sVersusSize, 0, sizeof(sVersusSize));
+    VersusClear();
     PortGame_endlessLives = s->versus && !s->lives;
     globals->saveSlotID = NO_SAVE_SLOT;
     globals->medalMods  = 0;
@@ -1242,6 +1808,8 @@ void PortGame_NetMove(const int at[6])
         Player_ResetBoundaries(player); // the start's limits may end above this place
         if (BoundsMarker && BoundsMarker->classID)
             BoundsMarker_ApplyAllBounds(player, true);
+        if (WarpDoor && WarpDoor->classID && WarpDoor->boundCount)
+            VersusLimits(player);
     }
 }
 
