@@ -51,7 +51,6 @@ enum {
     FTP_CHUNK     = 8 * 1024,
     FTP_ACCEPT_MS = 15000,
     FTP_IDLE_MS   = 10 * 60 * 1000,
-    FTP_PASV_FIRST = FTP_PORT + 1,
     FTP_PASV_COUNT = 64,
     CIA_IO_SIZE   = 32 * 1024,
     RELAUNCH_MS   = 10000,
@@ -196,6 +195,7 @@ struct Session {
     unsigned inUsed;
 };
 static unsigned sNextPasv;
+static unsigned sPort = FTP_PORT; // the data ports come right after it
 
 // ---------------------------------------------------------------- CIA install
 
@@ -434,7 +434,7 @@ static int OpenPasv(Session *s)
 {
     ClosePasv(s);
     for (unsigned attempt = 0; attempt < FTP_PASV_COUNT; attempt++) {
-        const unsigned port = FTP_PASV_FIRST + (sNextPasv++ % FTP_PASV_COUNT);
+        const unsigned port = sPort + 1 + (sNextPasv++ % FTP_PASV_COUNT);
         int fd              = socket(AF_INET, SOCK_STREAM, IPPROTO_IP);
         if (fd < 0)
             return -1;
@@ -1456,6 +1456,15 @@ static bool StartServer()
         Port::NetRelease();
         return false;
     }
+#if MANIA_DEV_TOOLS
+    // Two emulators on one PC: another port for one of them, written in debug/ftp-port.txt
+    if (FILE *f = fopen("sdmc:/3ds/Sonic Mania 3DS/debug/ftp-port.txt", "r")) {
+        unsigned port = 0;
+        if (fscanf(f, "%u", &port) == 1 && port > 1023 && port < 65000)
+            sPort = port;
+        fclose(f);
+    }
+#endif
     sIo     = (char *)malloc(FTP_IO_SIZE);
     sListen = socket(AF_INET, SOCK_STREAM, IPPROTO_IP);
     if (sListen >= 0) {
@@ -1465,10 +1474,10 @@ static bool StartServer()
     struct sockaddr_in addr;
     memset(&addr, 0, sizeof(addr));
     addr.sin_family      = AF_INET;
-    addr.sin_port        = htons(FTP_PORT);
+    addr.sin_port        = htons(sPort);
     addr.sin_addr.s_addr = INADDR_ANY;
     if (!sIo || sListen < 0 || bind(sListen, (struct sockaddr *)&addr, sizeof(addr)) != 0 || listen(sListen, 1) != 0) {
-        snprintf(sStatus, sizeof(sStatus), "PORT %d BUSY", FTP_PORT);
+        snprintf(sStatus, sizeof(sStatus), "PORT %u BUSY", sPort);
         CloseSocket(&sListen);
         free(sIo);
         sIo = NULL;
@@ -1491,7 +1500,7 @@ static bool StartServer()
     }
     struct in_addr a;
     a.s_addr = sIp;
-    snprintf(sStatus, sizeof(sStatus), "%s:%d", inet_ntoa(a), FTP_PORT);
+    snprintf(sStatus, sizeof(sStatus), "%s:%u", inet_ntoa(a), sPort);
     return true;
 }
 

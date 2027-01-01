@@ -270,6 +270,177 @@ static void WeatherMobileFix(void)
     }
 }
 
+// ---- VERSUS in acts the game's Competition does not offer (NetPlay::VersusAct has the list). They were made for one player;
+// what two need is put in here, in a Competition match only, the same pass on both consoles.
+
+int PortGame_endlessLives; // a match with no limit of lives (PortGame_NetBegin)
+
+// Their goal. Competition only keeps signposts of a type of its own (SIGNPOST_COMP), and these acts have none: one is put
+// where Time Attack's finish gate stands (12 px lower, as in Green Hill 1, which has both), with the gate's reach. It takes
+// the gate's own slot, which is free: the gate goes away outside Time Attack.
+typedef struct {
+    const char *folder;
+    int8 act;
+    int16 slot, x, y; // the slot as the scene file counts them
+    int16 sizeX, sizeY, offsetX, offsetY; // where the camera stops at the goal
+    int16 up, down;                       // how far over and under it the line goes
+} VersusGoal;
+static const VersusGoal kVersusGoals[] = {
+    { "HCZ", 0, 1050, 16256, 2248, 383, 160, 32, -44, 95, 33 },
+    { "OOZ1", 0, 525, 15808, 1512, 512, 256, 0, 0, 64, 32 },
+    { "LRZ1", 0, 686, 21760, 2024, 512, 256, 0, 0, 80, 128 },
+    { "LRZ2", 1, 1058, 16000, 1320, 512, 256, 0, 0, 64, 32 }, // two ways out
+    { "LRZ2", 1, 943, 17024, 280, 512, 256, 0, 0, 225, 32 },
+    { "MMZ", 1, 923, 16068, 2616, 512, 5126, 0, 0, 2563, 42 },
+};
+
+static void VersusGoals(void)
+{
+    if (!SignPost || !SignPost->classID)
+        return;
+    for (uint32 i = 0; i < sizeof(kVersusGoals) / sizeof(kVersusGoals[0]); ++i) {
+        const VersusGoal *goal = &kVersusGoals[i];
+        EntitySignPost *post   = RSDK_GET_ENTITY(RESERVE_ENTITY_COUNT + goal->slot, SignPost);
+        if (goal->act != Zone->actID || post->classID || !RSDK.CheckSceneFolder(goal->folder))
+            continue;
+        // Its Create reads the type and the reach, and a new entity is all zeros (a signpost that Competition throws away):
+        // filled in first, as the scene's own are
+        RSDK.ResetEntity(post, SignPost->classID, NULL);
+        post->classID          = SignPost->classID;
+        post->interaction      = true;
+        post->position.x       = TO_FIXED(goal->x);
+        post->position.y       = TO_FIXED(goal->y);
+        post->type             = SIGNPOST_COMP;
+        post->vsBoundsSize.x   = TO_FIXED(goal->sizeX);
+        post->vsBoundsSize.y   = TO_FIXED(goal->sizeY);
+        post->vsBoundsOffset.x = TO_FIXED(goal->offsetX);
+        post->vsBoundsOffset.y = TO_FIXED(goal->offsetY);
+        post->vsExtendTop      = goal->up;
+        post->vsExtendBottom   = goal->down;
+        Entity *current        = SceneInfo->entity;
+        SceneInfo->entity      = (Entity *)post;
+        SignPost_Create(NULL);
+        SceneInfo->entity = current;
+    }
+    // Two goals, one race: each signpost waits for everybody to pass it, so players who took different ways out would leave
+    // both waiting. Who has passed one has passed them all.
+    uint8 passed = 0;
+    foreach_all(SignPost, it)
+    {
+        if (it->type == SIGNPOST_COMP)
+            passed |= it->activePlayers;
+    }
+    foreach_all(SignPost, other)
+    {
+        if (other->type == SIGNPOST_COMP)
+            other->activePlayers = passed;
+    }
+}
+
+// Lava Reef 1: the background's height follows player 1's screen; each player's own here
+static void Versus_LRZ1_Background(void)
+{
+    const int32 y      = ScreenInfo[SceneInfo->currentScreenID].position.y;
+    const int32 scroll = MIN(0x800000 - 8 * y * y, 0);
+
+    LRZ1Setup->background1->scrollPos = scroll;
+    LRZ1Setup->background2->scrollPos = scroll;
+}
+
+// Metallic Madness 2: the marks of the falling spikes are drawn at the top of player 1's screen
+static void Versus_SpikeCorridor_Draw(void)
+{
+    RSDK_THIS(SpikeCorridor);
+    if (globals->gameMode != MODE_COMPETITION || self->stateDraw != SpikeCorridor_Draw_DropWarn) {
+        SpikeCorridor_Draw();
+        return;
+    }
+    Animator animator;
+    memset(&animator, 0, sizeof(animator));
+    const int32 offset = TO_FIXED(ScreenInfo[SceneInfo->currentScreenID].position.y) - self->startPos.y;
+    SpikeCorridor_HandleDrawing(&animator, MAX(offset, 0), self->size, true);
+}
+
+// Metallic Madness: the turning poles wait for the first player who is not on them, and then forget the rest. Player 2 alone
+// on one stayed in it for good: player 1, anywhere else, was that first player. Whoever is on it gets off first now.
+static void Versus_RPlaneShifter_Update(void)
+{
+    RSDK_THIS(RPlaneShifter);
+    if (globals->gameMode == MODE_COMPETITION && self->state == RPlaneShifter_State_FinishSpin) {
+        foreach_active(Player, player)
+        {
+            const int32 bit = 1 << RSDK.GetEntitySlot(player);
+            if (self->activePlayers & bit) {
+                self->activePlayers &= ~bit;
+                RPlaneShifter_HandlePlaneShift(player);
+            }
+        }
+    }
+    RPlaneShifter_Update();
+}
+
+// Metallic Madness 2: a player who dies comes back at the last star post as small (or as big) as they died, and a small one
+// cannot use the turning poles. They come back as they were at the star post.
+static struct {
+    int32 post;
+    bool32 small, dead;
+} sVersusSize[2];
+static void VersusSizes(void)
+{
+    for (int32 p = 0; p < 2; ++p) {
+        EntityPlayer *player = RSDK_GET_ENTITY(p, Player);
+        if (player->classID != Player->classID)
+            continue;
+        if (player->state == Player_State_Death || player->state == Player_State_Drown) {
+            sVersusSize[p].dead = true;
+            continue;
+        }
+        if (sVersusSize[p].dead && player->isChibi != sVersusSize[p].small) {
+            SizeLaser_SetPlayerSize(player, sVersusSize[p].small);
+            RSDK.SetSpriteAnimation(player->aniFrames, player->animator.animationID, &player->animator, true, 0);
+        }
+        sVersusSize[p].dead = false;
+        if (StarPost->postIDs[p] != sVersusSize[p].post) {
+            sVersusSize[p].post  = StarPost->postIDs[p];
+            sVersusSize[p].small = player->isChibi;
+        }
+    }
+}
+
+static void VersusActs(void)
+{
+    // (one function for every mode: a class keeps it once it has it)
+    if (SpikeCorridor && SpikeCorridor->classID)
+        Port_SetDraw(SpikeCorridor->classID, Versus_SpikeCorridor_Draw);
+    if (RPlaneShifter && RPlaneShifter->classID)
+        Port_SetUpdate(RPlaneShifter->classID, Versus_RPlaneShifter_Update);
+    if (!globals || globals->gameMode != MODE_COMPETITION || !Zone || !Zone->classID || !Player || !Player->classID)
+        return;
+
+    VersusGoals();
+    if (LRZ1Setup && LRZ1Setup->classID)
+        RSDK.SetDrawGroupProperties(0, false, Versus_LRZ1_Background);
+    // Hydrocity 1's boss only goes away in Time Attack; it is past the goal, but it holds player 1's camera
+    if (ScrewMobile && ScrewMobile->classID) {
+        foreach_all(ScrewMobile, mobile) { destroyEntity(mobile); }
+        foreach_all(DiveEggman, eggman) { destroyEntity(eggman); }
+    }
+    // Lava Reef 1: a drill holds player 1's camera round itself, whoever set it off
+    if (RockDrill && RockDrill->classID) {
+        foreach_all(RockDrill, drill) { drill->lockCamera = false; }
+    }
+    if (SizeLaser && SizeLaser->classID && StarPost && StarPost->classID)
+        VersusSizes();
+
+    if (PortGame_netMatch && PortGame_endlessLives) {
+        for (int32 p = 0; p < 2; ++p) {
+            EntityPlayer *player = RSDK_GET_ENTITY(p, Player);
+            if (player->classID == Player->classID)
+                player->lives = 99;
+        }
+    }
+}
+
 // EXTRAS > HIDDEN MONITORS: some acts hide item boxes near the goal, out of sight until the falling signpost lands on them
 // (SignPost_State_Falling). Drawn half transparent, as the game's own editor does. They are buried in the floor, which most
 // zones have in FG High, over the objects: they are drawn after it (in Lava Reef, after the rock piles that cover its
@@ -735,6 +906,7 @@ void PortGame_Tick(void)
     MedalAchievements();
     HeavyShinobiFixes();
     WeatherMobileFix();
+    VersusActs();
     HiddenBoxes();
     CameraAhead();
 #if MANIA_USE_PLUS
@@ -953,6 +1125,8 @@ void PortGame_NetRestore(void)
 void PortGame_NetBegin(const PortNetStart *s)
 {
     NetPut(&netBoot);
+    memset(sVersusSize, 0, sizeof(sVersusSize));
+    PortGame_endlessLives = s->versus && !s->lives;
     globals->saveSlotID = NO_SAVE_SLOT;
     globals->medalMods  = 0;
     globals->continues  = 0;
@@ -978,7 +1152,7 @@ void PortGame_NetBegin(const PortNetStart *s)
         session->stageIndex  = s->zone < COMPETITION_STAGE_COUNT ? s->zone : 0;
         for (int32 p = 0; p < 2; ++p) {
             session->playerID[p] = s->character[p];
-            session->lives[p]    = 1;
+            session->lives[p]    = s->lives ? s->lives : 99;
 #if MANIA_USE_PLUS
             session->inputSlots[p]       = (int32)s->input;
             session->screenBorderType[p] = VS_BORDER_NONE; // each console shows one player's screen, whole
@@ -1045,6 +1219,29 @@ static void NetMovePlayers(int32 x, int32 y)
             player->camera->position.x = player->camera->lastPos.x = x;
             player->camera->position.y = player->camera->lastPos.y = y;
         }
+    }
+}
+
+void PortGame_NetMove(const int at[6])
+{
+    if (SceneInfo->state != ENGINESTATE_REGULAR || globals->gameMode != MODE_COMPETITION || !Player || !Player->classID)
+        return;
+    for (int32 p = 0; p < 2; ++p) {
+        EntityPlayer *player = RSDK_GET_ENTITY(p, Player);
+        if (player->classID != Player->classID || (at[p * 2] <= 0 && at[p * 2 + 1] <= 0))
+            continue;
+        player->position.x = TO_FIXED(at[p * 2]);
+        player->position.y = TO_FIXED(at[p * 2 + 1]);
+        player->collisionPlane = at[4 + p] & 1;
+        player->velocity.x = player->velocity.y = player->groundVel = 0;
+        player->onGround   = false;
+        if (player->camera) {
+            player->camera->position.x = player->camera->lastPos.x = player->position.x;
+            player->camera->position.y = player->camera->lastPos.y = player->position.y;
+        }
+        Player_ResetBoundaries(player); // the start's limits may end above this place
+        if (BoundsMarker && BoundsMarker->classID)
+            BoundsMarker_ApplyAllBounds(player, true);
     }
 }
 

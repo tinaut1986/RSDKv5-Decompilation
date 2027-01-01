@@ -127,3 +127,26 @@ waiting for the other for good (each comes from a deadlock the tests found):
   real dedicated server and a TURN relay (`turn_server.py`, `internet` only) too. `SESSIONS=10000` for a long run, `internet` for the room code. Run it after any
   change under `Net/`. It knows nothing of the game's own logic: a drift there only shows on consoles (`OUT OF STEP`).
 - `tools/site.sh NET`: phase, peer, ping, delay, passes, waits. `tools/site.sh "TOUCH x y"` drives the tab.
+- `SITE NETTEST host|join way mode zone matches seconds [act lives still]` (3DS dev builds): matches that play themselves. `still` 1: the
+  player waits for `SITE INPUT`. `SITE NETTEST finish here` in a versus moves the players to the places in `debug/net-at.txt`
+  (`x y x y`, 0 0 to leave one where it is; the same file on both consoles).
+- Two emulators on one PC: `debug/ftp-port.txt` gives one of them another port for its FTP server.
+
+## Versus in the acts the game leaves out
+
+The game's Competition has 12 acts: Green Hill, Chemical Plant, Studiopolis and Stardust Speedway 1 and 2, Flying Battery 1, Press
+Garden 2, Hydrocity 2, Mirage Saloon 2. The others have no signpost for two players, and some of their objects only know player 1.
+`NetPlay::VersusAct` has the acts the lobby offers; `VersusActs` in `Dev/CTR/GameInfo.c` adapts, in every match:
+
+| Act | What it needed |
+| --- | --- |
+| all | a goal, where Time Attack's finish gate stands |
+| Hydrocity 1 | its boss taken away (it holds player 1's camera) |
+| Lava Reef 1 | the background's height per screen (#59); a drill that held player 1's camera |
+| Lava Reef 2 | two goals, one per way out, that count as one |
+| Metallic Madness 2 | turning poles that only let player 1 go, the falling spikes' marks per screen, the size a player comes back with |
+| Oil Ocean 1 | nothing else |
+
+Not offered yet: Flying Battery 2, Press Garden 1, Mirage Saloon 1, Oil Ocean 2, Metallic Madness 1, Titanic Monarch 1 and 2.
+
+LIVES in the lobby: 1 (the game's own), 3 or endless (`MatchConfig::lives` 0). Who loses one goes on from the last star post (#60).

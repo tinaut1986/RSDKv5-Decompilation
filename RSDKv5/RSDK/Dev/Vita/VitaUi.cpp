@@ -1790,7 +1790,7 @@ void NextTab(int32 dir)
 // ---- ONLINE: two players over the same Wi-Fi or the internet (Net/NetPlay.hpp), another Vita or a 3DS. The rows follow what
 // the link does.
 
-enum OnlineRow { ON_STATUS, ON_HOST, ON_JOIN, ON_CANCEL, ON_MODE, ON_ZONE, ON_ACT, ON_ITEMS, ON_CHAR, ON_START, ON_LEAVE, ON_LEAVEMATCH, ON_HOSTNET, ON_JOINNET, ON_CODE, ON_FOUND };
+enum OnlineRow { ON_STATUS, ON_HOST, ON_JOIN, ON_CANCEL, ON_MODE, ON_ZONE, ON_ACT, ON_ITEMS, ON_LIVES, ON_CHAR, ON_START, ON_LEAVE, ON_LEAVEMATCH, ON_HOSTNET, ON_JOINNET, ON_CODE, ON_FOUND };
 enum { ONLINE_MAX = 10 };
 bool sWantOnline; // a match ended: the menu opens on this tab once the title screen is there
 int32 sOnlinePhase = -1;
@@ -1824,8 +1824,10 @@ int32 OnlineRows(int32 *ids)
             ids[n++] = ON_MODE;
             ids[n++] = ON_ZONE;
             ids[n++] = ON_ACT;
-            if (NetPlay::HostPick().mode == NetLink::MODE_VERSUS)
+            if (NetPlay::HostPick().mode == NetLink::MODE_VERSUS) {
                 ids[n++] = ON_ITEMS;
+                ids[n++] = ON_LIVES;
+            }
             ids[n++] = ON_LEAVE;
             break;
         case NetPlay::PLAYING:
@@ -2011,6 +2013,16 @@ void OnlineRowText(int32 id, CellText *t)
             t->index = pick.act, t->count = host ? 2 : 1;
             snprintf(t->value, cap, "%d", pick.act + 1);
             t->help = host ? "" : hostsOnly;
+            if (host && pick.mode == NetLink::MODE_VERSUS && !NetPlay::VersusAct(pick.zone, pick.act ^ 1)) {
+                t->index = 0, t->count = 1;
+                t->help  = "The zone's other act cannot be played in VERSUS.";
+            }
+            break;
+        case ON_LIVES:
+            t->name  = "LIVES";
+            t->index = pick.lives == 1 ? 0 : pick.lives ? 1 : 2, t->count = host ? 3 : 1;
+            snprintf(t->value, cap, "%s", pick.lives == 1 ? "1" : pick.lives ? "3" : "ENDLESS");
+            t->help = host ? "Who loses a life goes on from the last star post. With none left, the other player wins." : hostsOnly;
             break;
         case ON_ITEMS:
             t->name  = "ITEM BOXES";
@@ -2061,9 +2073,10 @@ void OnlineActivate(int32 id)
         case ON_LEAVEMATCH: NetPlay::LeaveMatch(); break;
         case ON_CHAR: NetPlay::NextCharacter(); break;
         case ON_START: NetPlay::StartMatch(); break;
-        case ON_MODE: pick.mode = host ? 1 - pick.mode : pick.mode; break;
-        case ON_ZONE: pick.zone = host ? (pick.zone + 1) % NetPlay::ZONES : pick.zone; break;
-        case ON_ACT: pick.act = host ? 1 - pick.act : pick.act; break;
+        case ON_MODE: if (host) NetPlay::NextMode(); break;
+        case ON_ZONE: if (host) NetPlay::NextZone(1); break;
+        case ON_ACT: if (host) NetPlay::NextAct(); break;
+        case ON_LIVES: if (host) NetPlay::NextLives(); break;
         case ON_ITEMS: pick.items = host ? (pick.items + 1) % 3 : pick.items; break;
         default:
             if (id >= ON_FOUND)

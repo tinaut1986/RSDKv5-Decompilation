@@ -67,7 +67,7 @@ volatile bool sThreadDone, sThreadOk;
 NetLink::Transport *sLink;
 NetLink::Session sSession;
 
-Choice sPick = { NetLink::MODE_VERSUS, 0, 0, 0 };
+Choice sPick = { NetLink::MODE_VERSUS, 0, 0, 0, 1 };
 int sCharacter;
 int sWins[2];
 MatchResult sResult;
@@ -426,7 +426,7 @@ NetLink::MatchConfig Config(bool resync)
         c.plus         = PlusHere();
         c.zone         = (uint8)sPick.zone;
         c.act          = (uint8)sPick.act;
-        c.lives        = 3;
+        c.lives        = c.mode == NetLink::MODE_VERSUS ? (uint8)sPick.lives : 3;
         for (int32 i = 0; i < sceneInfo.categoryCount; ++i)
             if (!strcmp(sceneInfo.listCategory[i].name, "Mania Mode")) {
                 c.category = (uint8)i;
@@ -583,6 +583,42 @@ int NetPlay::InputDelay() { return sSession.Delay(); }
 int NetPlay::Wins(int p) { return sWins[p & 1]; }
 const MatchResult &NetPlay::LastResult() { return sResult; }
 Choice &NetPlay::Pick() { return sPick; }
+
+bool NetPlay::VersusAct(int zone, int act)
+{
+    // bit 0: act 1, bit 1: act 2
+    static const uint8 kActs[ZONES] = { 3, 3, 3, 1, 2, 3, 3, 2, 1, 3, 2, 0 };
+    return zone >= 0 && zone < ZONES && (kActs[zone] >> (act & 1) & 1);
+}
+
+// An act of the picked zone that can be played; with none, the next zone's (`step`: which way)
+static void FitPick(int step)
+{
+    if (sPick.mode != NetLink::MODE_VERSUS)
+        return;
+    while (!NetPlay::VersusAct(sPick.zone, sPick.act)) {
+        if (NetPlay::VersusAct(sPick.zone, sPick.act ^ 1))
+            sPick.act ^= 1;
+        else
+            sPick.zone = (sPick.zone + ZONES + step) % ZONES;
+    }
+}
+void NetPlay::NextMode()
+{
+    sPick.mode = sPick.mode == NetLink::MODE_VERSUS ? NetLink::MODE_COOP : NetLink::MODE_VERSUS;
+    FitPick(1);
+}
+void NetPlay::NextZone(int step)
+{
+    sPick.zone = (sPick.zone + ZONES + step) % ZONES;
+    FitPick(step);
+}
+void NetPlay::NextAct()
+{
+    sPick.act ^= 1;
+    FitPick(1);
+}
+void NetPlay::NextLives() { sPick.lives = sPick.lives == 1 ? 3 : sPick.lives == 3 ? 0 : 1; }
 bool NetPlay::PlusHere() { return Port::plus && Port::PlusApplied() && sSession.Peer().plus; }
 bool NetPlay::Starting() { return sSession.StartPending() || sStartHeld; }
 
@@ -591,7 +627,7 @@ Choice NetPlay::HostPick()
     if (sHost)
         return sPick;
     const NetLink::MatchConfig &p = sSession.PeerPreview();
-    Choice c                      = { p.mode, p.zone < ZONES ? p.zone : 0, p.act & 1, p.itemMode < 3 ? p.itemMode : 0 };
+    Choice c                      = { p.mode, p.zone < ZONES ? p.zone : 0, p.act & 1, p.itemMode < 3 ? p.itemMode : 0, p.lives };
     return c;
 }
 
@@ -631,6 +667,7 @@ void NetPlay::Leave()
 
 void NetPlay::StartMatch()
 {
+    FitPick(1); // (the tests pick a zone by its number)
     if (sHost && sPhase == LOBBY && !sPlaying && !Starting())
         sSession.RequestStart(Config(false), NowMs());
 }
@@ -762,7 +799,19 @@ void NetPlay::AfterPass()
     if (test) {
         DEV_LOG("netplay: test order %04x, pass %lu, scene %d/%d", test, (unsigned long)tick, sceneInfo.activeCategory, sceneInfo.listPos);
         if (test & KEY_TESTFINISH)
-            PortGame_NetFinish(test & KEY_TESTHERE);
+            {
+                // versus, "finish here": to the places in debug/net-at.txt (x y x y and, optional, a collision plane each), the same file on both consoles
+                int at[6] = { 0, 0, 0, 0, 0, 0 };
+                FILE *f   = (test & KEY_TESTHERE) && sCfg.mode == NetLink::MODE_VERSUS ? fopen(NET_DATA "debug/net-at.txt", "r") : NULL;
+                if (f) {
+                    if (fscanf(f, "%d %d %d %d %d %d", &at[0], &at[1], &at[2], &at[3], &at[4], &at[5]) < 4)
+                        at[0] = at[1] = at[2] = at[3] = 0;
+                    fclose(f);
+                    PortGame_NetMove(at);
+                }
+                else
+                    PortGame_NetFinish(test & KEY_TESTHERE);
+            }
         else
             PortGame_NetStage(test & KEY_TESTBONUS);
     }
@@ -809,14 +858,14 @@ void NetPlay::KeepAlive()
 }
 
 #if MANIA_DEV_TOOLS && RETRO_PLATFORM == RETRO_3DS
-// SITE NETTEST host|join way mode zone matches seconds: matches that play themselves, each in the next zone, with the link's
+// SITE NETTEST host|join way mode zone matches seconds [act lives still]: matches that play themselves, each in the next zone, with the link's
 // numbers in the log; "finish [here|special|bonus]" in a match: TestOrder. For the local wireless, which takes the console off the Wi-Fi and with it the remote control.
 extern volatile u32 ctrPaceVblanks, ctrPaceRepeats, ctrPaceMaxRun;
 namespace
 {
 struct {
     bool on, host, wasPlaying, ftp;
-    int way, mode, zone, matches, seconds, done;
+    int way, mode, zone, matches, seconds, act, lives, still, done;
     uint32 since, logged;
 } sTest;
 
@@ -867,6 +916,8 @@ void TestStep(uint32 now)
                 }
                 NetPlay::Pick().mode = sTest.mode;
                 NetPlay::Pick().zone = (sTest.zone + sTest.done) % ZONES;
+                NetPlay::Pick().act   = sTest.act;
+                NetPlay::Pick().lives = sTest.lives;
                 NetPlay::StartMatch();
                 sTest.since = now;
             }
@@ -878,7 +929,8 @@ void TestStep(uint32 now)
                 ctrPaceVblanks = ctrPaceRepeats = ctrPaceMaxRun = 0;
                 break;
             }
-            DevTools::injectKeys = KEY_RIGHT | (in / 500 % 3 == 0 ? KEY_A : 0);
+            if (!sTest.still) // (else SITE INPUT moves the player)
+                DevTools::injectKeys = KEY_RIGHT | (in / 500 % 3 == 0 ? KEY_A : 0);
             if (now - sTest.logged >= 5000) {
                 char line[256];
                 NetPlay::Describe(line, sizeof(line));
@@ -909,7 +961,9 @@ bool NetPlay::SelfTest(const char *spec)
     if (!spec || sTest.on || sPhase != OFF)
         return false;
     sTest = {};
-    if (sscanf(spec, "%7s %d %d %d %d %d", role, &sTest.way, &sTest.mode, &sTest.zone, &sTest.matches, &sTest.seconds) != 6
+    sTest.lives = 1;
+    if (sscanf(spec, "%7s %d %d %d %d %d %d %d %d", role, &sTest.way, &sTest.mode, &sTest.zone, &sTest.matches, &sTest.seconds, &sTest.act,
+               &sTest.lives, &sTest.still) < 6
         || (unsigned)sTest.way >= WAY_INTERNET)
         return false;
     sTest.host  = role[0] == 'h';

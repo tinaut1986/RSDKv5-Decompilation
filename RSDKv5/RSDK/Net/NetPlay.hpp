@@ -30,6 +30,7 @@ struct Choice {
     int mode; // NetLink::Mode
     int zone, act;
     int items; // 0 fixed, 1 random, 2 teleport
+    int lives; // versus: 1, 3 or 0 (no limit)
 };
 struct MatchResult {
     bool valid;
@@ -63,6 +64,13 @@ int Wins(int player);  // versus matches won since the players met
 const MatchResult &LastResult();
 Choice &Pick();        // the host's own; the guest sees HostPick
 Choice HostPick();
+// The acts VERSUS can be played in: the 12 of the game's Competition and the ones adapted since (VersusActs in
+// Dev/CTR/GameInfo.c). The others have no goal for two players, or leave player 2 behind.
+bool VersusAct(int zone, int act);
+void NextMode(); // the host's pick, one step on, over the acts that cannot be played
+void NextZone(int step);
+void NextAct();
+void NextLives();
 int Character(int player); // 0 Sonic, 1 Tails, 2 Knuckles, 3 Mighty, 4 Ray
 void NextCharacter();      // this player's
 bool PlusHere();           // both consoles have Plus on
